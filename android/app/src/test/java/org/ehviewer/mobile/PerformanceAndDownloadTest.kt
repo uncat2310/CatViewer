@@ -1,5 +1,6 @@
 package org.ehviewer.mobile
 
+import androidx.work.WorkInfo
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,5 +50,88 @@ class PerformanceAndDownloadTest {
         assertEquals("512 B/s", formatTransferRate(512L))
         assertEquals("256 KB/s", formatTransferRate(256L * 1024L))
         assertEquals("3.5 MB/s", formatTransferRate((3.5 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun sessionPrivateReadyRejectsMysteryAndExpiredPassesCaseInsensitively() {
+        assertTrue(Session("42", "abcd1234", "validpass").privateReady)
+        assertFalse(Session("42", "abcd1234", "").privateReady)
+        assertFalse(Session("42", "abcd1234", "mystery").privateReady)
+        assertFalse(Session("42", "abcd1234", "MYSTERY").privateReady)
+        assertFalse(Session("42", "abcd1234", "expired").privateReady)
+        assertFalse(Session("42", "abcd1234", "EXPIRED").privateReady)
+    }
+
+    @Test
+    fun laterCookieDomainsOverrideEarlierStaleCookiesOnAccountSwitch() {
+        val merged = listOf(
+            "ipb_member_id=100; ipb_pass_hash=oldhash0000; igneous=stale001",
+            "ipb_member_id=200; ipb_pass_hash=newhash9999"
+        ).joinToString("; ")
+        val session = Session.fromCookies(merged)
+        assertEquals("200", session.member)
+        assertEquals("newhash9999", session.hash)
+    }
+
+    @Test
+    fun failoverAbortsImmediatelyOnQuotaAndMissingOriginalErrors() {
+        assertTrue(shouldAbortFailover(ReaderFailure("图片配额已用完，请等待恢复。")))
+        assertTrue(shouldAbortFailover(ReaderFailure("站点没有提供可用的原图链接。可在设置更改图片质量。")))
+        assertFalse(shouldAbortFailover(ReaderFailure("连接超时，请重试或检查代理。")))
+    }
+
+    @Test
+    fun preferredWorkSelectionPrefersActiveAndNewestFinishedRuns() {
+        val oldFailedThenNewSucceeded = listOf(
+            WorkCandidate(WorkInfo.State.FAILED, 1_000L),
+            WorkCandidate(WorkInfo.State.SUCCEEDED, 2_000L)
+        )
+        assertEquals(1, selectPreferredWorkIndex(oldFailedThenNewSucceeded))
+
+        val oldSucceededThenNewFailed = listOf(
+            WorkCandidate(WorkInfo.State.SUCCEEDED, 1_000L),
+            WorkCandidate(WorkInfo.State.FAILED, 2_000L)
+        )
+        assertEquals(1, selectPreferredWorkIndex(oldSucceededThenNewFailed))
+
+        val failedAndRunning = listOf(
+            WorkCandidate(WorkInfo.State.FAILED, 3_000L),
+            WorkCandidate(WorkInfo.State.RUNNING, 2_000L),
+            WorkCandidate(WorkInfo.State.ENQUEUED, 2_500L)
+        )
+        assertEquals(1, selectPreferredWorkIndex(failedAndRunning))
+    }
+
+    @Test
+    fun preloadedStoreMergeDoesNotResurrectRemovedOrClearedItems() {
+        val g1 = Gallery("https://e-hentai.org/g/1001/0123456789/", "G1", pages = 10)
+        val g2 = Gallery("https://e-hentai.org/g/1002/0123456789/", "G2", pages = 20)
+        val g3 = Gallery("https://e-hentai.org/g/1003/0123456789/", "G3", pages = 30)
+
+        val diskLib = mapOf(
+            g1.key to Entry(g1, page = 5, timestamp = 100L, favorite = false),
+            g2.key to Entry(g2, page = 7, timestamp = 200L, favorite = true),
+            g3.key to Entry(g3, page = 3, timestamp = 300L, favorite = false)
+        )
+        val mergedLib = mergePreloadedLibrary(
+            loaded = diskLib,
+            inMemory = emptyMap(),
+            removedKeys = setOf(g3.key),
+            historyCleared = true
+        )
+        assertEquals(setOf(g2.key), mergedLib.keys)
+        assertEquals(0, mergedLib[g2.key]?.page)
+        assertTrue(mergedLib[g2.key]?.favorite == true)
+
+        val diskDl = mapOf(
+            g1.key to DownloadRecord(g1, PictureQuality.Standard),
+            g2.key to DownloadRecord(g2, PictureQuality.Standard)
+        )
+        val mergedDl = mergePreloadedDownloads(
+            loaded = diskDl,
+            inMemory = emptyMap(),
+            removedKeys = setOf(g1.key)
+        )
+        assertEquals(setOf(g2.key), mergedDl.keys)
     }
 }

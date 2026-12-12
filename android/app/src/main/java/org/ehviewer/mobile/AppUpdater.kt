@@ -17,7 +17,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-const val CURRENT_APP_VERSION = "2.1.2"
+val CURRENT_APP_VERSION: String get() = BuildConfig.VERSION_NAME
 private const val RELEASES_API_URL = "https://api.github.com/repos/uncat2310/CatViewer/releases/latest"
 private const val RELEASES_PAGE_URL = "https://github.com/uncat2310/CatViewer/releases/latest"
 private const val MAX_APK_BYTES = 120L * 1024 * 1024
@@ -31,12 +31,10 @@ data class AppUpdateInfo(
     val currentVersion: String,
     val latestVersion: String,
     val hasUpdate: Boolean,
-    val assetName: String,
     val downloadUrl: String,
     val assetSize: Long,
     val releaseUrl: String,
-    val releaseNotes: String,
-    val publishedAt: String
+    val releaseNotes: String
 )
 
 @Immutable
@@ -162,12 +160,10 @@ class AppUpdater(private val context: Context, private val network: Network) {
             currentVersion = CURRENT_APP_VERSION,
             latestVersion = tag,
             hasUpdate = isNewerVersion(CURRENT_APP_VERSION, tag),
-            assetName = chosen?.name.orEmpty(),
             downloadUrl = chosen?.downloadUrl.orEmpty(),
             assetSize = chosen?.size ?: 0L,
             releaseUrl = releaseUrl,
-            releaseNotes = json.optString("body").trim(),
-            publishedAt = json.optString("published_at").trim()
+            releaseNotes = json.optString("body").trim()
         )
     }
 

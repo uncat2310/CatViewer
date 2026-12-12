@@ -96,7 +96,9 @@ class PreferencesStore(context: Context) {
 
 data class Session(val member: String = "", val hash: String = "", val pass: String = "", val accessKey: String = "") {
     val connected: Boolean get() = member.isNotBlank() && hash.isNotBlank()
-    val privateReady: Boolean get() = connected && pass.isNotBlank() && pass != "mystery"
+    val privateReady: Boolean
+        get() = connected && pass.isNotBlank() &&
+            !pass.equals("mystery", true) && !pass.equals("expired", true)
 
     fun header(url: HttpUrl): String? {
         if (!connected || !url.isSite()) return null
@@ -212,6 +214,8 @@ class LibraryStore(context: Context) {
     private val _entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
     val entries = _entries.asStateFlow()
     private val ready = CompletableDeferred<Unit>()
+    private val removedKeys = mutableSetOf<String>()
+    private var historyClearedBeforeLoad = false
     @Volatile private var preloadStarted = false
 
     fun preload(scope: CoroutineScope) {
@@ -221,6 +225,14 @@ class LibraryStore(context: Context) {
             preloadStarted = true
         }
         scope.launch(Dispatchers.IO) { loadFromDisk() }
+    }
+
+    suspend fun awaitReady() {
+        if (ready.isCompleted) return
+        if (!preloadStarted) {
+            withContext(Dispatchers.IO) { loadFromDisk() }
+        }
+        ready.await()
     }
 
     private fun loadFromDisk() {
@@ -234,8 +246,25 @@ class LibraryStore(context: Context) {
         }.associateBy { it.gallery.key }
         synchronized(this) {
             if (!ready.isCompleted) {
-                // Keep any in-memory updates that happened before preload completed.
-                _entries.value = loaded + _entries.value
+                val inMemory = _entries.value
+                if (historyClearedBeforeLoad) {
+                    prefs.edit {
+                        loaded.forEach { (key, entry) ->
+                            if (key in removedKeys || key in inMemory) return@forEach
+                            if (entry.favorite) {
+                                val kept = entry.copy(page = 0, timestamp = 0)
+                                val encoded = JSONObject().put("gallery", kept.gallery.toJson())
+                                    .put("page", 0).put("timestamp", 0L).put("favorite", true)
+                                putString(key, encoded.toString())
+                            } else {
+                                remove(key)
+                            }
+                        }
+                    }
+                }
+                _entries.value = mergePreloadedLibrary(loaded, inMemory, removedKeys, historyClearedBeforeLoad)
+                removedKeys.clear()
+                historyClearedBeforeLoad = false
                 ready.complete(Unit)
             }
         }
@@ -261,6 +290,7 @@ class LibraryStore(context: Context) {
 
     @Synchronized
     fun clearHistory() {
+        if (!ready.isCompleted) historyClearedBeforeLoad = true
         val current = _entries.value
         val next = linkedMapOf<String, Entry>()
         prefs.edit {
@@ -272,6 +302,7 @@ class LibraryStore(context: Context) {
                     putString(key, encoded.toString())
                     next[key] = kept
                 } else {
+                    if (!ready.isCompleted) removedKeys.add(key)
                     remove(key)
                 }
             }
@@ -282,10 +313,12 @@ class LibraryStore(context: Context) {
     private fun put(entry: Entry) {
         val key = entry.gallery.key
         if (!entry.favorite && entry.page == 0) {
+            if (!ready.isCompleted) removedKeys.add(key)
             prefs.edit { remove(key) }
             _entries.value = _entries.value - key
             return
         }
+        removedKeys.remove(key)
         val encoded = JSONObject().put("gallery", entry.gallery.toJson()).put("page", entry.page)
             .put("timestamp", entry.timestamp).put("favorite", entry.favorite)
         prefs.edit { putString(key, encoded.toString()) }
@@ -300,6 +333,7 @@ class DownloadStore(context: Context) {
     private val _records = MutableStateFlow<Map<String, DownloadRecord>>(emptyMap())
     val records = _records.asStateFlow()
     private val ready = CompletableDeferred<Unit>()
+    private val removedKeys = mutableSetOf<String>()
     @Volatile private var preloadStarted = false
 
     fun preload(scope: CoroutineScope) {
@@ -330,7 +364,8 @@ class DownloadStore(context: Context) {
         }.associateBy { it.gallery.key }
         synchronized(this) {
             if (!ready.isCompleted) {
-                _records.value = loaded + _records.value
+                _records.value = mergePreloadedDownloads(loaded, _records.value, removedKeys)
+                removedKeys.clear()
                 ready.complete(Unit)
             }
         }
@@ -344,6 +379,7 @@ class DownloadStore(context: Context) {
 
     @Synchronized
     fun add(record: DownloadRecord) {
+        removedKeys.remove(record.gallery.key)
         val json = JSONObject().put("gallery", record.gallery.toJson()).put("quality", record.quality.name)
         prefs.edit { putString(record.gallery.key, json.toString()) }
         _records.value = _records.value + (record.gallery.key to record)
@@ -351,11 +387,32 @@ class DownloadStore(context: Context) {
 
     @Synchronized
     fun remove(record: DownloadRecord) {
+        if (!ready.isCompleted) removedKeys.add(record.gallery.key)
         prefs.edit { remove(record.gallery.key) }
         File(root, record.gallery.key).deleteRecursively()
         _records.value = _records.value - record.gallery.key
     }
 }
+
+internal fun mergePreloadedLibrary(
+    loaded: Map<String, Entry>,
+    inMemory: Map<String, Entry>,
+    removedKeys: Set<String>,
+    historyCleared: Boolean
+): Map<String, Entry> {
+    val base = (loaded - removedKeys).mapNotNull { (key, entry) ->
+        if (!historyCleared) key to entry
+        else if (entry.favorite) key to entry.copy(page = 0, timestamp = 0)
+        else null
+    }.toMap()
+    return base + inMemory
+}
+
+internal fun mergePreloadedDownloads(
+    loaded: Map<String, DownloadRecord>,
+    inMemory: Map<String, DownloadRecord>,
+    removedKeys: Set<String>
+): Map<String, DownloadRecord> = (loaded - removedKeys) + inMemory
 
 inline fun <reified T : Enum<T>> enumOr(value: String?, fallback: T): T =
     enumValues<T>().firstOrNull { it.name == value } ?: fallback

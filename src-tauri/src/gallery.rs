@@ -186,6 +186,20 @@ pub fn api_url(is_private: bool) -> Url {
     Url::parse(raw).expect("static api url")
 }
 
+fn is_public_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    let is_this_network = o[0] == 0;
+    let is_cgnat = o[0] == 100 && (o[1] & 0xC0) == 64;
+    !is_this_network
+        && !is_cgnat
+        && !v4.is_loopback()
+        && !v4.is_private()
+        && !v4.is_link_local()
+        && !v4.is_broadcast()
+        && !v4.is_unspecified()
+        && !v4.is_multicast()
+}
+
 /// Allows known E-Hentai/ExHentai CDNs, H@H hosts, and raw IPv4/IPv6 H@H nodes.
 pub fn image_url(url: &Url) -> bool {
     if !web_url(url) {
@@ -195,18 +209,14 @@ pub fn image_url(url: &Url) -> bool {
         return false;
     };
     let lower = host.to_ascii_lowercase();
-    // Allow direct public IPv4 or IPv6 H@H nodes (reject loopback/private/link-local to prevent SSRF)
+    // Allow direct public IPv4 or IPv6 H@H nodes (reject loopback/private/link-local/CGNAT/mapped to prevent SSRF)
     if let Ok(ip) = lower.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
         return match ip {
-            std::net::IpAddr::V4(v4) => {
-                !v4.is_loopback()
-                    && !v4.is_private()
-                    && !v4.is_link_local()
-                    && !v4.is_broadcast()
-                    && !v4.is_unspecified()
-                    && !v4.is_multicast()
-            }
+            std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
             std::net::IpAddr::V6(v6) => {
+                if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+                    return is_public_ipv4(mapped_v4);
+                }
                 let seg0 = v6.segments()[0];
                 let is_ula = (seg0 & 0xfe00) == 0xfc00;
                 let is_link_local = (seg0 & 0xffc0) == 0xfe80;

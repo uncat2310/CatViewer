@@ -28,6 +28,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -54,6 +57,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -75,9 +79,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -86,7 +90,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
-import java.util.Locale
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,15 +116,27 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     var modal by rememberSaveable(gallery.key) { mutableStateOf("") }
     var archive by remember(gallery.key) { mutableStateOf(Load<ArchiveOptions>()) }
     var folderOptions by remember(gallery.key) { mutableStateOf(Load<FavoriteOptions>()) }
-    var pendingArchive by remember(gallery.key) { mutableStateOf<ArchiveOption?>(null) }
+    var pendingArchiveJson by rememberSaveable(gallery.key) { mutableStateOf<String?>(null) }
 
     val output = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        val files = archive.value
-        val selection = pendingArchive
-        pendingArchive = null
-        if (uri != null && files != null && selection != null) {
-            modal = ""
-            vm.archive(files, selection, uri)
+        val raw = pendingArchiveJson
+        pendingArchiveJson = null
+        if (uri != null && raw != null) {
+            val restored = readerResult {
+                val json = JSONObject(raw)
+                val url = requireNotNull(json.getString("url").toHttpUrlOrNull())
+                val option = ArchiveOption(
+                    type = json.getString("type"),
+                    description = json.getString("description"),
+                    size = json.optString("size"),
+                    cost = json.optString("cost")
+                )
+                ArchiveOptions(url, emptyList(), "") to option
+            }.getOrNull()
+            if (restored != null) {
+                modal = ""
+                vm.archive(restored.first, restored.second, uri)
+            }
         }
     }
 
@@ -154,6 +171,19 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
         if (state.openArchiveOnLoad && latest != null) {
             vm.consumeOpenArchiveFlag()
             showArchive()
+        }
+    }
+    LaunchedEffect(modal, latest?.archive, session.connected) {
+        if (modal == "archive" && archive.value == null && !archive.busy && archive.error == null) {
+            latest?.archive?.let { address ->
+                archive = Load(busy = true)
+                archive = readerResult { vm.app.repository.archiveOptions(address) }
+                    .fold({ Load(it) }, { Load(error = it.userMessage()) })
+            }
+        } else if (modal == "cloud" && folderOptions.value == null && !folderOptions.busy && folderOptions.error == null && session.connected) {
+            folderOptions = Load(busy = true)
+            folderOptions = readerResult { vm.app.repository.favoriteOptions(gallery) }
+                .fold({ Load(it) }, { Load(error = it.userMessage()) })
         }
     }
 
@@ -204,20 +234,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                     ) {
                         Cover(gallery.cover, Modifier.size(114.dp, 158.dp), radius = 12.dp) {
                             if (gallery.pages > 0) {
-                                Box(
-                                    Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(6.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(extra.badgeBg)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        "${gallery.pages} 页",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = extra.badgeInk
-                                    )
-                                }
+                                CoverBadge("${gallery.pages} 页")
                             }
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -537,32 +554,36 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
 
             val previews = latest?.previews?.values.orEmpty().sortedBy(Preview::page)
             items(previews, key = { it.page }, contentType = { "preview" }) { preview ->
+                var attempt by remember(preview) { mutableIntStateOf(0) }
                 var image by remember(preview) { mutableStateOf<Any?>(null) }
-                LaunchedEffect(preview) {
-                    image = readerResult { vm.app.repository.thumbnail(preview) }.getOrNull()
+                var thumbFailed by remember(preview, attempt) { mutableStateOf(false) }
+                LaunchedEffect(preview, attempt) {
+                    val resolved = readerResult { vm.app.repository.thumbnail(preview) }.getOrNull()
+                    image = resolved
+                    thumbFailed = resolved == null
                 }
                 Cover(
                     model = image,
                     radius = 10.dp,
+                    showPlaceholderIcon = !thumbFailed,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(0.74f)
                         .clickable(onClickLabel = "阅读第 ${preview.page} 页") { vm.openReader(gallery, preview.page) }
                 ) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(5.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(extra.badgeBg)
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            "${preview.page}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = extra.badgeInk
-                        )
+                    if (thumbFailed) {
+                        IconButton(
+                            onClick = { attempt++ },
+                            modifier = Modifier.align(Alignment.Center).size(48.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = "重试加载第 ${preview.page} 页预览",
+                                tint = colors.onSurfaceVariant
+                            )
+                        }
                     }
+                    CoverBadge("${preview.page}", outerPadding = 5.dp, compact = true)
                 }
             }
 
@@ -575,16 +596,15 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                             border = BorderStroke(0.5.dp, extra.cardBorder)
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 GlyphButton(
                                     Icons.AutoMirrored.Outlined.NavigateBefore,
                                     "上一组预览",
                                     { vm.loadDetail(state.overview - 1) },
-                                    state.overview > 0 && !state.detail.busy,
-                                    size = 38.dp
+                                    state.overview > 0 && !state.detail.busy
                                 )
                                 Box(
                                     Modifier
@@ -605,8 +625,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                     Icons.AutoMirrored.Outlined.NavigateNext,
                                     "下一组预览",
                                     { vm.loadDetail(state.overview + 1) },
-                                    previews.last().page < gallery.pages && !state.detail.busy,
-                                    size = 38.dp
+                                    previews.last().page < gallery.pages && !state.detail.busy
                                 )
                             }
                         }
@@ -625,6 +644,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                 sheetState = archiveSheetState,
                 containerColor = colors.surfaceContainerLow
             ) {
+                SyncSheetSystemBars()
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -699,20 +719,25 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                         )
                                     }
                                 }
+                                val launchArchive = {
+                                    pendingArchiveJson = JSONObject()
+                                        .put("url", value.url.toString())
+                                        .put("type", option.type)
+                                        .put("description", option.description)
+                                        .put("size", option.size)
+                                        .put("cost", option.cost)
+                                        .toString()
+                                    val suffix = if (isOrg) "Original" else "Resample"
+                                    output.launch("${safeName(gallery.title)} - $suffix.zip")
+                                }
                                 if (isOrg) {
                                     Button(
-                                        onClick = {
-                                            pendingArchive = option
-                                            output.launch("${safeName(gallery.title)} - Original.zip")
-                                        },
+                                        onClick = launchArchive,
                                         shape = RoundedCornerShape(10.dp)
                                     ) { Text("下载原包") }
                                 } else {
                                     OutlinedButton(
-                                        onClick = {
-                                            pendingArchive = option
-                                            output.launch("${safeName(gallery.title)} - Resample.zip")
-                                        },
+                                        onClick = launchArchive,
                                         shape = RoundedCornerShape(10.dp)
                                     ) { Text("下载重采样") }
                                 }
@@ -743,6 +768,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                 sheetState = sheetState,
                 containerColor = colors.surfaceContainerLow
             ) {
+                SyncSheetSystemBars()
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -795,20 +821,31 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                             )
                         }
                         if (options != null) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(
+                                Modifier.selectableGroup(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 options.folders.chunked(2).forEach { pair ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         pair.forEach { folder ->
                                             val active = slot == folder.slot
+                                            val folderShape = RoundedCornerShape(10.dp)
                                             Surface(
-                                                onClick = { slot = folder.slot },
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = folderShape,
                                                 color = if (active) colors.primaryContainer.copy(alpha = 0.72f) else colors.surfaceContainerLowest,
                                                 border = BorderStroke(
                                                     width = if (active) 1.25.dp else 0.75.dp,
                                                     color = if (active) colors.primary else extra.cardBorder
                                                 ),
-                                                modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 44.dp)
+                                                    .clip(folderShape)
+                                                    .selectable(
+                                                        selected = active,
+                                                        role = Role.RadioButton,
+                                                        onClick = { slot = folder.slot }
+                                                    )
                                             ) {
                                                 Row(
                                                     Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -975,9 +1012,6 @@ private fun QuickActionCell(
 fun safeName(title: String): String = title.trim()
     .replace(Regex("[\\p{Cntrl}\\\\/:*?\"<>|]"), "_").trim('.', ' ')
     .take(92).ifBlank { "CatViewer" }
-
-fun storageSize(bytes: Long): String =
-    String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
 
 private fun namespaceLabel(namespace: String): String = when (namespace.lowercase()) {
     "language" -> "语言"

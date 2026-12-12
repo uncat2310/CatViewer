@@ -93,7 +93,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.work.WorkInfo
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -120,7 +119,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         if (savedInstanceState == null) route(intent)
-        setContent { ReaderRoot(this, viewModel()) }
+        setContent { ReaderRoot(this, readerModel) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -151,10 +150,13 @@ class MainActivity : ComponentActivity() {
         if (intent?.getStringExtra(EXTRA_OPEN_SECTION) == Section.Downloads.name) {
             readerModel.closeReader()
             readerModel.closeDetail()
+            readerModel.setLogin(false)
             readerModel.navigate(Section.Downloads)
             return
         }
         val link = intent?.dataString?.let(::galleryAddress) ?: return
+        readerModel.closeReader()
+        readerModel.setLogin(false)
         readerModel.showDetail(Gallery(link.toString(), "画廊"))
     }
 }
@@ -318,6 +320,7 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                                     activeDownloads = activeDownloads,
                                     hasUpdate = hasUpdate,
                                     hidden = dockHidden,
+                                    navBottom = navBottom,
                                     onSelect = {
                                         dockHidden = false
                                         vm.navigate(it)
@@ -337,7 +340,7 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
 
 /**
  * Apple iOS 26-inspired Floating Glass Tab Capsule:
- * compact 54dp height, GPU spring-animated active pill, auto-hides on downward scroll for full-bleed browsing.
+ * compact 56dp height, GPU spring-animated active pill, auto-hides on downward scroll for full-bleed browsing.
  */
 @Composable
 private fun FloatingGlassTabDock(
@@ -345,6 +348,7 @@ private fun FloatingGlassTabDock(
     activeDownloads: Int,
     hasUpdate: Boolean,
     hidden: Boolean,
+    navBottom: Dp,
     onSelect: (Section) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -359,7 +363,7 @@ private fun FloatingGlassTabDock(
         animationSpec = if (animEnabled) spring(dampingRatio = 0.88f, stiffness = 420f) else snap(),
         label = "dock-hide"
     )
-    val hideOffsetPx = with(density) { 104.dp.toPx() }
+    val hideOffsetPx = with(density) { (56.dp + navBottom + 24.dp).toPx() }
     val selectedIndex = Section.entries.indexOf(selected).coerceAtLeast(0)
     val animatedIndex by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
@@ -377,7 +381,7 @@ private fun FloatingGlassTabDock(
             .height(56.dp)
             .graphicsLayer {
                 translationY = hideProgress * hideOffsetPx
-                alpha = (1f - hideProgress * 0.9f).coerceIn(0f, 1f)
+                alpha = (1f - hideProgress).coerceIn(0f, 1f)
             }
             .shadow(
                 elevation = 10.dp,
@@ -456,7 +460,7 @@ private fun SectionIcon(
     selected: Boolean,
     activeDownloads: Int,
     hasUpdate: Boolean = false,
-    tint: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified
+    tint: Color = Color.Unspecified
 ) {
     val vector = when (section) {
         Section.Browse -> if (selected) Icons.Filled.Explore else Icons.Outlined.Explore
@@ -464,7 +468,7 @@ private fun SectionIcon(
         Section.Downloads -> if (selected) Icons.Filled.Download else Icons.Outlined.Download
         Section.Settings -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
     }
-    val resolvedTint = if (tint != androidx.compose.ui.graphics.Color.Unspecified) tint
+    val resolvedTint = if (tint != Color.Unspecified) tint
     else if (selected) MaterialTheme.colorScheme.primary
     else MaterialTheme.colorScheme.onSurfaceVariant
 

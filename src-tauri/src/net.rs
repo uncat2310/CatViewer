@@ -1,5 +1,5 @@
 use crate::{
-    config::{AppSettings, ConfigStore, SessionData},
+    config::{ConfigStore, SessionData},
     gallery::{PRIVATE, api_url, detect_image_mime, image_url, site_url},
 };
 use reqwest::{Client, Proxy, StatusCode, header, redirect};
@@ -29,16 +29,26 @@ pub struct Network {
 impl Network {
     pub fn new(config: Arc<ConfigStore>) -> Result<Self, String> {
         let settings = config.get_settings();
-        let client = build_client(&settings)?;
+        let proxy = settings.proxy_url.trim();
+        let client = match build_client_for_proxy(proxy) {
+            Ok(c) => c,
+            Err(e) if !proxy.is_empty() => {
+                eprintln!("Saved proxy_url failed ({e}); falling back to direct client");
+                build_client_for_proxy("")?
+            }
+            Err(e) => return Err(e),
+        };
         Ok(Self {
             config,
             client: RwLock::new(client),
         })
     }
 
-    pub fn rebuild_client(&self) -> Result<(), String> {
-        let settings = self.config.get_settings();
-        let next = build_client(&settings)?;
+    pub fn prepare_client(&self, proxy_url: &str) -> Result<Client, String> {
+        build_client_for_proxy(proxy_url.trim())
+    }
+
+    pub fn swap_client(&self, next: Client) -> Result<(), String> {
         let mut guard = self.client.write().map_err(|_| "网络模块锁异常")?;
         *guard = next;
         Ok(())
@@ -71,13 +81,16 @@ impl Network {
         url: Url,
         form_pairs: &[(&str, &str)],
         referer: Option<&Url>,
+        action_name: &str,
     ) -> Result<String, String> {
         if !site_url(&url) {
             return Err("不支持的站点请求地址。".into());
         }
         let session = self.session();
         if !session.is_logged_in() {
-            return Err("云端收藏需要先登录 E-Hentai 账号，请前往「账号与设置」登录。".into());
+            return Err(format!(
+                "{action_name}需要先登录 E-Hentai 账号，请前往「账号与设置」登录。"
+            ));
         }
         let is_private = url.host_str() == Some(PRIVATE);
         if is_private && !session.has_valid_igneous() {
@@ -111,13 +124,16 @@ impl Network {
 
         let resp = req.send().await.map_err(|e| {
             if e.is_timeout() {
-                "云端收藏提交超时，请重试。".to_string()
+                format!("{action_name}提交超时，请重试。")
             } else {
-                format!("云端收藏提交失败：{e}")
+                format!("{action_name}提交失败：{e}")
             }
         })?;
         if !resp.status().is_success() {
-            return Err(format!("站点返回 HTTP {}，云端收藏保存失败。", resp.status().as_u16()));
+            return Err(format!(
+                "站点返回 HTTP {}，{action_name}失败。",
+                resp.status().as_u16()
+            ));
         }
         resp.text()
             .await
@@ -531,7 +547,7 @@ impl Network {
     }
 }
 
-fn build_client(settings: &AppSettings) -> Result<Client, String> {
+fn build_client_for_proxy(proxy_url: &str) -> Result<Client, String> {
     let mut builder = Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(7))
@@ -543,9 +559,9 @@ fn build_client(settings: &AppSettings) -> Result<Client, String> {
         .http2_keep_alive_while_idle(true)
         .redirect(redirect::Policy::none());
 
-    if !settings.proxy_url.is_empty() {
-        let proxy = Proxy::all(&settings.proxy_url)
-            .map_err(|e| format!("代理地址无效 ({})：{e}", settings.proxy_url))?;
+    if !proxy_url.is_empty() {
+        let proxy = Proxy::all(proxy_url)
+            .map_err(|e| format!("代理地址无效 ({proxy_url})：{e}"))?;
         builder = builder.proxy(proxy);
     }
 

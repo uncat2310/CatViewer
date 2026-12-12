@@ -77,10 +77,7 @@ data class ReaderPalette(
     val statusBg: Color,
     val pillBg: Color,
     val readyDot: Color,
-    val ink: Color,
-    val mutedInk: Color,
-    val track: Color,
-    val accent: Color
+    val track: Color
 )
 
 private val lightReaderPalette = ReaderPalette(
@@ -90,10 +87,7 @@ private val lightReaderPalette = ReaderPalette(
     statusBg = Color(0xE0FFFFFF),
     pillBg = Color(0x0E000000),
     readyDot = Color(0xFF1F8A4C),
-    ink = Color(0xFF141416),
-    mutedInk = Color(0xFF63636A),
-    track = Color(0x22000000),
-    accent = Color(0xFF0071E3)
+    track = Color(0x22000000)
 )
 
 private val darkReaderPalette = ReaderPalette(
@@ -103,14 +97,12 @@ private val darkReaderPalette = ReaderPalette(
     statusBg = Color(0xC4141416),
     pillBg = Color(0x1EFFFFFF),
     readyDot = Color(0xFF34C759),
-    ink = Color(0xFFF5F5F7),
-    mutedInk = Color(0xFF98989D),
-    track = Color(0x38FFFFFF),
-    accent = Color(0xFF389BFF)
+    track = Color(0x38FFFFFF)
 )
 
 val LocalEhColors = staticCompositionLocalOf { lightExtra }
 val LocalReaderColors = staticCompositionLocalOf { lightReaderPalette }
+val LocalDarkTheme = staticCompositionLocalOf { false }
 
 private val paperScheme = lightColorScheme(
     primary = Color(0xFF0071E3),
@@ -223,7 +215,8 @@ fun ReaderTheme(appearance: Appearance, content: @Composable (Boolean) -> Unit) 
     val reader = if (dark) darkReaderPalette else lightReaderPalette
     CompositionLocalProvider(
         LocalEhColors provides extra,
-        LocalReaderColors provides reader
+        LocalReaderColors provides reader,
+        LocalDarkTheme provides dark
     ) {
         MaterialTheme(
             colorScheme = if (dark) graphiteScheme else paperScheme,

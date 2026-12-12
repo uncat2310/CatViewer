@@ -2,8 +2,9 @@
     <string name="app_name">CatViewer</string>
     <color name="launcher_background">#FFFFFF</color>
     <color name="window_background">#F7F7F9</color>
-    <style name="Theme.Reader" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="Base.Theme.Reader" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowBackground">@color/window_background</item>
     </style>
+    <style name="Theme.Reader" parent="Base.Theme.Reader" />
 </resources>

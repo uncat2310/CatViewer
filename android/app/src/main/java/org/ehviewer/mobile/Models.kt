@@ -199,7 +199,7 @@ data class Catalog(
 }
 
 @Immutable
-data class CatalogSnapshot(val catalog: Catalog, val savedAt: Long, val fresh: Boolean)
+data class CatalogSnapshot(val catalog: Catalog, val fresh: Boolean)
 
 internal fun isSnapshotFresh(savedAtMs: Long, nowMs: Long, metaMinutes: Int): Boolean {
     if (metaMinutes <= 0) return false

@@ -13,7 +13,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,12 +60,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,7 +82,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -89,19 +91,21 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
+import java.util.Locale
 
 @Composable
 fun ScreenTitle(
     title: String,
     modifier: Modifier = Modifier,
-    showBrandMark: Boolean = false,
     subtitle: String? = null,
     showDivider: Boolean = false,
     action: @Composable () -> Unit = {}
@@ -120,15 +124,6 @@ fun ScreenTitle(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (showBrandMark) {
-                Image(
-                    painter = painterResource(R.drawable.ic_brand_cat),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                )
-            }
             Column(Modifier.weight(1f)) {
                 Text(
                     title,
@@ -188,9 +183,13 @@ fun GlyphButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     tint: Color = Color.Unspecified,
-    size: Dp = 44.dp
+    size: Dp = 48.dp
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(size)) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.minimumInteractiveComponentSize().size(size)
+    ) {
         Icon(
             icon,
             contentDescription = label,
@@ -208,6 +207,7 @@ fun Cover(
     modifier: Modifier = Modifier,
     radius: Dp = 12.dp,
     description: String? = null,
+    showPlaceholderIcon: Boolean = true,
     overlay: @Composable BoxScope.() -> Unit = {}
 ) {
     val shape = RoundedCornerShape(radius)
@@ -218,12 +218,14 @@ fun Cover(
             .border(0.5.dp, LocalEhColors.current.coverBorder, shape)
     ) {
         if (model == null || model == "") {
-            Icon(
-                Icons.Outlined.Image,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.align(Alignment.Center).size(22.dp)
-            )
+            if (showPlaceholderIcon) {
+                Icon(
+                    Icons.Outlined.Image,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.align(Alignment.Center).size(22.dp)
+                )
+            }
         } else {
             val context = LocalContext.current
             var attempt by remember(model) { mutableIntStateOf(0) }
@@ -262,6 +264,49 @@ fun Cover(
         overlay()
     }
 }
+
+@Composable
+fun BoxScope.CoverBadge(
+    text: String,
+    modifier: Modifier = Modifier,
+    outerPadding: Dp = 6.dp,
+    compact: Boolean = false
+) {
+    val extra = LocalEhColors.current
+    Box(
+        modifier
+            .align(Alignment.BottomEnd)
+            .padding(outerPadding)
+            .clip(RoundedCornerShape(if (compact) 6.dp else 7.dp))
+            .background(extra.badgeBg)
+            .padding(
+                horizontal = if (compact) 5.dp else 6.dp,
+                vertical = if (compact) 1.dp else 2.dp
+            )
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = extra.badgeInk
+        )
+    }
+}
+
+@Composable
+fun SyncSheetSystemBars() {
+    val dark = LocalDarkTheme.current
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+}
+
+fun storageSize(bytes: Long): String =
+    String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
 
 @Composable
 fun CategoryDot(color: Color, size: Dp = 7.dp) {
@@ -567,10 +612,12 @@ private var askedNotificationPermission = false
 @Composable
 fun rememberDownloadStarter(vm: ReaderViewModel): (Gallery) -> Unit {
     val context = LocalContext.current
-    var pending by remember { mutableStateOf<Gallery?>(null) }
+    var pendingJson by rememberSaveable { mutableStateOf<String?>(null) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        pending?.let(vm::enqueue)
-        pending = null
+        pendingJson?.let { raw ->
+            readerResult { Gallery.fromJson(org.json.JSONObject(raw)) }.getOrNull()?.let(vm::enqueue)
+        }
+        pendingJson = null
     }
     return { gallery ->
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -578,7 +625,7 @@ fun rememberDownloadStarter(vm: ReaderViewModel): (Gallery) -> Unit {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             askedNotificationPermission = true
-            pending = gallery
+            pendingJson = gallery.toJson().toString()
             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             vm.enqueue(gallery)

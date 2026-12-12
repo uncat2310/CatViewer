@@ -27,7 +27,6 @@ import java.net.URI
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private const val browserAgent = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
@@ -127,7 +126,9 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         return response(url, session.copy(pass = ""), allowImages = false) { answer ->
             val pass = Cookie.parseAll(answer.request.url, answer.headers).firstOrNull { it.name == "igneous" }?.value
                 ?: throw ReaderFailure("站点未签发里站通行证。请检查网络和账号权限。")
-            if (pass.equals("mystery", true) || pass.isBlank()) throw ReaderFailure("站点暂未授权里站访问。")
+            if (pass.equals("mystery", true) || pass.equals("expired", true) || pass.isBlank()) {
+                throw ReaderFailure("站点暂未授权里站访问。")
+            }
             Session.fromCookies("ipb_member_id=${session.member}; ipb_pass_hash=${session.hash}; igneous=$pass; sk=${session.accessKey}")
         }
     }

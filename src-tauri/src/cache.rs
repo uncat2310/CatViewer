@@ -1,5 +1,5 @@
 use crate::{
-    config::ConfigStore,
+    config::{ConfigStore, atomic_write_bytes},
     gallery::{
         Catalog, Detail, PRIVATE, detect_image_mime, gallery_url, make_page_url,
         parse_gallery_id_token, parse_image_page, parse_previews, parse_showpage_api,
@@ -126,7 +126,9 @@ impl<T: Clone> TtlMap<T> {
             && now.duration_since(*ts) <= ttl {
                 return Some(val.clone());
             }
-        self.map.remove(key);
+        if self.map.remove(key).is_some() {
+            self.order.retain(|k| k != key);
+        }
         None
     }
 
@@ -151,7 +153,6 @@ impl<T: Clone> TtlMap<T> {
 }
 
 struct GalleryRuntime {
-    base_url: Option<Url>,
     page_size: usize,
     total: usize,
     showkey: Option<String>,
@@ -163,13 +164,41 @@ struct GalleryRuntime {
 impl Default for GalleryRuntime {
     fn default() -> Self {
         Self {
-            base_url: None,
             page_size: 0,
             total: 0,
             showkey: None,
             ptokens: HashMap::new(),
             skip_hath_keys: HashMap::new(),
             showkey_gate: Arc::new(AsyncMutex::new(())),
+        }
+    }
+}
+
+/// RAII guard that removes a singleflight entry on completion OR task cancellation,
+/// and only if the map still points to the exact same `Arc` cell (safe under `force_reload`).
+pub struct InflightGuard<'a, K: Eq + std::hash::Hash, V> {
+    map: &'a Mutex<HashMap<K, Arc<V>>>,
+    key: Option<K>,
+    cell: Arc<V>,
+}
+
+impl<'a, K: Eq + std::hash::Hash, V> InflightGuard<'a, K, V> {
+    fn new(map: &'a Mutex<HashMap<K, Arc<V>>>, key: K, cell: Arc<V>) -> Self {
+        Self {
+            map,
+            key: Some(key),
+            cell,
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V> Drop for InflightGuard<'_, K, V> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take()
+            && let Ok(mut guard) = self.map.lock()
+            && guard.get(&key).is_some_and(|c| Arc::ptr_eq(c, &self.cell))
+        {
+            guard.remove(&key);
         }
     }
 }
@@ -208,8 +237,8 @@ pub struct ImageCacheEngine {
     thumb_slots: Arc<Semaphore>,
     /// Dedicated pool for active user-facing full-resolution reader pages
     active_slots: Arc<Semaphore>,
-    /// Separate pool for background prefetching so it never starves active reads
-    prefetch_slots: Arc<Semaphore>,
+    /// Separate pool for background prefetching so it never starves active reads (hot-swappable on settings change)
+    prefetch_slots: RwLock<Arc<Semaphore>>,
 }
 
 impl ImageCacheEngine {
@@ -229,25 +258,22 @@ impl ImageCacheEngine {
         fs::create_dir_all(&downloads_dir).map_err(|e| format!("创建下载目录失败：{e}"))?;
 
         // Single dedicated background disk-writer thread:
-        // keeps hot image & metadata responses 0ms disk-wait while coalescing writes safely.
+        // keeps hot image & metadata responses 0ms disk-wait while coalescing atomic writes safely.
         let (tx, rx) = mpsc::sync_channel::<(PathBuf, Arc<Vec<u8>>, bool)>(192);
         std::thread::Builder::new()
             .name("eh-disk-cache".into())
             .spawn(move || {
                 while let Ok((path, bytes, overwrite)) = rx.recv() {
-                    if !overwrite && path.exists() {
+                    if !overwrite && fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
                         continue;
                     }
-                    if let Some(parent) = path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    let _ = fs::write(&path, &*bytes);
+                    let _ = atomic_write_bytes(&path, &bytes);
                 }
             })
             .map_err(|e| format!("启动后台缓存写入线程失败：{e}"))?;
 
         let settings = config.get_settings();
-        let conc = settings.concurrency.clamp(2, 10);
+        let conc = settings.concurrency.clamp(1, 10);
         let total_mem = settings.mem_cache_mb.clamp(48, 256) * 1024 * 1024;
         let thumb_mem_cap = (total_mem * 3) / 10;
         let page_mem_cap = total_mem - thumb_mem_cap;
@@ -271,8 +297,15 @@ impl ImageCacheEngine {
             disk_writer: tx,
             thumb_slots: Arc::new(Semaphore::new(18)),
             active_slots: Arc::new(Semaphore::new(8)),
-            prefetch_slots: Arc::new(Semaphore::new(conc)),
+            prefetch_slots: RwLock::new(Arc::new(Semaphore::new(conc))),
         })
+    }
+
+    pub fn apply_concurrency(&self, concurrency: usize) {
+        let conc = concurrency.clamp(1, 10);
+        if let Ok(mut guard) = self.prefetch_slots.write() {
+            *guard = Arc::new(Semaphore::new(conc));
+        }
     }
 
     pub fn apply_memory_limit(&self, mem_cache_mb: usize) {
@@ -353,18 +386,18 @@ impl ImageCacheEngine {
         }
     }
 
-    pub fn get_or_create_detail_cell(&self, key: &str) -> DetailCell {
+    pub fn acquire_detail_cell(
+        &self,
+        key: &str,
+    ) -> (DetailCell, InflightGuard<'_, String, OnceCell<Result<Detail, String>>>) {
         let mut guard = self.inflight_details.lock().expect("inflight_details lock");
-        guard
+        let cell = guard
             .entry(key.to_string())
             .or_insert_with(|| Arc::new(OnceCell::new()))
-            .clone()
-    }
-
-    pub fn finish_detail_cell(&self, key: &str) {
-        if let Ok(mut guard) = self.inflight_details.lock() {
-            guard.remove(key);
-        }
+            .clone();
+        drop(guard);
+        let cleanup = InflightGuard::new(&self.inflight_details, key.to_string(), cell.clone());
+        (cell, cleanup)
     }
 
     pub fn clear_metadata_caches(&self) {
@@ -419,17 +452,13 @@ impl ImageCacheEngine {
             }
             d.order.retain(|k| !k.starts_with(gallery_url));
         }
-        let _ = fs::remove_file(self.meta_disk_path("d", &format!("{gallery_url}#p=0")));
+        let _ = fs::remove_file(self.meta_disk_path("d", gallery_url));
     }
 
     /// Registers parsed gallery detail previews & metadata into the runtime cache
     pub async fn seed_detail(&self, detail: &Detail) {
-        let Ok(url) = Url::parse(&detail.gallery.url) else {
-            return;
-        };
         let rt = self.get_or_create_runtime(detail.gallery.gid);
         let mut guard = rt.write().await;
-        guard.base_url = Some(url);
         if detail.total > 0 {
             guard.total = detail.total;
         }
@@ -545,11 +574,12 @@ impl ImageCacheEngine {
         {
             return true;
         }
-        if self.download_page_path(gid, page).exists() {
+        if fs::metadata(self.download_page_path(gid, page)).is_ok_and(|m| m.len() > 0) {
             return true;
         }
-        self.disk_page_path(gid, page, true).exists()
-            || (!orig && self.disk_page_path(gid, page, false).exists())
+        fs::metadata(self.disk_page_path(gid, page, true)).is_ok_and(|m| m.len() > 0)
+            || (!orig
+                && fs::metadata(self.disk_page_path(gid, page, false)).is_ok_and(|m| m.len() > 0))
     }
 
     pub fn cached_pages_list(&self, gid: u64, total: usize) -> Vec<usize> {
@@ -649,37 +679,32 @@ impl ImageCacheEngine {
                 .or_insert_with(|| Arc::new(OnceCell::new()))
                 .clone()
         };
+        let _inflight_guard =
+            InflightGuard::new(&self.inflight_thumbs, thumb_url.to_string(), cell.clone());
 
         let ref_parsed = referer_url.and_then(|s| Url::parse(s).ok());
         let engine = self.clone();
         let url_owned = thumb_url.to_string();
 
-        let result = cell
-            .get_or_init(|| async move {
-                let _permit = engine
-                    .thumb_slots
-                    .acquire()
-                    .await
-                    .map_err(|_| "缩略图服务暂不可用")?;
-                let (bytes, mime) = engine.network.picture(parsed, ref_parsed.as_ref()).await?;
-                let cached = CachedImage {
-                    bytes: Arc::new(bytes),
-                    mime: mime.to_string(),
-                };
-                if let Ok(mut mem) = engine.thumb_mem.lock() {
-                    mem.insert(Self::mem_thumb_key(&url_owned), cached.clone());
-                }
-                engine.enqueue_disk_write(bin_path, cached.bytes.clone());
-                Ok(cached)
-            })
-            .await
-            .clone();
-
-        if let Ok(mut inflight) = self.inflight_thumbs.lock() {
-            inflight.remove(thumb_url);
-        }
-
-        result
+        cell.get_or_init(|| async move {
+            let _permit = engine
+                .thumb_slots
+                .acquire()
+                .await
+                .map_err(|_| "缩略图服务暂不可用")?;
+            let (bytes, mime) = engine.network.picture(parsed, ref_parsed.as_ref()).await?;
+            let cached = CachedImage {
+                bytes: Arc::new(bytes),
+                mime: mime.to_string(),
+            };
+            if let Ok(mut mem) = engine.thumb_mem.lock() {
+                mem.insert(Self::mem_thumb_key(&url_owned), cached.clone());
+            }
+            engine.enqueue_disk_write(bin_path, cached.bytes.clone());
+            Ok(cached)
+        })
+        .await
+        .clone()
     }
 
     /// Fetch a full gallery page image with:
@@ -769,31 +794,30 @@ impl ImageCacheEngine {
                 .or_insert_with(|| Arc::new(OnceCell::new()))
                 .clone()
         };
+        let _inflight_guard = InflightGuard::new(&self.inflight_pages, (gid, page), cell.clone());
 
         let engine = self.clone();
         let base_clone = base.clone();
 
-        let result = cell
-            .get_or_init(|| async move {
-                let _permit = if is_prefetch {
-                    engine.prefetch_slots.acquire().await
-                } else {
-                    engine.active_slots.acquire().await
-                }
-                .map_err(|_| "下载队列已关闭")?;
+        cell.get_or_init(|| async move {
+            let _permit = if is_prefetch {
+                let sem = engine
+                    .prefetch_slots
+                    .read()
+                    .map_err(|_| "下载队列锁异常")?
+                    .clone();
+                sem.acquire_owned().await
+            } else {
+                engine.active_slots.clone().acquire_owned().await
+            }
+            .map_err(|_| "下载队列已关闭")?;
 
-                engine
-                    .fetch_page_from_network(&base_clone, gid, page, force_reload)
-                    .await
-            })
-            .await
-            .clone();
-
-        if let Ok(mut inflight) = self.inflight_pages.lock() {
-            inflight.remove(&(gid, page));
-        }
-
-        result
+            engine
+                .fetch_page_from_network(&base_clone, gid, page, force_reload)
+                .await
+        })
+        .await
+        .clone()
     }
 
     async fn fetch_page_from_network(
@@ -1040,6 +1064,8 @@ impl ImageCacheEngine {
                 .or_insert_with(|| Arc::new(OnceCell::new()))
                 .clone()
         };
+        let _inflight_guard =
+            InflightGuard::new(&self.inflight_overviews, (gid, overview_idx), cell.clone());
 
         let rt = self.get_or_create_runtime(gid);
         let mut url = base.clone();
@@ -1048,33 +1074,26 @@ impl ImageCacheEngine {
                 .append_pair("p", &overview_idx.to_string());
         }
 
-        let res = cell
-            .get_or_init(|| async move {
-                let html = self.network.html(url).await?;
-                let previews = {
-                    let doc = Html::parse_document(&html);
-                    parse_previews(doc.root_element(), base)
-                };
-                if previews.is_empty() {
-                    return Err("未能解析画廊预览页，可能网络异常或需要重新登录。".into());
-                }
-                let mut guard = rt.write().await;
-                if overview_idx == 0 && guard.page_size == 0 {
-                    guard.page_size = previews.len();
-                }
-                for (p, item) in previews {
-                    guard.ptokens.insert(p, item.ptoken);
-                }
-                Ok(())
-            })
-            .await
-            .clone();
-
-        if let Ok(mut inflight) = self.inflight_overviews.lock() {
-            inflight.remove(&(gid, overview_idx));
-        }
-
-        res
+        cell.get_or_init(|| async move {
+            let html = self.network.html(url).await?;
+            let previews = {
+                let doc = Html::parse_document(&html);
+                parse_previews(doc.root_element(), base)
+            };
+            if previews.is_empty() {
+                return Err("未能解析画廊预览页，可能网络异常或需要重新登录。".into());
+            }
+            let mut guard = rt.write().await;
+            if overview_idx == 0 && guard.page_size == 0 {
+                guard.page_size = previews.len();
+            }
+            for (p, item) in previews {
+                guard.ptokens.insert(p, item.ptoken);
+            }
+            Ok(())
+        })
+        .await
+        .clone()
     }
 
     /// Pre-warms the first few pages (e.g. resumePage..+3) the moment a gallery detail opens,
@@ -1094,8 +1113,12 @@ impl ImageCacheEngine {
         let Some((gid, _)) = parse_gallery_id_token(&base) else {
             return;
         };
+        let preload_count = self.config.get_settings().preload_count;
+        if preload_count == 0 {
+            return;
+        }
         let start = start_page.clamp(1, total);
-        let count = self.config.get_settings().preload_count.clamp(1, 4);
+        let count = preload_count.min(4);
         for offset in 0..count {
             let p = start + offset;
             if p > total || self.is_page_cached(gid, p) {

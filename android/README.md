@@ -27,7 +27,7 @@
   - 底部翻页栏采用全圆角对称胶囊设计，云端收藏弹窗 10 个收藏夹一屏全览、保存按钮固定置底免滑动。
 - **冷启动秒开与无感静默更新（SWR）**：
   - 启动时将 Keystore 解密、书库解析、WorkManager 初始化与 DNS 预热全部移至后台 IO 线程，实测冷启 ~120ms。
-  - 列表与详情均采用轻量 JSON 快照秒开 + 过期后台静默刷新，封面缓存键统一并开启 RGB565 硬解零闪烁直出。
+  - 列表与详情均采用轻量 JSON 快照秒开 + 过期后台静默刷新，预热与列表封面均开启 RGB565 硬解缓存与快速出图。
 - **双色清爽主题直通阅读器**：
   - **浅色模式**：白瓷灰背景（`#F7F7F9`）+ 纯白卡片 + 苹果蓝强调色；阅读页同步采用纯白纸面（`#FFFFFF`）与磨砂白悬浮控制胶囊。
   - **深色模式**：纯正 OLED 纯黑（`#000000`）+ 中性炭黑卡片与阅读器控制栏（`#141416` / `#1C1C1E`），零藏青色偏，分段滑块遵循 iOS 深色高亮层级。
@@ -44,7 +44,7 @@
 
 ### 下载安装
 
-前往 [Releases 页面](https://github.com/uncat2310/CatViewer/releases/latest) 下载最新 `CatViewer-Android_2.1.2.apk` 直接安装（旧版用户可直接无损覆盖升级，保留所有登录态、收藏与离线记录）。
+前往 [Releases 页面](https://github.com/uncat2310/CatViewer/releases/latest) 下载最新 `CatViewer-Android_2.1.3.apk` 直接安装（旧版用户可直接无损覆盖升级，保留所有登录态、收藏与离线记录）。
 
 ### 本地构建与测试
 
@@ -66,7 +66,7 @@
 ### Key Features
 
 - **Seamless Punch-Hole Full-Screen & Apple-Inspired Mobile UI**: Top header wraps the centered punch-hole status bar seamlessly (zero color seam), morphing into a soft translucent fade on downward scroll while auto-hiding the floating 56dp glass tab dock. Enables `shortEdges` / `always` display cutout mode for full-bleed reading, with a symmetrical pagination capsule and a single-screen 10-folder Cloud Favorites sheet with pinned bottom save controls.
-- **Instant Cold-Start & Stale-While-Revalidate (SWR)**: Moves Keystore decryption, store parsing, WorkManager init, and DNS prewarm off the Main Thread (~120ms cold start). Persists fast JSON catalog snapshots (~3ms read) with silent background refresh and unified RGB565 Coil cover caching.
+- **Instant Cold-Start & Stale-While-Revalidate (SWR)**: Moves Keystore decryption, store parsing, WorkManager init, and DNS prewarm off the Main Thread (~120ms cold start). Persists fast JSON catalog snapshots (~3ms read) with silent background refresh and RGB565 Coil cover caching with prewarming.
 - **Dual-Theme Reader (No Navy Cast)**: Porcelain Light mode renders the reader on pure white paper (`#FFFFFF`) with frosted light HUD capsules; Dark mode uses pure OLED black (`#000000`) and neutral charcoal (`#1C1C1E`) controls across the entire app.
 - **High-Speed Prefetch & 6-Thread Zero-Idle Background Downloads**: Out-of-the-box recommended defaults (12-page prefetch, 1024 MB cache, 6-thread sliding-window offline downloads with live speed display, Wi-Fi-only toggle, tap-zone & volume-key turns), paced `showpage` calls, automatic retry for transient prefetch drops, 3-way GPU pre-decode, and on-demand WorkManager `dataSync` foreground notification that terminates cleanly with zero idle background footprint.
 - **Built-In GitHub Auto-Update**: Checks `uncat2310/CatViewer` GitHub Releases quietly on startup or manually from **Settings → Software Update**, strictly validates HTTPS GitHub domains and APK magic bytes, shows live download progress, and launches the Android system package installer via `FileProvider`.

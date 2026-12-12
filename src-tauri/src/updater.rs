@@ -23,8 +23,8 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/uncat2310/CatViewer/releases/latest";
+const RELEASES_LIST_API_URL: &str =
+    "https://api.github.com/repos/uncat2310/CatViewer/releases?per_page=10";
 const MAX_UPDATE_BYTES: u64 = 120 * 1024 * 1024;
 const MIN_UPDATE_BYTES: u64 = 1024 * 1024;
 
@@ -37,16 +37,20 @@ pub struct GhAsset {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct GhRelease {
-    tag_name: String,
+pub struct GhRelease {
+    pub tag_name: String,
     #[serde(default)]
-    html_url: String,
+    pub draft: bool,
     #[serde(default)]
-    body: String,
+    pub prerelease: bool,
     #[serde(default)]
-    published_at: String,
+    pub html_url: String,
     #[serde(default)]
-    assets: Vec<GhAsset>,
+    pub body: String,
+    #[serde(default)]
+    pub published_at: String,
+    #[serde(default)]
+    pub assets: Vec<GhAsset>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -145,8 +149,39 @@ pub fn select_release_asset(assets: &[GhAsset]) -> Option<GhAsset> {
     exe_assets.first().map(|a| (*a).clone())
 }
 
+/// Picks the newest stable (non-draft, non-prerelease) release with a Windows `.exe` asset.
+/// Skips Android-only releases cleanly; falls back to the newest stable release with `None` asset
+/// so callers never falsely report an installable update.
+pub fn select_desktop_release(releases: &[GhRelease]) -> Option<(&GhRelease, Option<GhAsset>)> {
+    let stable: Vec<&GhRelease> = releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .collect();
+
+    let mut best_with_asset = None;
+    for rel in &stable {
+        let Some(asset) = select_release_asset(&rel.assets) else {
+            continue;
+        };
+        let ver = parse_semver(&rel.tag_name).map(|(ma, mi, pa, pre)| (ma, mi, pa, !pre));
+        let is_better = match &best_with_asset {
+            None => true,
+            Some((_, _, best_ver)) => ver > *best_ver,
+        };
+        if is_better {
+            best_with_asset = Some((*rel, asset, ver));
+        }
+    }
+
+    if let Some((rel, asset, _)) = best_with_asset {
+        return Some((rel, Some(asset)));
+    }
+
+    stable.first().map(|rel| (*rel, None))
+}
+
 pub async fn check_latest_release(network: &Network) -> Result<UpdateInfo, String> {
-    let url = Url::parse(RELEASES_API_URL).expect("static releases url");
+    let url = Url::parse(RELEASES_LIST_API_URL).expect("static releases url");
     let resp = network
         .raw_client()
         .get(url)
@@ -174,18 +209,31 @@ pub async fn check_latest_release(network: &Network) -> Result<UpdateInfo, Strin
         ));
     }
 
-    let release: GhRelease = resp
+    let releases: Vec<GhRelease> = resp
         .json()
         .await
         .map_err(|e| format!("解析更新信息失败：{e}"))?;
+
+    let Some((release, chosen)) = select_desktop_release(&releases) else {
+        return Ok(UpdateInfo {
+            current_version: CURRENT_VERSION.to_string(),
+            latest_version: CURRENT_VERSION.to_string(),
+            has_update: false,
+            asset_name: String::new(),
+            download_url: String::new(),
+            asset_size: 0,
+            release_url: "https://github.com/uncat2310/CatViewer/releases".into(),
+            release_notes: String::new(),
+            published_at: String::new(),
+        });
+    };
 
     let latest_clean = release
         .tag_name
         .trim()
         .trim_start_matches(['v', 'V'])
         .to_string();
-    let has_update = is_newer_version(CURRENT_VERSION, &latest_clean);
-    let chosen = select_release_asset(&release.assets);
+    let has_update = chosen.is_some() && is_newer_version(CURRENT_VERSION, &latest_clean);
 
     let (asset_name, download_url, asset_size) = match chosen {
         Some(a) => (a.name, a.browser_download_url, a.size),
@@ -207,7 +255,7 @@ pub async fn check_latest_release(network: &Network) -> Result<UpdateInfo, Strin
         asset_size,
         release_url,
         release_notes: release.body.trim().to_string(),
-        published_at: release.published_at,
+        published_at: release.published_at.clone(),
     })
 }
 
@@ -408,13 +456,15 @@ pub async fn download_and_install(
 
     spawn_windows_updater(&updates_dir, &final_path)?;
 
-    // Exit cleanly right after returning Ok(()) so the detached updater can replace the EXE without file lock
+    // Exit cleanly right after returning Ok(()) so the detached updater can replace the EXE without file lock.
+    // Keep UPDATE_IN_PROGRESS latched until exit so rapid clicks during the 280ms window cannot spawn a second updater.
     let app_for_exit = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(280)).await;
         app_for_exit.exit(0);
     });
 
+    std::mem::forget(_guard);
     Ok(())
 }
 

@@ -96,6 +96,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -105,6 +106,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -138,13 +140,13 @@ fun ReaderScreen(
     var jumpDialog by rememberSaveable(gallery.key) { mutableStateOf(false) }
     var target by remember { mutableStateOf(Jump(request.start)) }
     var visibleFile by remember { mutableStateOf<File?>(null) }
-    var pendingSave by remember { mutableStateOf<File?>(null) }
+    var pendingSavePath by rememberSaveable(gallery.key) { mutableStateOf<String?>(null) }
     var backwards by remember { mutableStateOf(false) }
 
     val share = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.data?.data
-        val file = pendingSave
-        pendingSave = null
+        val file = pendingSavePath?.let(::File)?.takeIf(File::isFile)
+        pendingSavePath = null
         if (uri != null && file != null) vm.savePage(file, uri)
     }
 
@@ -197,6 +199,7 @@ fun ReaderScreen(
     val layerInsets = WindowInsets.safeDrawing
     val density = LocalDensity.current
     val animMs = if (android.animation.ValueAnimator.areAnimatorsEnabled()) 180 else 0
+    val colors = MaterialTheme.colorScheme
     val rc = LocalReaderColors.current
 
     BoxWithConstraints(Modifier.fillMaxSize().background(rc.canvas)) {
@@ -204,7 +207,7 @@ fun ReaderScreen(
         val decode = with(density) {
             val width = (maxWidth.roundToPx() / stride).coerceAtMost(1920)
             val height = if (scroll) 7168 else maxHeight.roundToPx().coerceAtMost(2800)
-            PageDecodeSize(width, height, if (scroll) Fit.Screen else prefs.fit, scrolling = scroll)
+            PageDecodeSize(width, height, if (scroll) Fit.Screen else prefs.fit)
         }
         LaunchedEffect(images, current, stride, prefs.prefetch, backwards, decode) {
             images.update(current, stride, prefs.prefetch, backwards, decode)
@@ -277,13 +280,13 @@ fun ReaderScreen(
                     beyondViewportPageCount = 2
                 ) { index ->
                     val first = index * stride + 1
-                    val ordered = (first..minOf(total, first + stride - 1)).let { if (rtl) it.reversed() else it }
+                    val ordered = (first..minOf(total, first + stride - 1)).let { if (rtl) it.reversed() else it }.toList()
                     Row(
                         Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ordered.forEach { number ->
+                        ordered.forEachIndexed { slotIndex, number ->
                             PageImage(
                                 number = number,
                                 images = images,
@@ -292,6 +295,8 @@ fun ReaderScreen(
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                                 scrolling = false,
                                 tapZoneEnabled = prefs.tapZoneFlip,
+                                slotIndex = slotIndex,
+                                slotCount = ordered.size,
                                 onToggleControls = { controls = !controls },
                                 onTapLeft = { stepDelta(if (rtl) 1 else -1) },
                                 onTapRight = { stepDelta(if (rtl) -1 else 1) },
@@ -326,7 +331,7 @@ fun ReaderScreen(
                 Text(
                     "$current / $total",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = rc.ink.copy(alpha = 0.88f),
+                    color = colors.onSurface.copy(alpha = 0.88f),
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
@@ -347,7 +352,7 @@ fun ReaderScreen(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = rc.controls,
-                contentColor = rc.ink,
+                contentColor = colors.onSurface,
                 border = BorderStroke(0.5.dp, rc.controlBorder),
                 shadowElevation = 4.dp
             ) {
@@ -360,14 +365,14 @@ fun ReaderScreen(
                         Text(
                             gallery.title,
                             style = MaterialTheme.typography.titleSmall,
-                            color = rc.ink,
+                            color = colors.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             "${mode.shortLabel} · ${prefs.quality.label}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = rc.mutedInk,
+                            color = colors.onSurfaceVariant,
                             maxLines = 1
                         )
                     }
@@ -419,6 +424,7 @@ fun ReaderScreen(
             sheetState = readerSheetState,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
+            SyncSheetSystemBars()
             val store = vm.app.preferences
             Column(
                 Modifier
@@ -521,7 +527,7 @@ fun ReaderScreen(
                             settingsSheet = false
                             val file = visibleFile ?: return@OutlinedButton
                             val extension = fileExtension(file) ?: "jpg"
-                            pendingSave = file
+                            pendingSavePath = file.path
                             val mime = if (extension == "jpg") "image/jpeg" else "image/$extension"
                             val intent = android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
                                 .setType(mime).addCategory(android.content.Intent.CATEGORY_OPENABLE)
@@ -545,12 +551,12 @@ fun ReaderScreen(
 
 @Composable
 private fun ReaderIcon(icon: ImageVector, description: String, action: () -> Unit, enabled: Boolean = true) {
-    val rc = LocalReaderColors.current
+    val onSurface = MaterialTheme.colorScheme.onSurface
     IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(48.dp)) {
         Icon(
             icon,
             contentDescription = description,
-            tint = if (enabled) rc.ink else rc.ink.copy(alpha = 0.34f)
+            tint = if (enabled) onSurface else onSurface.copy(alpha = 0.34f)
         )
     }
 }
@@ -566,20 +572,21 @@ private fun ReaderFooter(
     go: (Int) -> Unit,
     openJump: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
     val rc = LocalReaderColors.current
     var drag by remember(current) { mutableStateOf<Float?>(null) }
     val groupStart = ((current - 1) / stride) * stride + 1
     val back = groupStart - stride
     val forward = groupStart + stride
     val sliderColors = SliderDefaults.colors(
-        thumbColor = rc.accent,
-        activeTrackColor = rc.accent,
+        thumbColor = colors.primary,
+        activeTrackColor = colors.primary,
         inactiveTrackColor = rc.track
     )
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = rc.controls,
-        contentColor = rc.ink,
+        contentColor = colors.onSurface,
         border = BorderStroke(0.5.dp, rc.controlBorder),
         shadowElevation = 4.dp
     ) {
@@ -627,7 +634,7 @@ private fun ReaderFooter(
                     TextButton(onClick = openJump) {
                         Text(
                             "${drag?.let { kotlin.math.round(it).toInt() } ?: current} / $total",
-                            color = rc.ink,
+                            color = colors.onSurface,
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
@@ -647,12 +654,12 @@ private fun ReaderFooter(
                                 Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(if (readyCount >= 3) rc.readyDot else rc.accent)
+                                    .background(if (readyCount >= 3) rc.readyDot else colors.primary)
                             )
                             Text(
                                 "已预载 $readyCount",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = rc.mutedInk
+                                color = colors.onSurfaceVariant
                             )
                         }
                     }
@@ -668,6 +675,13 @@ private fun ReaderFooter(
     }
 }
 
+private fun clampZoomOffset(raw: Offset, zoom: Float, size: IntSize): Offset {
+    if (zoom <= 1.02f || size.width <= 0 || size.height <= 0) return Offset.Zero
+    val maxX = (size.width * (zoom - 1f) / 2f).coerceAtLeast(0f)
+    val maxY = (size.height * (zoom - 1f) / 2f).coerceAtLeast(0f)
+    return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
+}
+
 @Composable
 private fun PageImage(
     number: Int,
@@ -677,6 +691,8 @@ private fun PageImage(
     modifier: Modifier,
     scrolling: Boolean,
     tapZoneEnabled: Boolean,
+    slotIndex: Int = 0,
+    slotCount: Int = 1,
     onToggleControls: () -> Unit,
     onTapLeft: () -> Unit,
     onTapRight: () -> Unit,
@@ -689,6 +705,7 @@ private fun PageImage(
     var targetZoom by remember(number) { mutableFloatStateOf(1f) }
     var pinchActive by remember(number) { mutableStateOf(false) }
     var offset by remember(number) { mutableStateOf(Offset.Zero) }
+    var boxSize by remember(number) { mutableStateOf(IntSize.Zero) }
 
     val zoomAnimMs = if (pinchActive || !android.animation.ValueAnimator.areAnimatorsEnabled()) 0 else 180
     val animatedZoom by animateFloatAsState(targetValue = targetZoom, animationSpec = tween(zoomAnimMs), label = "page-zoom")
@@ -702,13 +719,18 @@ private fun PageImage(
     val currentLeft by rememberUpdatedState(onTapLeft)
     val currentRight by rememberUpdatedState(onTapRight)
     val currentZone by rememberUpdatedState(tapZoneEnabled)
+    val currentSlotIndex by rememberUpdatedState(slotIndex)
+    val currentSlotCount by rememberUpdatedState(slotCount)
     val report by rememberUpdatedState(onDisplayed)
 
     val transform = rememberTransformableState { scale, pan, _ ->
         pinchActive = true
         val next = (targetZoom * scale).coerceIn(1f, 5f)
         targetZoom = next
-        offset = if (next <= 1.02f) Offset.Zero else offset + pan
+        offset = clampZoomOffset(offset + pan, next, boxSize)
+    }
+    LaunchedEffect(transform.isTransformInProgress) {
+        if (!transform.isTransformInProgress) pinchActive = false
     }
 
     DisposableEffect(images, number) {
@@ -723,6 +745,10 @@ private fun PageImage(
     Box(
         modifier
             .then(aspect)
+            .onSizeChanged { measured ->
+                boxSize = measured
+                offset = clampZoomOffset(offset, targetZoom, measured)
+            }
             .clipToBounds()
             .semantics {
                 contentDescription = "第 $number 页"
@@ -732,7 +758,8 @@ private fun PageImage(
                 detectTapGestures(
                     onTap = { pos ->
                         if (!scrolling && currentZone && targetZoom <= 1.02f && size.width > 0) {
-                            val ratio = pos.x / size.width.toFloat()
+                            val totalWidth = size.width.toFloat() * currentSlotCount.coerceAtLeast(1)
+                            val ratio = (currentSlotIndex * size.width.toFloat() + pos.x) / totalWidth
                             when {
                                 ratio < 0.28f -> currentLeft()
                                 ratio > 0.72f -> currentRight()
@@ -752,7 +779,11 @@ private fun PageImage(
                             val cx = size.width / 2f
                             val cy = size.height / 2f
                             targetZoom = zoomTo
-                            offset = Offset((cx - pos.x) * (zoomTo - 1f), (cy - pos.y) * (zoomTo - 1f))
+                            offset = clampZoomOffset(
+                                Offset((cx - pos.x) * (zoomTo - 1f), (cy - pos.y) * (zoomTo - 1f)),
+                                zoomTo,
+                                size
+                            )
                         }
                     }
                 )
@@ -786,6 +817,7 @@ private fun PageImage(
                 onError = { images.decodeFailed(number, file) }
             )
         }
+        val colors = MaterialTheme.colorScheme
         val rc = LocalReaderColors.current
         if (load.busy && file == null) {
             var delayed by remember { mutableStateOf(false) }
@@ -795,11 +827,11 @@ private fun PageImage(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CircularProgressIndicator(Modifier.size(26.dp), color = rc.accent, strokeWidth = 2.5.dp)
+                    CircularProgressIndicator(Modifier.size(26.dp), color = colors.primary, strokeWidth = 2.5.dp)
                     Text(
                         "第 $number 页",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = rc.mutedInk
+                        color = colors.onSurfaceVariant
                     )
                 }
             }
@@ -807,7 +839,7 @@ private fun PageImage(
         if (load.error != null) {
             Surface(
                 color = rc.controls,
-                contentColor = rc.ink,
+                contentColor = colors.onSurface,
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(0.5.dp, rc.controlBorder),
                 modifier = Modifier.padding(20.dp)
@@ -819,9 +851,9 @@ private fun PageImage(
                 ) {
                     Text(load.error.orEmpty(), style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = {
-                        images.retry(number, reload = file != null || load.error == "无法显示本页图片，请重试。")
+                        images.retry(number, reload = true)
                     }) {
-                        Text("换线重试", color = rc.accent)
+                        Text("换线重试", color = colors.primary)
                     }
                 }
             }

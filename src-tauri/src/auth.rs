@@ -6,7 +6,10 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -52,18 +55,50 @@ impl SyncServerState {
     }
 }
 
+/// Checks whether `parsed` is an allowed HTTPS external URL (E-Hentai/ExHentai or CatViewer GitHub repo).
+pub fn is_allowed_external_url(parsed: &Url) -> bool {
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "e-hentai.org" | "exhentai.org" | "forums.e-hentai.org"
+    ) {
+        return true;
+    }
+    if lower == "github.com" {
+        let path = parsed.path();
+        return path == "/uncat2310/CatViewer" || path.starts_with("/uncat2310/CatViewer/");
+    }
+    false
+}
+
+/// Restricts loopback sync CORS reflection strictly to official E-Hentai/ExHentai origins.
+pub(crate) fn allowed_sync_origin(origin: Option<&str>) -> Option<&'static str> {
+    match origin.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("https://e-hentai.org") => Some("https://e-hentai.org"),
+        Some("https://exhentai.org") => Some("https://exhentai.org"),
+        Some("https://forums.e-hentai.org") => Some("https://forums.e-hentai.org"),
+        _ => None,
+    }
+}
+
 /// Opens a validated HTTPS URL in the user's system default browser.
 pub fn open_in_default_browser(url_str: &str) -> Result<(), String> {
     let parsed = Url::parse(url_str).map_err(|_| "无效的网址")?;
     if parsed.scheme() != "https" {
         return Err("仅允许打开 HTTPS 链接".into());
     }
-    let allowed = matches!(
-        parsed.host_str(),
-        Some("e-hentai.org" | "exhentai.org" | "forums.e-hentai.org")
-    );
-    if !allowed {
-        return Err("仅允许打开 E-Hentai / ExHentai 官方页面".into());
+    if !is_allowed_external_url(&parsed) {
+        return Err("仅允许打开 E-Hentai / ExHentai 或 CatViewer 官方发布页面".into());
     }
 
     #[cfg(target_os = "windows")]
@@ -121,12 +156,15 @@ pub(crate) async fn read_full_http_request(
                     if let Some((k, v)) = line.split_once(':')
                         && k.trim().eq_ignore_ascii_case("content-length") {
                             content_length = v.trim().parse().unwrap_or(0);
+                            if content_length > MAX_HTTP_REQ_BYTES {
+                                return Err("请求过大".into());
+                            }
                         }
                 }
             }
 
         if let Some(end) = header_end
-            && buf.len() >= end + content_length {
+            && buf.len() >= end.saturating_add(content_length) {
                 break;
             }
     }
@@ -148,7 +186,7 @@ pub(crate) async fn read_full_http_request(
         }
     }
 
-    let body_slice = &buf[end..buf.len().min(end + content_length.max(buf.len() - end))];
+    let body_slice = &buf[end..buf.len().min(end.saturating_add(content_length))];
     Ok((method, target, headers, body_slice.to_vec()))
 }
 
@@ -249,72 +287,87 @@ pub async fn start_browser_sync_server(
     tauri::async_runtime::spawn(async move {
         let deadline = tokio::time::sleep(Duration::from_secs(600));
         tokio::pin!(deadline);
+        let (done_tx, mut done_rx) = tokio::sync::watch::channel(false);
+        let completed = Arc::new(AtomicBool::new(false));
 
         loop {
             tokio::select! {
                 _ = &mut rx => break,
                 _ = &mut deadline => break,
+                changed = done_rx.changed() => {
+                    if changed.is_err() || *done_rx.borrow() {
+                        break;
+                    }
+                }
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { continue; };
-                    let Ok((method, target, headers, body)) = read_full_http_request(&mut stream).await else {
-                        continue;
-                    };
-                    let origin = headers
-                        .get("origin")
-                        .cloned()
-                        .unwrap_or_else(|| "*".to_string());
+                    let expected_token = expected_token.clone();
+                    let config = config.clone();
+                    let network = network.clone();
+                    let app = app.clone();
+                    let done_tx = done_tx.clone();
+                    let completed = completed.clone();
 
-                    if method == "OPTIONS" {
-                        let _ = write_cors_preflight(&mut stream, &origin).await;
-                        continue;
-                    }
+                    tokio::spawn(async move {
+                        let Ok((method, target, headers, body)) = read_full_http_request(&mut stream).await else {
+                            return;
+                        };
+                        let origin = allowed_sync_origin(headers.get("origin").map(String::as_str));
 
-                    if !target.starts_with("/sync") {
-                        let _ = write_http_response(&mut stream, 404, "text/plain; charset=utf-8", &origin, "Not Found").await;
-                        continue;
-                    }
-
-                    let is_fetch = headers.get("sec-fetch-mode").is_some_and(|v| v == "cors")
-                        || headers.get("content-type").is_some_and(|v| v.contains("text/plain") || v.contains("application/json"));
-
-                    let (req_token, raw_cookie) = extract_sync_token_and_cookie(&method, &target, &headers, &body);
-                    if req_token != expected_token {
-                        if is_fetch {
-                            let _ = write_http_response(&mut stream, 403, "text/plain; charset=utf-8", &origin, "同步令牌无效或已过期，请在 CatViewer Desktop 中重新点击「用默认浏览器同步」。").await;
-                        } else {
-                            let _ = write_http_response(&mut stream, 403, "text/html; charset=utf-8", &origin, &sync_result_html(false, "同步令牌无效或已过期，请在 CatViewer Desktop 中重新点击「用默认浏览器同步」。")).await;
+                        if method == "OPTIONS" {
+                            let _ = write_cors_preflight(&mut stream, origin).await;
+                            return;
                         }
-                        continue;
-                    }
 
-                    match import_cookies(&config, &network, Some(raw_cookie), None, None, None).await {
-                        Ok(summary) => {
-                            let msg = if summary.has_igneous {
-                                "表站与里站通行证已全部同步完成！您可以返回 CatViewer Desktop 继续浏览。"
-                            } else {
-                                "表站账号已同步成功！里站状态与代理提示已在 CatViewer Desktop 中显示。"
-                            };
+                        if !target.starts_with("/sync") {
+                            let _ = write_http_response(&mut stream, 404, "text/plain; charset=utf-8", origin, "Not Found").await;
+                            return;
+                        }
+
+                        let is_fetch = headers.get("sec-fetch-mode").is_some_and(|v| v == "cors")
+                            || headers.get("content-type").is_some_and(|v| v.contains("text/plain") || v.contains("application/json"));
+
+                        let (req_token, raw_cookie) = extract_sync_token_and_cookie(&method, &target, &headers, &body);
+                        if req_token != expected_token {
                             if is_fetch {
-                                let _ = write_http_response(&mut stream, 200, "text/plain; charset=utf-8", &origin, msg).await;
+                                let _ = write_http_response(&mut stream, 403, "text/plain; charset=utf-8", origin, "同步令牌无效或已过期，请在 CatViewer Desktop 中重新点击「用默认浏览器同步」。").await;
                             } else {
-                                let _ = write_http_response(&mut stream, 200, "text/html; charset=utf-8", &origin, &sync_result_html(true, msg)).await;
+                                let _ = write_http_response(&mut stream, 403, "text/html; charset=utf-8", origin, &sync_result_html(false, "同步令牌无效或已过期，请在 CatViewer Desktop 中重新点击「用默认浏览器同步」。")).await;
                             }
-                            let _ = app.emit("auth-updated", &summary);
-                            if let Some(main_win) = app.get_webview_window("main") {
-                                let _ = main_win.unminimize();
-                                let _ = main_win.set_focus();
-                            }
-                            break;
+                            return;
                         }
-                        Err(err) => {
-                            let msg = format!("同步失败：{err}（请确认您已在默认浏览器登录 E-Hentai 并在 e-hentai.org 页面执行同步）");
-                            if is_fetch {
-                                let _ = write_http_response(&mut stream, 400, "text/plain; charset=utf-8", &origin, &msg).await;
-                            } else {
-                                let _ = write_http_response(&mut stream, 400, "text/html; charset=utf-8", &origin, &sync_result_html(false, &msg)).await;
+
+                        match import_cookies(&config, &network, Some(raw_cookie), None, None, None).await {
+                            Ok(summary) => {
+                                let msg = if summary.has_igneous {
+                                    "表站与里站通行证已全部同步完成！您可以返回 CatViewer Desktop 继续浏览。"
+                                } else {
+                                    "表站账号已同步成功！里站状态与代理提示已在 CatViewer Desktop 中显示。"
+                                };
+                                if is_fetch {
+                                    let _ = write_http_response(&mut stream, 200, "text/plain; charset=utf-8", origin, msg).await;
+                                } else {
+                                    let _ = write_http_response(&mut stream, 200, "text/html; charset=utf-8", origin, &sync_result_html(true, msg)).await;
+                                }
+                                if !completed.swap(true, Ordering::AcqRel) {
+                                    let _ = app.emit("auth-updated", &summary);
+                                    if let Some(main_win) = app.get_webview_window("main") {
+                                        let _ = main_win.unminimize();
+                                        let _ = main_win.set_focus();
+                                    }
+                                    let _ = done_tx.send(true);
+                                }
+                            }
+                            Err(err) => {
+                                let msg = format!("同步失败：{err}（请确认您已在默认浏览器登录 E-Hentai 并在 e-hentai.org 页面执行同步）");
+                                if is_fetch {
+                                    let _ = write_http_response(&mut stream, 400, "text/plain; charset=utf-8", origin, &msg).await;
+                                } else {
+                                    let _ = write_http_response(&mut stream, 400, "text/html; charset=utf-8", origin, &sync_result_html(false, &msg)).await;
+                                }
                             }
                         }
-                    }
+                    });
                 }
             }
         }
@@ -329,17 +382,28 @@ pub async fn start_browser_sync_server(
     })
 }
 
-pub(crate) async fn write_cors_preflight(stream: &mut TcpStream, origin: &str) -> std::io::Result<()> {
-    let resp = format!(
-        "HTTP/1.1 204 No Content\r\n\
-         Access-Control-Allow-Origin: {origin}\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type, X-Requested-With\r\n\
-         Access-Control-Allow-Private-Network: true\r\n\
-         Access-Control-Max-Age: 600\r\n\
+pub(crate) async fn write_cors_preflight(
+    stream: &mut TcpStream,
+    origin: Option<&str>,
+) -> std::io::Result<()> {
+    let resp = if let Some(orig) = origin {
+        format!(
+            "HTTP/1.1 204 No Content\r\n\
+             Access-Control-Allow-Origin: {orig}\r\n\
+             Vary: Origin\r\n\
+             Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Content-Type, X-Requested-With\r\n\
+             Access-Control-Allow-Private-Network: true\r\n\
+             Access-Control-Max-Age: 600\r\n\
+             Content-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        )
+    } else {
+        "HTTP/1.1 403 Forbidden\r\n\
          Content-Length: 0\r\n\
          Connection: close\r\n\r\n"
-    );
+            .to_string()
+    };
     stream.write_all(resp.as_bytes()).await?;
     stream.flush().await
 }
@@ -348,7 +412,7 @@ pub(crate) async fn write_http_response(
     stream: &mut TcpStream,
     status: u16,
     content_type: &str,
-    origin: &str,
+    origin: Option<&str>,
     body: &str,
 ) -> std::io::Result<()> {
     let reason = match status {
@@ -357,11 +421,19 @@ pub(crate) async fn write_http_response(
         403 => "Forbidden",
         _ => "Not Found",
     };
+    let cors_headers = if let Some(orig) = origin {
+        format!(
+            "Access-Control-Allow-Origin: {orig}\r\n\
+             Vary: Origin\r\n\
+             Access-Control-Allow-Private-Network: true\r\n"
+        )
+    } else {
+        String::new()
+    };
     let resp = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: {content_type}\r\n\
-         Access-Control-Allow-Origin: {origin}\r\n\
-         Access-Control-Allow-Private-Network: true\r\n\
+         {cors_headers}\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n{body}",
         body.len()
@@ -454,7 +526,6 @@ pub async fn open_login_window(
         loop {
             tokio::time::sleep(Duration::from_millis(800)).await;
             let Some(window) = app_clone.get_webview_window(LOGIN_WINDOW_LABEL) else {
-                let _ = app_clone.emit("auth-login-closed", ());
                 break;
             };
 

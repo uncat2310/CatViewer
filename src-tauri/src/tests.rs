@@ -18,9 +18,116 @@ fn accepts_hath_and_direct_ip_image_urls() {
     assert!(!image_url(&Url::parse("https://127.0.0.1:8080/a.jpg").unwrap()));
     assert!(!image_url(&Url::parse("https://192.168.1.1/a.jpg").unwrap()));
     assert!(!image_url(&Url::parse("https://10.0.0.5/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://0.1.2.3/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://100.64.0.1/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://100.127.255.254/a.jpg").unwrap()));
+    assert!(image_url(&Url::parse("https://100.63.255.254/a.jpg").unwrap()));
+    assert!(image_url(&Url::parse("https://100.128.0.1/a.jpg").unwrap()));
     assert!(!image_url(&Url::parse("http://169.254.169.254/latest/meta-data").unwrap()));
     assert!(!image_url(&Url::parse("https://[fe80::1]/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://[::ffff:127.0.0.1]/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://[::ffff:10.0.0.1]/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://[::ffff:169.254.169.254]/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://[::ffff:100.64.0.1]/a.jpg").unwrap()));
+    assert!(!image_url(&Url::parse("https://[::ffff:0.0.0.1]/a.jpg").unwrap()));
+    assert!(image_url(&Url::parse("https://[::ffff:198.51.100.42]:8443/a.jpg").unwrap()));
     assert!(!image_url(&Url::parse("https://evil.example.com/a.jpg").unwrap()));
+}
+
+#[test]
+fn session_public_summary_handles_utf8_igneous_safely() {
+    use crate::config::SessionData;
+
+    let mut s = SessionData {
+        ipb_member_id: "12345".into(),
+        ipb_pass_hash: "abcdef".into(),
+        igneous: "猫猫通行证测试值".into(),
+        ..SessionData::default()
+    };
+    assert_eq!(s.public_summary().igneous_preview, "猫猫通行***");
+
+    s.igneous = "🐱🔥✨🎉🚀🌈💫".into();
+    assert_eq!(s.public_summary().igneous_preview, "🐱🔥✨🎉***");
+
+    s.igneous = "测试短".into();
+    assert_eq!(s.public_summary().igneous_preview, "***");
+
+    s.igneous = "mystery".into();
+    assert_eq!(s.public_summary().igneous_preview, "mystery");
+}
+
+#[test]
+fn external_browser_allowlist_and_sync_origin_rules() {
+    use crate::auth::{allowed_sync_origin, is_allowed_external_url};
+
+    assert!(is_allowed_external_url(
+        &Url::parse("https://e-hentai.org/uconfig.php").unwrap()
+    ));
+    assert!(is_allowed_external_url(
+        &Url::parse("https://exhentai.org/").unwrap()
+    ));
+    assert!(is_allowed_external_url(
+        &Url::parse("https://forums.e-hentai.org/index.php").unwrap()
+    ));
+    assert!(is_allowed_external_url(
+        &Url::parse("https://github.com/uncat2310/CatViewer").unwrap()
+    ));
+    assert!(is_allowed_external_url(
+        &Url::parse("https://github.com/uncat2310/CatViewer/releases/latest").unwrap()
+    ));
+
+    assert!(!is_allowed_external_url(
+        &Url::parse("http://github.com/uncat2310/CatViewer/releases").unwrap()
+    ));
+    assert!(!is_allowed_external_url(
+        &Url::parse("https://github.com/uncat2310/CatViewerEvil/releases").unwrap()
+    ));
+    assert!(!is_allowed_external_url(
+        &Url::parse("https://github.com/other/repo").unwrap()
+    ));
+    assert!(!is_allowed_external_url(
+        &Url::parse("https://github.com:8443/uncat2310/CatViewer").unwrap()
+    ));
+    assert!(!is_allowed_external_url(
+        &Url::parse("https://evil.example.com/uncat2310/CatViewer").unwrap()
+    ));
+
+    assert_eq!(
+        allowed_sync_origin(Some("https://e-hentai.org")),
+        Some("https://e-hentai.org")
+    );
+    assert_eq!(
+        allowed_sync_origin(Some("https://exhentai.org")),
+        Some("https://exhentai.org")
+    );
+    assert_eq!(
+        allowed_sync_origin(Some("https://forums.e-hentai.org")),
+        Some("https://forums.e-hentai.org")
+    );
+    assert_eq!(allowed_sync_origin(Some("https://evil.example.com")), None);
+    assert_eq!(allowed_sync_origin(None), None);
+}
+
+#[tokio::test]
+async fn loopback_http_reader_respects_content_length_bound() {
+    use crate::auth::read_full_http_request;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let client = tokio::spawn(async move {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let req = "POST /sync HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhelloEXTRA_TRAILING";
+        s.write_all(req.as_bytes()).await.unwrap();
+        s.flush().await.unwrap();
+    });
+
+    let (mut server_stream, _) = listener.accept().await.unwrap();
+    let (_method, _target, _headers, body) = read_full_http_request(&mut server_stream).await.unwrap();
+    client.await.unwrap();
+    assert_eq!(body, b"hello");
 }
 
 #[test]
@@ -345,6 +452,81 @@ fn updater_selects_portable_release_asset_only() {
 
     let picked = select_release_asset(&assets).unwrap();
     assert_eq!(picked.name, "CatViewer-Desktop_2.0.0_x64_portable.exe");
+}
+
+#[test]
+fn updater_handles_android_only_draft_and_windows_releases() {
+    use crate::updater::{GhAsset, GhRelease, is_newer_version, select_desktop_release};
+
+    let android_only = GhRelease {
+        tag_name: "v2.5.0".into(),
+        draft: false,
+        prerelease: false,
+        html_url: "https://github.com/uncat2310/CatViewer/releases/tag/v2.5.0".into(),
+        body: "Android release".into(),
+        published_at: "2026-12-12T00:00:00Z".into(),
+        assets: vec![GhAsset {
+            name: "CatViewer-Android_2.5.0.apk".into(),
+            browser_download_url: "https://github.com/uncat2310/CatViewer/releases/download/v2.5.0/CatViewer-Android_2.5.0.apk".into(),
+            size: 5_000_000,
+        }],
+    };
+    let prerelease_win = GhRelease {
+        tag_name: "v2.6.0-beta.1".into(),
+        draft: false,
+        prerelease: true,
+        html_url: "https://github.com/uncat2310/CatViewer/releases/tag/v2.6.0-beta.1".into(),
+        body: "Beta".into(),
+        published_at: "2026-12-12T01:00:00Z".into(),
+        assets: vec![GhAsset {
+            name: "CatViewer-Desktop_2.6.0-beta.1_portable.exe".into(),
+            browser_download_url: "https://github.com/uncat2310/CatViewer/releases/download/v2.6.0-beta.1/CatViewer-Desktop_2.6.0-beta.1_portable.exe".into(),
+            size: 11_000_000,
+        }],
+    };
+    let draft_win = GhRelease {
+        tag_name: "v2.7.0".into(),
+        draft: true,
+        prerelease: false,
+        html_url: "https://github.com/uncat2310/CatViewer/releases/tag/v2.7.0".into(),
+        body: "Draft".into(),
+        published_at: "2026-12-12T02:00:00Z".into(),
+        assets: vec![GhAsset {
+            name: "CatViewer-Desktop_2.7.0_portable.exe".into(),
+            browser_download_url: "https://github.com/uncat2310/CatViewer/releases/download/v2.7.0/CatViewer-Desktop_2.7.0_portable.exe".into(),
+            size: 11_000_000,
+        }],
+    };
+    let stable_win = GhRelease {
+        tag_name: "v2.2.0".into(),
+        draft: false,
+        prerelease: false,
+        html_url: "https://github.com/uncat2310/CatViewer/releases/tag/v2.2.0".into(),
+        body: "Windows stable".into(),
+        published_at: "2026-12-11T00:00:00Z".into(),
+        assets: vec![GhAsset {
+            name: "CatViewer-Desktop_2.2.0_x64_portable.exe".into(),
+            browser_download_url: "https://github.com/uncat2310/CatViewer/releases/download/v2.2.0/CatViewer-Desktop_2.2.0_x64_portable.exe".into(),
+            size: 11_500_000,
+        }],
+    };
+
+    // Mixed list: skips draft, prerelease, and Android-only release to find Windows stable release
+    let mixed = [draft_win, prerelease_win, android_only.clone(), stable_win];
+    let (rel, asset) = select_desktop_release(&mixed).unwrap();
+    assert_eq!(rel.tag_name, "v2.2.0");
+    assert_eq!(
+        asset.as_ref().unwrap().name,
+        "CatViewer-Desktop_2.2.0_x64_portable.exe"
+    );
+    assert!(asset.is_some() && is_newer_version("2.1.3", "2.2.0"));
+
+    // Android-only release alone: no Windows asset -> must NOT report has_update
+    let only_android = [android_only];
+    let (rel_only, asset_only) = select_desktop_release(&only_android).unwrap();
+    assert_eq!(rel_only.tag_name, "v2.5.0");
+    assert!(asset_only.is_none());
+    assert!(!(asset_only.is_some() && is_newer_version("2.1.3", "2.5.0")));
 }
 
 #[test]
@@ -699,7 +881,7 @@ async fn live_test_get_sync_and_exhentai() {
         };
         println!("RECV method={method} target_prefix={}", target.split('?').next().unwrap_or(""));
         if !target.starts_with("/sync") {
-            let _ = write_http_response(&mut stream, 404, "text/plain", "*", "not found").await;
+            let _ = write_http_response(&mut stream, 404, "text/plain", None, "not found").await;
             continue;
         }
         let (tok, raw_cookie) = extract_sync_token_and_cookie(&method, &target, &headers, &body);
@@ -708,7 +890,7 @@ async fn live_test_get_sync_and_exhentai() {
             .await
             .expect("import_cookies failed");
         let html = "<!doctype html><html><body><h1>SYNC_OK</h1></body></html>";
-        write_http_response(&mut stream, 200, "text/html; charset=utf-8", "*", html)
+        write_http_response(&mut stream, 200, "text/html; charset=utf-8", None, html)
             .await
             .unwrap();
         break summary;

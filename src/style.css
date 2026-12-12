@@ -54,6 +54,7 @@
   --glass-control-light: rgba(255, 255, 255, 0.82);
   --glass-control-dark: rgba(38, 42, 52, 0.78);
   --glass-blur-regular: 26px;
+  --glass-blur-backdrop: 6px;
   --glass-sat: 1.42;
 
   /* --- Typography Colors (WCAG AA/AAA verified) --- */
@@ -68,7 +69,7 @@
   --accent-light: #0062c4;       /* 5.9:1 on #ffffff */
   --accent-dark: #52a8ff;        /* 7.6:1 on #181a20 */
   --accent-fill-light: #006ad6;  /* 5.1:1 with #ffffff */
-  --accent-fill-dark: #0a84ff;   /* 4.5:1+ with #ffffff */
+  --accent-fill-dark: #0071e3;   /* 4.67:1 with #ffffff */
   --accent-text: #ffffff;
   --ok-light: #157a3c;
   --ok-dark: #30d158;
@@ -76,6 +77,14 @@
   --warn-dark: #ffd60a;
   --danger-light: #c42727;
   --danger-dark: #ff6961;
+  --danger-fill-light: #d70015;  /* 5.43:1 with #ffffff */
+  --danger-fill-dark: #c92a2a;   /* 5.39:1 with #ffffff */
+  --win-close-hover: #e81123;
+  --win-close-press: #c50f1f;
+  --reader-bg: #0a0b0e;
+  --reader-slot-bg: #14161c;
+  --reader-surface-solid: #1b1d24;
+  --reader-accent-hi: #7cc0ff;
 
   /* --- Skeleton Shimmer --- */
   --skel-base-light: #e7e6e1;
@@ -111,6 +120,7 @@
   --ok: var(--ok-light);
   --warn: var(--warn-light);
   --danger: var(--danger-light);
+  --danger-fill: var(--danger-fill-light);
   --skel-base: var(--skel-base-light);
   --skel-hi: var(--skel-hi-light);
   --scroll-thumb: var(--scroll-thumb-light);
@@ -142,6 +152,7 @@
     --ok: var(--ok-dark);
     --warn: var(--warn-dark);
     --danger: var(--danger-dark);
+    --danger-fill: var(--danger-fill-dark);
     --skel-base: var(--skel-base-dark);
     --skel-hi: var(--skel-hi-dark);
     --scroll-thumb: var(--scroll-thumb-dark);
@@ -174,6 +185,7 @@
     --ok: light-dark(var(--ok-light), var(--ok-dark));
     --warn: light-dark(var(--warn-light), var(--warn-dark));
     --danger: light-dark(var(--danger-light), var(--danger-dark));
+    --danger-fill: light-dark(var(--danger-fill-light), var(--danger-fill-dark));
     --skel-base: light-dark(var(--skel-base-light), var(--skel-base-dark));
     --skel-hi: light-dark(var(--skel-hi-light), var(--skel-hi-dark));
     --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
@@ -187,7 +199,6 @@
   scrollbar-color: var(--scroll-thumb) var(--scroll-track);
 }
 
-:root[data-theme="system"] { color-scheme: light dark; }
 :root[data-theme="light"] {
   color-scheme: light;
   --shadow-float: 0 10px 30px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
@@ -212,7 +223,25 @@
     --glass-toolbar: var(--canvas);
     --glass-control: var(--surface);
     --glass-blur-regular: 0px;
+    --glass-blur-backdrop: 0px;
     --glass-sat: 1;
+  }
+  .sidebar,
+  .toolbar,
+  #filter-popover[popover],
+  .status-toast,
+  #ctx-menu[popover],
+  .ui-select::picker(select),
+  .glass-capsule,
+  .reader-select::picker(select),
+  dialog[open]::backdrop {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  #ctx-menu[popover].ctx-dark,
+  .glass-capsule,
+  .reader-select::picker(select) {
+    background: var(--reader-surface-solid);
   }
 }
 
@@ -385,8 +414,8 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: #ffffff;
-  border: 1px solid var(--border);
+  background: var(--surface);
+  border: 1px solid var(--sep);
   display: grid;
   place-items: center;
   flex: none;
@@ -582,8 +611,8 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 }
 .win-btn:hover { background: var(--hover); color: var(--label); }
 .win-btn:active { background: var(--press); transform: scale(0.94); }
-.win-btn.close:hover { background: #e81123; color: #ffffff; }
-.win-btn.close:active { background: #c50f1f; color: #ffffff; }
+.win-btn.close:hover { background: var(--win-close-hover); color: var(--accent-text); }
+.win-btn.close:active { background: var(--win-close-press); color: var(--accent-text); }
 
 .icon-btn {
   position: relative;
@@ -614,7 +643,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   padding: 0 3px;
   border-radius: 99px;
   background: var(--accent-fill);
-  color: #ffffff;
+  color: var(--accent-text);
   font-size: 9.5px;
   font-weight: 700;
   line-height: 14px;
@@ -705,12 +734,12 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 #filter-popover[popover] {
   width: min(326px, calc(100vw - 24px));
   padding: 12px;
-  border: 1px solid var(--sep);
+  border: 0;
   border-radius: 15px;
   background: var(--glass-sidebar);
   color: var(--label);
-  -webkit-backdrop-filter: blur(26px) saturate(1.48);
-  backdrop-filter: blur(26px) saturate(1.48);
+  -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
   box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
   transform-origin: top right;
 }
@@ -1043,8 +1072,6 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 .reader-drag-spacer { flex: 1; align-self: stretch; pointer-events: auto; }
 .ui-select.w-md { min-width: 136px; }
 .ui-select.w-sm { min-width: 116px; }
-.progress-bar-fill.warn { background: var(--warn); }
-.progress-bar-fill.danger { background: var(--danger); }
 
 /* Dismissible Status Toast (floating shadow only, no ghost double-border) */
 .status-toast {
@@ -1059,8 +1086,8 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   padding: 10px 10px 10px 14px;
   border-radius: 12px;
   background: var(--glass-sidebar);
-  -webkit-backdrop-filter: blur(22px) saturate(1.4);
-  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
   box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
   font-size: 12.5px;
   color: var(--label);
@@ -1108,12 +1135,12 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   padding: 5px;
   min-width: 212px;
   max-width: min(296px, calc(100vw - 16px));
-  border: 1px solid var(--sep);
+  border: 0;
   border-radius: 13px;
   background: var(--glass-sidebar);
   color: var(--label);
-  -webkit-backdrop-filter: blur(24px) saturate(1.45);
-  backdrop-filter: blur(24px) saturate(1.45);
+  -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
   box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
   position-area: block-end span-inline-end;
   position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
@@ -1122,8 +1149,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 
 #ctx-menu[popover].ctx-dark {
   background: rgba(22, 25, 33, 0.88);
-  color: #f2f4f8;
-  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--label-dark);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 18px 44px rgba(0, 0, 0, 0.56);
   color-scheme: dark;
 }
@@ -1187,7 +1213,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 }
 
 #ctx-menu.ctx-dark .ctx-item svg {
-  color: #9fa6b5;
+  color: var(--secondary-dark);
 }
 
 .ctx-item:hover,
@@ -1205,12 +1231,12 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 #ctx-menu.ctx-dark .ctx-item:hover,
 #ctx-menu.ctx-dark .ctx-item:focus-visible {
   background: rgba(82, 168, 255, 0.22);
-  color: #7cc0ff;
+  color: var(--reader-accent-hi);
 }
 
 #ctx-menu.ctx-dark .ctx-item:hover svg,
 #ctx-menu.ctx-dark .ctx-item:focus-visible svg {
-  color: #7cc0ff;
+  color: var(--reader-accent-hi);
 }
 
 .ctx-item.danger {
@@ -1260,8 +1286,8 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 }
 .btn.destructive:not(:disabled):hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .btn.destructive.armed {
-  background: var(--danger);
-  color: #ffffff;
+  background: var(--danger-fill);
+  color: var(--accent-text);
   border-color: transparent;
   font-weight: 600;
 }
@@ -1315,7 +1341,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   border: 0;
   border-radius: 50%;
   background: rgba(14, 16, 22, 0.72);
-  color: #f5f5f7;
+  color: var(--label-dark);
   display: grid;
   place-items: center;
   opacity: 0;
@@ -1328,8 +1354,8 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   transform: scale(1);
 }
 .card-remove-btn:hover {
-  background: var(--danger);
-  color: #ffffff;
+  background: var(--danger-fill);
+  color: var(--accent-text);
 }
 .card-remove-btn:active {
   transform: scale(0.92);
@@ -1390,7 +1416,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   padding: 2px 7px;
   border-radius: 6px;
   background: rgba(14, 16, 22, 0.74);
-  color: #f5f5f7;
+  color: var(--label-dark);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -1404,7 +1430,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   padding: 2px 7px;
   border-radius: 6px;
   background: rgba(14, 16, 22, 0.78);
-  color: #30d158;
+  color: var(--ok-dark);
   font-size: 11px;
   font-weight: 600;
 }
@@ -1854,7 +1880,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   padding: 5px 12px;
   border-radius: 8px;
   background: var(--accent-fill);
-  color: #ffffff;
+  color: var(--accent-text);
   text-decoration: none;
   font-size: 12.5px;
   font-weight: 600;
@@ -1915,9 +1941,9 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 .ui-select::picker(select) {
   background: var(--glass-sidebar);
   color: var(--label);
-  -webkit-backdrop-filter: blur(22px) saturate(1.42);
-  backdrop-filter: blur(22px) saturate(1.42);
-  border: 1px solid var(--sep);
+  -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  border: 0;
   border-radius: 12px;
   padding: 4px;
   margin-top: 6px;
@@ -2068,7 +2094,7 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 .dl-slot-btn:active { transform: scale(0.94); }
 .dl-slot-btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 28%, transparent); }
 .dl-slot-btn.danger:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
-.dl-slot-btn.danger.armed { background: var(--danger); color: #ffffff; border-color: transparent; }
+.dl-slot-btn.danger.armed { background: var(--danger-fill); color: var(--accent-text); border-color: transparent; }
 .dl-done-slot {
   width: 30px;
   height: 30px;
@@ -2081,6 +2107,8 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 .progress-bar { height: 4px; border-radius: 99px; background: var(--grouped); overflow: hidden; }
 .progress-bar-fill { height: 100%; background: var(--accent-fill); border-radius: 99px; transition: width 0.2s var(--ease-out); }
 .progress-bar-fill.done { background: var(--ok); }
+.progress-bar-fill.warn { background: var(--warn); }
+.progress-bar-fill.danger { background: var(--danger); }
 
 /* ---------- Empty State & Inline Spinner ---------- */
 .spinner {
@@ -2117,7 +2145,7 @@ dialog {
   color: var(--label);
   padding: 22px 24px;
   width: min(92vw, 480px);
-  box-shadow: inset 0 1px 0 var(--hairline), 0 0 0 1px var(--sep), var(--shadow-modal);
+  box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-modal);
   opacity: 0;
   transform: scale(0.97) translateY(5px);
   transition:
@@ -2161,7 +2189,7 @@ dialog::backdrop {
 }
 dialog[open]::backdrop {
   background: rgba(0, 0, 0, 0.46);
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(var(--glass-blur-backdrop));
 }
 @starting-style {
   dialog[open]::backdrop {
@@ -2229,8 +2257,8 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   position: relative;
   height: 100vh;
   width: 100vw;
-  background: #0a0b0e;
-  color: #f2f4f8;
+  background: var(--reader-bg);
+  color: var(--label-dark);
   color-scheme: dark;
   --accent: var(--accent-dark);
   overflow: hidden;
@@ -2299,9 +2327,9 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   padding: 4px 6px;
   border-radius: 99px;
   background: rgba(20, 22, 29, 0.56);
-  -webkit-backdrop-filter: blur(22px) saturate(1.48);
-  backdrop-filter: blur(22px) saturate(1.48);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 10px 30px rgba(0, 0, 0, 0.38);
+  -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 10px 30px rgba(0, 0, 0, 0.38);
 }
 
 .capsule-sep {
@@ -2310,14 +2338,6 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   background: rgba(255, 255, 255, 0.14);
   margin: 0 3px;
   flex: none;
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .glass-capsule {
-    background: #1b1d24;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
 }
 
 .reader-title-capsule { max-width: min(380px, 40vw); padding: 4px 14px 4px 5px; gap: 4px; }
@@ -2346,9 +2366,9 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   gap: 5px;
   transition: background-color 0.12s, color 0.12s, transform 0.08s;
 }
-.reader-hud-btn:hover { background: rgba(255, 255, 255, 0.13); color: #ffffff; }
+.reader-hud-btn:hover { background: rgba(255, 255, 255, 0.13); color: var(--accent-text); }
 .reader-hud-btn:active { background: rgba(255, 255, 255, 0.22); transform: scale(0.94); }
-.reader-hud-btn.close:hover { background: rgba(232, 17, 35, 0.86); color: #ffffff; }
+.reader-hud-btn.close:hover { background: rgba(232, 17, 35, 0.86); color: var(--accent-text); }
 
 .reader-select,
 .reader-select::picker(select) {
@@ -2372,7 +2392,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 }
 .reader-select:hover {
   background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  color: var(--accent-text);
 }
 .reader-select:focus-visible {
   outline: 2px solid var(--accent-dark);
@@ -2386,10 +2406,10 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 .reader-select:open::picker-icon { transform: rotate(180deg); }
 .reader-select::picker(select) {
   background: rgba(20, 23, 31, 0.88);
-  color: #f2f4f8;
-  -webkit-backdrop-filter: blur(24px) saturate(1.48);
-  backdrop-filter: blur(24px) saturate(1.48);
-  border: 1px solid rgba(255, 255, 255, 0.13);
+  color: var(--label-dark);
+  -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  border: 0;
   border-radius: 13px;
   padding: 5px;
   margin-top: 8px;
@@ -2421,7 +2441,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   padding: 7px 11px;
   border-radius: 9px;
   background: transparent;
-  color: #f2f4f8;
+  color: var(--label-dark);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
@@ -2434,11 +2454,11 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 }
 .reader-select option:checked {
   background: rgba(82, 168, 255, 0.22);
-  color: #7cc0ff;
+  color: var(--reader-accent-hi);
   font-weight: 600;
 }
 .reader-select option::checkmark {
-  color: #52a8ff;
+  color: var(--accent-dark);
   font-size: 12px;
 }
 
@@ -2470,8 +2490,8 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   border-radius: 99px;
   background: linear-gradient(
     to right,
-    #52a8ff 0%,
-    #52a8ff var(--pct),
+    var(--accent-dark) 0%,
+    var(--accent-dark) var(--pct),
     rgba(255, 255, 255, 0.22) var(--pct),
     rgba(255, 255, 255, 0.22) 100%
   );
@@ -2486,7 +2506,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--accent-text);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.35);
   margin-top: -4.5px;
   transition: transform 130ms var(--ease-out), box-shadow 130ms ease;
@@ -2531,9 +2551,9 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #52a8ff;
+  background: var(--accent-dark);
 }
-.reader-cache-dot.ready { background: #30d158; }
+.reader-cache-dot.ready { background: var(--ok-dark); }
 
 .reader-jump-input {
   width: 48px;
@@ -2542,7 +2562,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   border-radius: 6px;
   border: 1px solid rgba(82, 168, 255, 0.7);
   background: rgba(14, 16, 22, 0.9);
-  color: #ffffff;
+  color: var(--accent-text);
   font-size: 12.5px;
   font-weight: 600;
   text-align: center;
@@ -2559,6 +2579,10 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   align-items: center;
 }
 .reader-stage.fit-width { align-items: flex-start; }
+.reader-stage.fit-original {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
 .reader-stage.webtoon-mode {
   flex-direction: column;
   justify-content: flex-start;
@@ -2576,12 +2600,17 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   max-height: 100%;
 }
 .reader-stage.fit-width .reader-spread { max-height: none; width: 100%; }
+.reader-stage.fit-original .reader-spread {
+  margin: auto;
+  max-width: none;
+  max-height: none;
+}
 
 .reader-img-box { position: relative; display: flex; align-items: center; justify-content: center; min-width: 140px; min-height: 140px; }
 .reader-img { display: block; max-width: 100vw; max-height: 100vh; object-fit: contain; transition: opacity 0.14s ease; }
 .reader-stage.fit-width .reader-img { width: min(100vw, 1080px); max-height: none; height: auto; }
-.reader-stage.fit-original .reader-img { max-width: none; max-height: none; width: auto; height: auto; }
 .reader-stage.double-mode .reader-img { max-width: 49.5vw; }
+.reader-stage.fit-original .reader-img { max-width: none; max-height: none; width: auto; height: auto; }
 
 .webtoon-slot {
   width: min(96vw, 960px);
@@ -2590,7 +2619,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   align-items: center;
   justify-content: center;
   position: relative;
-  background: #14161c;
+  background: var(--reader-slot-bg);
 }
 .webtoon-slot img { width: 100%; height: auto; display: block; }
 .webtoon-page-tag {
@@ -2598,7 +2627,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   top: 10px;
   left: 10px;
   background: rgba(0, 0, 0, 0.68);
-  color: #e5e8f0;
+  color: var(--label-dark);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;

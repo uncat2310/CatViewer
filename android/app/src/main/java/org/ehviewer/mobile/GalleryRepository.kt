@@ -66,7 +66,7 @@ class GalleryRepository(
                 val json = JSONObject(snapFile.readText())
                 val savedAt = json.optLong("savedAt", snapFile.lastModified())
                 val catalog = Catalog.fromJson(json.getJSONObject("catalog")) ?: return@runCatching null
-                CatalogSnapshot(catalog, savedAt, isSnapshotFresh(savedAt, now, metaMinutes))
+                CatalogSnapshot(catalog, isSnapshotFresh(savedAt, now, metaMinutes))
             }.getOrNull()
             if (parsed != null) return@withContext parsed
             snapFile.delete()
@@ -78,7 +78,7 @@ class GalleryRepository(
             val parsed = runCatching { HtmlParser.catalog(url, htmlFile.readText()) }.getOrNull()
             if (parsed != null) {
                 writeCatalogSnapshot(scopeKey, url, parsed, savedAt)
-                return@withContext CatalogSnapshot(parsed, savedAt, isSnapshotFresh(savedAt, now, metaMinutes))
+                return@withContext CatalogSnapshot(parsed, isSnapshotFresh(savedAt, now, metaMinutes))
             }
         }
         null
@@ -235,7 +235,12 @@ class GalleryRepository(
             try {
                 val initial = pageAddress(gallery, number)
                 val data = resolveImage(initial, gallery, number, session, reload)
-                fetchWithFailover(initial, data, quality, session, temp, reload)
+                try {
+                    fetchWithFailover(initial, data, quality, session, temp, reload)
+                } catch (error: Exception) {
+                    evictPageMeta(gallery, number, session)
+                    throw error
+                }
                 java.nio.file.Files.move(temp.toPath(), picture.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 trim()
                 picture
@@ -270,7 +275,12 @@ class GalleryRepository(
                 } else {
                     val initial = pageAddress(gallery, number)
                     val data = resolveImage(initial, gallery, number, session, reload = false)
-                    fetchWithFailover(initial, data, quality, session, temp, forceSwitch = false)
+                    try {
+                        fetchWithFailover(initial, data, quality, session, temp, forceSwitch = false)
+                    } catch (error: Exception) {
+                        evictPageMeta(gallery, number, session)
+                        throw error
+                    }
                 }
                 val bytes = temp.length()
                 java.nio.file.Files.move(
@@ -312,7 +322,7 @@ class GalleryRepository(
                 return
             } catch (error: java.io.IOException) {
                 lastError = error
-                if (error.message?.contains("配额") == true || !hasNextHop) throw error
+                if (shouldAbortFailover(error) || !hasNextHop) throw error
                 markHostSlow(current.image.host)
                 val nextNl = current.retryKey ?: throw error
                 currentUrl = currentUrl.newBuilder().addQueryParameter("nl", nextNl).build()
@@ -335,6 +345,10 @@ class GalleryRepository(
         if (host.isNotBlank() && !Site.entries.any { it.host == host }) {
             slowHosts[host] = SystemClock.elapsedRealtime() + 180_000L
         }
+    }
+
+    private fun evictPageMeta(gallery: Gallery, number: Int, session: Session) {
+        pageMeta.remove("${session.cacheKey()}|${gallery.url}|$number")
     }
 
     private suspend fun resolveImage(
@@ -447,13 +461,14 @@ class GalleryRepository(
         val target = File(pictures, "$key.image")
         imageLocks[stripe(key, imageLocks.size)].withLock {
             if (!target.isFile) {
+                val session = sessions.awaitReady()
                 val sheetKey = digest("sheet|${preview.image}")
                 val original = File(pictures, "$sheetKey.image")
                 val crop = sheetLocks[stripe(sheetKey, sheetLocks.size)].withLock {
                     if (!original.isFile) {
                         val temp = File.createTempFile("sheet-", ".part", pictures)
                         try {
-                            streamImage(preview.image.toHttpUrl(), sessions.value, temp)
+                            streamImage(preview.image.toHttpUrl(), session, temp)
                             java.nio.file.Files.move(temp.toPath(), original.toPath(),
                                 java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                         } finally {
@@ -562,8 +577,7 @@ class GalleryRepository(
                 ?: throw HtmlParser.pageFailure(url, html, "站点未返回下载链接，请检查归档和账户余额。")
             network.response(download, session = session) { reply ->
                 val source = requireNotNull(reply.body).source()
-                val signature = source.peek().readByteArray(4)
-                if (!signature.contentEquals(byteArrayOf(80, 75, 3, 4))) {
+                if (!source.request(4) || !source.peek().readByteArray(4).contentEquals(byteArrayOf(80, 75, 3, 4))) {
                     throw ReaderFailure("服务器未返回有效的 ZIP 文件。")
                 }
                 temp.outputStream().buffered().use { source.inputStream().copyTo(it) }
@@ -622,8 +636,8 @@ class GalleryRepository(
         val now = System.currentTimeMillis()
         if (now - lastTrim < 4_000) return@synchronized
         lastTrim = now
-        val files = listOf(metadata, pictures).flatMap { it.listFiles().orEmpty().asList() }
-            .filter { it.extension == "html" || it.extension == "image" }
+        val files = listOf(metadata, snapshots, pictures).flatMap { it.listFiles().orEmpty().asList() }
+            .filter { it.extension == "html" || it.extension == "json" || it.extension == "image" }
         val ceiling = preferences.state.value.cacheMb * 1024L * 1024
         var bytes = files.sumOf(File::length)
         if (bytes <= ceiling) return@synchronized
@@ -639,6 +653,11 @@ class GalleryRepository(
 }
 
 internal fun stripe(key: String, size: Int): Int = (key.hashCode() and Int.MAX_VALUE) % size
+
+internal fun shouldAbortFailover(error: Throwable): Boolean {
+    val msg = error.message.orEmpty()
+    return "配额" in msg || "原图链接" in msg
+}
 
 private fun Session.cacheKey(): String = digest("$member|$hash|$pass")
 

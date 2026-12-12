@@ -22,7 +22,7 @@ import java.io.File
 
 internal data class PageFile(val file: File, val aspect: Float, val revision: Long)
 
-internal data class PageDecodeSize(val width: Int, val height: Int, val fit: Fit, val scrolling: Boolean = false) {
+internal data class PageDecodeSize(val width: Int, val height: Int, val fit: Fit) {
     fun request(context: Context, image: PageFile): ImageRequest = ImageRequest.Builder(context)
         .data(image.file)
         .memoryCacheKey("${image.file.path}:${image.revision}:$width:$height:$fit")
@@ -68,8 +68,8 @@ internal fun shouldAutoRetryPrefetch(
     if ("配额" in errorMessage || "原图链接" in errorMessage || "尚未下载" in errorMessage || "登录" in errorMessage) {
         return false
     }
-    if (urgent) return attempts < 3
-    return attempts < 2 && nowMs >= nextRetryAtMs
+    val maxAttempts = if (urgent) 3 else 2
+    return attempts < maxAttempts && nowMs >= nextRetryAtMs
 }
 
 /** Lifecycle and priority of each image are independent of its page composition. */
@@ -240,13 +240,14 @@ internal class ReaderPageWindow(
                 load(number)
             } else {
                 val urgent = number in immediateNext
+                val maxAttempts = if (urgent) 3 else 2
                 if (shouldAutoRetryPrefetch(err, state.autoRetries, now, state.nextRetryAt, urgent)) {
                     state.autoRetries++
                     state.state.value = Load(busy = true)
                     available--
                     load(number)
-                } else if (state.autoRetries < 2 && state.nextRetryAt > now &&
-                    shouldAutoRetryPrefetch(err, state.autoRetries, state.nextRetryAt, state.nextRetryAt, urgent = false)
+                } else if (state.autoRetries < maxAttempts && state.nextRetryAt > now &&
+                    shouldAutoRetryPrefetch(err, state.autoRetries, state.nextRetryAt, state.nextRetryAt, urgent)
                 ) {
                     earliestRetryDelay = minOf(earliestRetryDelay, state.nextRetryAt - now)
                 }
@@ -265,19 +266,16 @@ internal class ReaderPageWindow(
     private fun load(number: Int, reload: Boolean = false) {
         val item = slot(number)
         if (item.transfer?.isActive == true || (!reload && item.state.value.value != null)) return
-        val needsAspect = size?.scrolling == true
         item.transfer = scope.launch {
             val outcome = readerResult {
                 val file = repository.page(request.gallery, number, quality, request.offline, reload)
-                val aspect = if (needsAspect) {
-                    withContext(Dispatchers.IO) {
-                        val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(file.path, dimensions)
-                        if (dimensions.outWidth > 0 && dimensions.outHeight > 0) {
-                            dimensions.outWidth.toFloat() / dimensions.outHeight
-                        } else 0.72f
-                    }
-                } else 0.72f
+                val aspect = withContext(Dispatchers.IO) {
+                    val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.path, dimensions)
+                    if (dimensions.outWidth > 0 && dimensions.outHeight > 0) {
+                        dimensions.outWidth.toFloat() / dimensions.outHeight
+                    } else 0.72f
+                }
                 PageFile(file, aspect, file.lastModified())
             }
             item.state.value = outcome.fold(

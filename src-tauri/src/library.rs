@@ -1,6 +1,6 @@
 use crate::{
     cache::ImageCacheEngine,
-    config::atomic_write_json,
+    config::{atomic_write_bytes, atomic_write_json},
     gallery::{Gallery, gallery_url, image_url},
 };
 use serde::{Deserialize, Serialize};
@@ -193,15 +193,19 @@ impl DownloadManager {
             return Err("无法确定画廊总页数。".into());
         }
         let gid = gallery.gid;
+        let initial_done = count_downloaded_pages(&self.downloads_dir, gid, total);
         let cancel_flag = Arc::new(AtomicBool::new(false));
         {
             let mut flags = self.cancel_flags.lock().map_err(|_| "下载标志锁异常")?;
-            if let Some(old) = flags.insert(gid, cancel_flag.clone()) {
+            let prev = if initial_done >= total {
+                flags.remove(&gid)
+            } else {
+                flags.insert(gid, cancel_flag.clone())
+            };
+            if let Some(old) = prev {
                 old.store(true, Ordering::SeqCst);
             }
         }
-
-        let initial_done = count_downloaded_pages(&self.downloads_dir, gid, total);
         let item = DownloadItem {
             gallery: gallery.clone(),
             total,
@@ -234,7 +238,9 @@ impl DownloadManager {
             let _ = fs::create_dir_all(&gallery_dir);
 
             let mut queue: std::collections::VecDeque<usize> = (1..=total)
-                .filter(|&page| !cache.download_page_path(gid, page).exists())
+                .filter(|&page| {
+                    !fs::metadata(cache.download_page_path(gid, page)).is_ok_and(|m| m.len() > 0)
+                })
                 .collect();
 
             let workers = cache.download_concurrency();
@@ -287,7 +293,7 @@ impl DownloadManager {
                         if flag_write.load(Ordering::SeqCst) {
                             return false;
                         }
-                        fs::write(&dl_bin, &*bytes).is_ok()
+                        atomic_write_bytes(&dl_bin, &bytes).is_ok()
                     })
                     .await
                     .unwrap_or(false);
@@ -316,7 +322,16 @@ impl DownloadManager {
             while let Some(res) = join_set.join_next().await {
                 if cancel_flag.load(Ordering::SeqCst) {
                     join_set.abort_all();
-                    manager.set_status(&app, gid, "paused", completed, "", true);
+                    manager.set_status_if_current(
+                        &app,
+                        gid,
+                        &cancel_flag,
+                        "paused",
+                        completed,
+                        "",
+                        true,
+                        true,
+                    );
                     return;
                 }
                 match res {
@@ -324,7 +339,16 @@ impl DownloadManager {
                     Ok(Ok(_page)) => {
                         completed += 1;
                         let should_flush = completed.is_multiple_of(5) || completed >= total;
-                        manager.set_status(&app, gid, "downloading", completed, "", should_flush);
+                        manager.set_status_if_current(
+                            &app,
+                            gid,
+                            &cancel_flag,
+                            "downloading",
+                            completed,
+                            "",
+                            should_flush,
+                            false,
+                        );
                         if failed_err.is_empty()
                             && let Some(next_page) = queue.pop_front() {
                                 spawn_next(&mut join_set, next_page);
@@ -345,17 +369,39 @@ impl DownloadManager {
                 }
             }
 
-            if let Ok(mut flags) = manager.cancel_flags.lock()
-                && flags.get(&gid).is_some_and(|f| Arc::ptr_eq(f, &cancel_flag)) {
-                    flags.remove(&gid);
-                }
-
             if cancel_flag.load(Ordering::SeqCst) {
-                manager.set_status(&app, gid, "paused", completed, "", true);
+                manager.set_status_if_current(
+                    &app,
+                    gid,
+                    &cancel_flag,
+                    "paused",
+                    completed,
+                    "",
+                    true,
+                    true,
+                );
             } else if !failed_err.is_empty() {
-                manager.set_status(&app, gid, "failed", completed, &failed_err, true);
+                manager.set_status_if_current(
+                    &app,
+                    gid,
+                    &cancel_flag,
+                    "failed",
+                    completed,
+                    &failed_err,
+                    true,
+                    true,
+                );
             } else {
-                manager.set_status(&app, gid, "completed", total, "", true);
+                manager.set_status_if_current(
+                    &app,
+                    gid,
+                    &cancel_flag,
+                    "completed",
+                    total,
+                    "",
+                    true,
+                    true,
+                );
             }
         });
 
@@ -395,6 +441,47 @@ impl DownloadManager {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn set_status_if_current(
+        &self,
+        app: &AppHandle,
+        gid: u64,
+        cancel_flag: &Arc<AtomicBool>,
+        status: &str,
+        completed: usize,
+        error: &str,
+        persist: bool,
+        remove_flag: bool,
+    ) {
+        let updated = {
+            let Ok(mut flags) = self.cancel_flags.lock() else {
+                return;
+            };
+            if !flags.get(&gid).is_some_and(|f| Arc::ptr_eq(f, cancel_flag)) {
+                return;
+            }
+            if remove_flag {
+                flags.remove(&gid);
+            }
+            let Ok(mut items) = self.items.lock() else {
+                return;
+            };
+            let Some(item) = items.get_mut(&gid) else {
+                return;
+            };
+            item.status = status.to_string();
+            item.completed = completed;
+            item.error = error.to_string();
+            item.updated_at = now_ms();
+            let cloned = item.clone();
+            if persist {
+                let _ = atomic_write_json(&self.meta_path, &*items);
+            }
+            cloned
+        };
+        let _ = app.emit("download-progress", &updated);
+    }
+
     fn set_status(
         &self,
         app: &AppHandle,
@@ -429,7 +516,7 @@ fn count_downloaded_pages(downloads_dir: &Path, gid: u64, total: usize) -> usize
     let dir = downloads_dir.join(gid.to_string());
     let mut count = 0;
     for p in 1..=total {
-        if dir.join(format!("{p}.bin")).exists() {
+        if fs::metadata(dir.join(format!("{p}.bin"))).is_ok_and(|m| m.len() > 0) {
             count += 1;
         }
     }

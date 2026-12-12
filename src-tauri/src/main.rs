@@ -404,24 +404,21 @@ async fn load_detail_inner(
         if let Some(hit) = state.cache.get_cached_detail(&cache_key) {
             hit
         } else {
-            let cell = state.cache.get_or_create_detail_cell(&cache_key);
+            let (cell, _inflight_guard) = state.cache.acquire_detail_cell(&cache_key);
             let net = state.network.clone();
             let cache = state.cache.clone();
             let base_c = base.clone();
             let fetch_c = fetch_url.clone();
             let key_c = cache_key.clone();
-            let res = cell
-                .get_or_init(|| async move {
-                    let document = net.html(fetch_c).await?;
-                    let d = gallery::parse_detail(&base_c, &document, overview_page)?;
-                    cache.seed_detail(&d).await;
-                    cache.put_cached_detail(key_c, d.clone());
-                    Ok(d)
-                })
-                .await
-                .clone();
-            state.cache.finish_detail_cell(&cache_key);
-            res?
+            cell.get_or_init(|| async move {
+                let document = net.html(fetch_c).await?;
+                let d = gallery::parse_detail(&base_c, &document, overview_page)?;
+                cache.seed_detail(&d).await;
+                cache.put_cached_detail(key_c, d.clone());
+                Ok(d)
+            })
+            .await
+            .clone()?
         }
     } else {
         let document = state.network.html(fetch_url).await?;
@@ -658,6 +655,7 @@ async fn cloud_favorite_update(
                     ("update", "1"),
                 ],
                 Some(&popup_url),
+                "云端收藏",
             )
             .await?
     } else {
@@ -672,6 +670,7 @@ async fn cloud_favorite_update(
                     ("update", "1"),
                 ],
                 Some(&popup_url),
+                "云端收藏",
             )
             .await?
     };
@@ -763,6 +762,7 @@ async fn reset_image_quota(state: State<'_, AppState>) -> Result<ImageQuotaInfo,
             home_url.clone(),
             &[("reset_imagelimit", "Reset Limit")],
             Some(&home_url),
+            "重置配额",
         )
         .await?;
     gallery::parse_image_limits(&after_html)
@@ -867,6 +867,7 @@ async fn archive_download(
             arch_url.clone(),
             &[("dltype", clean_type), ("dlcheck", dlcheck.as_str())],
             Some(&arch_url),
+            "官方归档",
         )
         .await?;
 
@@ -967,13 +968,24 @@ fn save_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     let old = state.config.get_settings();
-    if settings.theme != old.theme {
-        let _ = apply_window_theme(&app, &settings.theme, false);
-    }
+    let new_proxy = settings.proxy_url.trim().to_string();
+    // Validate & build new HTTP client BEFORE persisting settings.json so an invalid proxy never corrupts config
+    let next_client = if new_proxy != old.proxy_url {
+        Some(state.network.prepare_client(&new_proxy)?)
+    } else {
+        None
+    };
+
     let saved = state.config.save_settings(settings)?;
-    if saved.proxy_url != old.proxy_url {
-        state.network.rebuild_client()?;
+    if let Some(client) = next_client {
+        state.network.swap_client(client)?;
         state.cache.clear_metadata_caches();
+    }
+    if saved.theme != old.theme {
+        let _ = apply_window_theme(&app, &saved.theme, false);
+    }
+    if saved.concurrency != old.concurrency {
+        state.cache.apply_concurrency(saved.concurrency);
     }
     if saved.mem_cache_mb != old.mem_cache_mb {
         state.cache.apply_memory_limit(saved.mem_cache_mb);
@@ -981,16 +993,24 @@ fn save_settings(
     if saved.cache_limit_mb < old.cache_limit_mb {
         let cache_c = state.cache.clone();
         tauri::async_runtime::spawn(async move {
-            cache_c.prune_disk_cache_if_needed();
+            let _ = tokio::task::spawn_blocking(move || {
+                cache_c.prune_disk_cache_if_needed();
+            })
+            .await;
         });
     }
     Ok(saved)
 }
 
 #[tauri::command]
-fn prune_cache(state: State<'_, AppState>) -> CacheStats {
-    state.cache.prune_disk_cache_if_needed();
-    state.cache.stats()
+async fn prune_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
+    let cache = state.cache.clone();
+    tokio::task::spawn_blocking(move || {
+        cache.prune_disk_cache_if_needed();
+        cache.stats()
+    })
+    .await
+    .map_err(|e| format!("清理缓存任务异常：{e}"))
 }
 
 #[tauri::command]
@@ -1220,6 +1240,7 @@ fn main() {
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0);
                         let force_reload = params.get("reload").is_some_and(|v| v == "1");
+                        let is_prefetch = params.get("prefetch").is_some_and(|v| v == "1");
                         let total: usize = params
                             .get("total")
                             .and_then(|s| s.parse().ok())
@@ -1230,12 +1251,12 @@ fn main() {
                             return;
                         }
 
-                        // Kick off background lookahead prefetching immediately!
-                        if total > 0 {
+                        // Kick off background lookahead prefetching for active reader pages only (never for prefetch/predecode requests)
+                        if !is_prefetch && total > 0 {
                             cache.prefetch_around(gurl.clone(), page, total);
                         }
 
-                        match cache.get_page(gurl, page, force_reload, false).await {
+                        match cache.get_page(gurl, page, force_reload, is_prefetch).await {
                             Ok(img) => {
                                 responder.respond(image_response(
                                     img.bytes.as_ref().clone(),
@@ -1269,12 +1290,15 @@ fn main() {
                 DownloadManager::open(&data_dir).map_err(std::io::Error::other)?,
             );
 
-            // Background cache pruning & stale updater cleanup on startup
+            // Background cache pruning & stale updater cleanup on startup (offloaded to blocking pool)
             let cache_for_prune = cache.clone();
             let data_for_cleanup = data_dir.clone();
             tauri::async_runtime::spawn(async move {
-                cache_for_prune.prune_disk_cache_if_needed();
-                updater::cleanup_stale_updates(&data_for_cleanup);
+                let _ = tokio::task::spawn_blocking(move || {
+                    cache_for_prune.prune_disk_cache_if_needed();
+                    updater::cleanup_stale_updates(&data_for_cleanup);
+                })
+                .await;
             });
 
             let initial_theme = config.get_settings().theme;

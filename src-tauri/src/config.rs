@@ -3,7 +3,10 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::RwLock,
+    sync::{
+        RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -56,8 +59,9 @@ impl SessionData {
                 String::new()
             } else if self.igneous.eq_ignore_ascii_case("mystery") {
                 "mystery".to_string()
-            } else if self.igneous.len() > 6 {
-                format!("{}***", &self.igneous[..4])
+            } else if self.igneous.chars().count() > 6 {
+                let prefix: String = self.igneous.chars().take(4).collect();
+                format!("{prefix}***")
             } else {
                 "***".to_string()
             },
@@ -235,5 +239,30 @@ pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
         .map_err(|e| format!("同步磁盘失败：{e}"))?;
     temp.persist(path)
         .map_err(|e| format!("保存文件失败：{e}"))?;
+    Ok(())
+}
+
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically writes raw bytes to `path` via a sibling temporary file (`{name}.tmp.{pid}.{seq}`)
+/// and `fs::rename`, preventing partially written or 0-byte files on crash or concurrent reads.
+pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    if let Err(e) = fs::write(&tmp_path, bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     Ok(())
 }

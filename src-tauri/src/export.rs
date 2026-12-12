@@ -52,93 +52,149 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Writes a standards-compliant PKZIP (Store / Method 0, UTF-8 filenames) archive.
-/// Ideal for JPEG/PNG/WebP/AVIF manga archives: zero recompression CPU overhead and 10x faster.
-pub fn write_zip_entries<W: Write>(
-    mut writer: W,
-    entries: &[(&str, &[u8])],
-) -> std::io::Result<u64> {
-    struct CentralMeta {
-        name: Vec<u8>,
-        crc: u32,
-        size: u32,
-        offset: u32,
+struct CentralMeta {
+    name: Vec<u8>,
+    crc: u32,
+    size: u32,
+    offset: u32,
+}
+
+fn zip32_limit_err() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "压缩包大小或文件数量超过标准 ZIP32（4 GiB / 65535 文件）上限",
+    )
+}
+
+/// Streaming PKZIP (Store / Method 0, UTF-8 filenames) writer with checked ZIP32 bounds.
+pub struct ZipStreamWriter<W: Write> {
+    writer: W,
+    offset: u64,
+    central: Vec<CentralMeta>,
+}
+
+impl<W: Write> ZipStreamWriter<W> {
+    pub fn new(writer: W) -> Self {
+        Self {
+            writer,
+            offset: 0,
+            central: Vec::new(),
+        }
     }
 
-    let mut offset: u64 = 0;
-    let mut central = Vec::with_capacity(entries.len());
-
-    for &(name_str, data) in entries {
+    pub fn write_entry(&mut self, name_str: &str, data: &[u8]) -> std::io::Result<()> {
+        if self.central.len() >= u16::MAX as usize {
+            return Err(zip32_limit_err());
+        }
         let name = name_str.as_bytes();
+        let name_len = u16::try_from(name.len()).map_err(|_| zip32_limit_err())?;
+        let size = u32::try_from(data.len()).map_err(|_| zip32_limit_err())?;
+        let local_offset = u32::try_from(self.offset).map_err(|_| zip32_limit_err())?;
+        let next_offset = self
+            .offset
+            .checked_add(30)
+            .and_then(|v| v.checked_add(name.len() as u64))
+            .and_then(|v| v.checked_add(data.len() as u64))
+            .ok_or_else(zip32_limit_err)?;
+        if next_offset > u32::MAX as u64 {
+            return Err(zip32_limit_err());
+        }
+
         let crc = crc32_ieee(data);
-        let size = data.len() as u32;
-        let local_offset = offset as u32;
 
         // Local File Header (30 bytes + name)
-        writer.write_all(&0x0403_4B50u32.to_le_bytes())?; // signature
-        writer.write_all(&20u16.to_le_bytes())?; // version needed (2.0)
-        writer.write_all(&0x0800u16.to_le_bytes())?; // general purpose flag: UTF-8
-        writer.write_all(&0u16.to_le_bytes())?; // compression: Store (0)
-        writer.write_all(&0u16.to_le_bytes())?; // mod time
-        writer.write_all(&0x5421u16.to_le_bytes())?; // mod date
-        writer.write_all(&crc.to_le_bytes())?;
-        writer.write_all(&size.to_le_bytes())?; // compressed size
-        writer.write_all(&size.to_le_bytes())?; // uncompressed size
-        writer.write_all(&(name.len() as u16).to_le_bytes())?;
-        writer.write_all(&0u16.to_le_bytes())?; // extra len
-        writer.write_all(name)?;
-        writer.write_all(data)?;
+        self.writer.write_all(&0x0403_4B50u32.to_le_bytes())?; // signature
+        self.writer.write_all(&20u16.to_le_bytes())?; // version needed (2.0)
+        self.writer.write_all(&0x0800u16.to_le_bytes())?; // general purpose flag: UTF-8
+        self.writer.write_all(&0u16.to_le_bytes())?; // compression: Store (0)
+        self.writer.write_all(&0u16.to_le_bytes())?; // mod time
+        self.writer.write_all(&0x5421u16.to_le_bytes())?; // mod date
+        self.writer.write_all(&crc.to_le_bytes())?;
+        self.writer.write_all(&size.to_le_bytes())?; // compressed size
+        self.writer.write_all(&size.to_le_bytes())?; // uncompressed size
+        self.writer.write_all(&name_len.to_le_bytes())?;
+        self.writer.write_all(&0u16.to_le_bytes())?; // extra len
+        self.writer.write_all(name)?;
+        self.writer.write_all(data)?;
 
-        offset += 30 + name.len() as u64 + data.len() as u64;
-        central.push(CentralMeta {
+        self.offset = next_offset;
+        self.central.push(CentralMeta {
             name: name.to_vec(),
             crc,
             size,
             offset: local_offset,
         });
+        Ok(())
     }
 
-    let cd_start = offset;
-    for meta in &central {
-        writer.write_all(&0x0201_4B50u32.to_le_bytes())?; // central dir signature
-        writer.write_all(&20u16.to_le_bytes())?; // version made by
-        writer.write_all(&20u16.to_le_bytes())?; // version needed
-        writer.write_all(&0x0800u16.to_le_bytes())?; // UTF-8 flag
-        writer.write_all(&0u16.to_le_bytes())?; // compression: Store
-        writer.write_all(&0u16.to_le_bytes())?; // mod time
-        writer.write_all(&0x5421u16.to_le_bytes())?; // mod date
-        writer.write_all(&meta.crc.to_le_bytes())?;
-        writer.write_all(&meta.size.to_le_bytes())?;
-        writer.write_all(&meta.size.to_le_bytes())?;
-        writer.write_all(&(meta.name.len() as u16).to_le_bytes())?;
-        writer.write_all(&0u16.to_le_bytes())?; // extra len
-        writer.write_all(&0u16.to_le_bytes())?; // comment len
-        writer.write_all(&0u16.to_le_bytes())?; // disk start
-        writer.write_all(&0u16.to_le_bytes())?; // internal attrs
-        writer.write_all(&0u32.to_le_bytes())?; // external attrs
-        writer.write_all(&meta.offset.to_le_bytes())?;
-        writer.write_all(&meta.name)?;
-        offset += 46 + meta.name.len() as u64;
+    pub fn finish(mut self) -> std::io::Result<u64> {
+        let cd_start = self.offset;
+        let cd_start_u32 = u32::try_from(cd_start).map_err(|_| zip32_limit_err())?;
+        let count = u16::try_from(self.central.len()).map_err(|_| zip32_limit_err())?;
+
+        for meta in &self.central {
+            let name_len = u16::try_from(meta.name.len()).map_err(|_| zip32_limit_err())?;
+            self.writer.write_all(&0x0201_4B50u32.to_le_bytes())?; // central dir signature
+            self.writer.write_all(&20u16.to_le_bytes())?; // version made by
+            self.writer.write_all(&20u16.to_le_bytes())?; // version needed
+            self.writer.write_all(&0x0800u16.to_le_bytes())?; // UTF-8 flag
+            self.writer.write_all(&0u16.to_le_bytes())?; // compression: Store
+            self.writer.write_all(&0u16.to_le_bytes())?; // mod time
+            self.writer.write_all(&0x5421u16.to_le_bytes())?; // mod date
+            self.writer.write_all(&meta.crc.to_le_bytes())?;
+            self.writer.write_all(&meta.size.to_le_bytes())?;
+            self.writer.write_all(&meta.size.to_le_bytes())?;
+            self.writer.write_all(&name_len.to_le_bytes())?;
+            self.writer.write_all(&0u16.to_le_bytes())?; // extra len
+            self.writer.write_all(&0u16.to_le_bytes())?; // comment len
+            self.writer.write_all(&0u16.to_le_bytes())?; // disk start
+            self.writer.write_all(&0u16.to_le_bytes())?; // internal attrs
+            self.writer.write_all(&0u32.to_le_bytes())?; // external attrs
+            self.writer.write_all(&meta.offset.to_le_bytes())?;
+            self.writer.write_all(&meta.name)?;
+            self.offset = self
+                .offset
+                .checked_add(46)
+                .and_then(|v| v.checked_add(meta.name.len() as u64))
+                .ok_or_else(zip32_limit_err)?;
+        }
+
+        let cd_size = u32::try_from(self.offset - cd_start).map_err(|_| zip32_limit_err())?;
+        // End of Central Directory (22 bytes)
+        self.writer.write_all(&0x0605_4B50u32.to_le_bytes())?;
+        self.writer.write_all(&0u16.to_le_bytes())?;
+        self.writer.write_all(&0u16.to_le_bytes())?;
+        self.writer.write_all(&count.to_le_bytes())?;
+        self.writer.write_all(&count.to_le_bytes())?;
+        self.writer.write_all(&cd_size.to_le_bytes())?;
+        self.writer.write_all(&cd_start_u32.to_le_bytes())?;
+        self.writer.write_all(&0u16.to_le_bytes())?;
+        self.offset = self
+            .offset
+            .checked_add(22)
+            .ok_or_else(zip32_limit_err)?;
+
+        self.writer.flush()?;
+        Ok(self.offset)
     }
-
-    let cd_size = (offset - cd_start) as u32;
-    let count = central.len() as u16;
-    // End of Central Directory (22 bytes)
-    writer.write_all(&0x0605_4B50u32.to_le_bytes())?;
-    writer.write_all(&0u16.to_le_bytes())?;
-    writer.write_all(&0u16.to_le_bytes())?;
-    writer.write_all(&count.to_le_bytes())?;
-    writer.write_all(&count.to_le_bytes())?;
-    writer.write_all(&cd_size.to_le_bytes())?;
-    writer.write_all(&(cd_start as u32).to_le_bytes())?;
-    writer.write_all(&0u16.to_le_bytes())?;
-    offset += 22;
-
-    writer.flush()?;
-    Ok(offset)
 }
 
-/// Exports all offline-downloaded pages of `gid` into a .zip / .cbz file at `dest_path`.
+/// Writes a standards-compliant PKZIP (Store / Method 0, UTF-8 filenames) archive.
+/// Ideal for JPEG/PNG/WebP/AVIF manga archives: zero recompression CPU overhead and 10x faster.
+#[cfg(test)]
+pub fn write_zip_entries<W: Write>(
+    writer: W,
+    entries: &[(&str, &[u8])],
+) -> std::io::Result<u64> {
+    let mut zip = ZipStreamWriter::new(writer);
+    for &(name_str, data) in entries {
+        zip.write_entry(name_str, data)?;
+    }
+    zip.finish()
+}
+
+/// Exports all offline-downloaded pages of `gid` into a .zip / .cbz file at `dest_path`,
+/// streaming one page at a time to keep memory usage bounded even for large galleries.
 pub fn export_downloaded_gallery_zip(
     downloads_dir: &Path,
     gid: u64,
@@ -153,41 +209,56 @@ pub fn export_downloaded_gallery_zip(
     }
 
     let pad_width = if total >= 1000 { 4 } else { 3 };
-    let mut owned_items: Vec<(String, Vec<u8>)> = Vec::new();
     let max_scan = total.max(1);
+    let page_files: Vec<(usize, PathBuf)> = (1..=max_scan)
+        .filter_map(|page| {
+            let bin = dir.join(format!("{page}.bin"));
+            fs::metadata(&bin)
+                .is_ok_and(|m| m.len() > 0)
+                .then_some((page, bin))
+        })
+        .collect();
 
-    for page in 1..=max_scan {
-        let bin = dir.join(format!("{page}.bin"));
-        let Ok(bytes) = fs::read(&bin) else {
-            continue;
-        };
-        if bytes.is_empty() {
-            continue;
-        }
-        let mime = detect_image_mime(&bytes).unwrap_or("image/jpeg");
-        let ext = mime_to_ext(mime);
-        let fname = format!("{page:0pad_width$}.{ext}");
-        owned_items.push((fname, bytes));
-    }
-
-    if owned_items.is_empty() {
+    if page_files.is_empty() {
         return Err("离线目录中没有可导出的图片文件。".into());
     }
 
-    let pages = owned_items.len();
-    let info_txt = format!(
-        "Title: {title}\r\nURL: {url}\r\nGID: {gid}\r\nPages: {pages}\r\nExported by CatViewer Desktop\r\n"
-    );
-    owned_items.push(("info.txt".to_string(), info_txt.into_bytes()));
-
-    let refs: Vec<(&str, &[u8])> = owned_items
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-
     let file = File::create(dest_path).map_err(|e| format!("无法创建导出文件：{e}"))?;
-    let bytes = write_zip_entries(BufWriter::new(file), &refs)
-        .map_err(|e| format!("写入压缩包失败：{e}"))?;
+    let mut zip = ZipStreamWriter::new(BufWriter::new(file));
+    let mut pages = 0usize;
+
+    let write_result = (|| -> std::io::Result<u64> {
+        for (page, bin) in &page_files {
+            let Ok(bytes) = fs::read(bin) else {
+                continue;
+            };
+            if bytes.is_empty() {
+                continue;
+            }
+            let mime = detect_image_mime(&bytes).unwrap_or("image/jpeg");
+            let ext = mime_to_ext(mime);
+            let fname = format!("{page:0pad_width$}.{ext}");
+            zip.write_entry(&fname, &bytes)?;
+            pages += 1;
+        }
+        let info_txt = format!(
+            "Title: {title}\r\nURL: {url}\r\nGID: {gid}\r\nPages: {pages}\r\nExported by CatViewer Desktop\r\n"
+        );
+        zip.write_entry("info.txt", info_txt.as_bytes())?;
+        zip.finish()
+    })();
+
+    let bytes = match write_result {
+        Ok(b) if pages > 0 => b,
+        Ok(_) => {
+            let _ = fs::remove_file(dest_path);
+            return Err("离线目录中没有可导出的图片文件。".into());
+        }
+        Err(e) => {
+            let _ = fs::remove_file(dest_path);
+            return Err(format!("写入压缩包失败：{e}"));
+        }
+    };
 
     Ok(ExportResult {
         path: dest_path.to_string_lossy().into_owned(),

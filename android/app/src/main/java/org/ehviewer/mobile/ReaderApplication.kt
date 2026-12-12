@@ -34,6 +34,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -47,7 +48,6 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 private const val DOWNLOAD_CHANNEL_ID = "catviewer_downloads"
 private const val DOWNLOAD_NOTIFICATION_ID = 1001
@@ -75,6 +75,31 @@ internal fun formatTransferRate(bytesPerSec: Long): String = when {
     bytesPerSec < 1024L -> "$bytesPerSec B/s"
     bytesPerSec < 1024L * 1024L -> "%.0f KB/s".format(Locale.ROOT, bytesPerSec / 1024.0)
     else -> "%.1f MB/s".format(Locale.ROOT, bytesPerSec / (1024.0 * 1024.0))
+}
+
+internal data class WorkCandidate(val state: WorkInfo.State, val enqueuedAt: Long)
+
+internal fun selectPreferredWorkIndex(candidates: List<WorkCandidate>): Int {
+    if (candidates.isEmpty()) return -1
+    return candidates.indices.maxWith(
+        compareBy<Int>(
+            { workActiveRank(candidates[it].state) },
+            { candidates[it].enqueuedAt },
+            { workFinishedTieBreak(candidates[it].state) }
+        )
+    )
+}
+
+private fun workActiveRank(state: WorkInfo.State): Int = when (state) {
+    WorkInfo.State.RUNNING -> 3
+    WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> 2
+    else -> 1
+}
+
+private fun workFinishedTieBreak(state: WorkInfo.State): Int = when (state) {
+    WorkInfo.State.SUCCEEDED -> 3
+    WorkInfo.State.FAILED -> 2
+    else -> 1
 }
 
 class ReaderApplication : Application(), ImageLoaderFactory {
@@ -141,8 +166,14 @@ class DownloadQueue(private val app: ReaderApplication) {
 
     val work: Flow<Map<String, WorkInfo>> = manager.getWorkInfosByTagFlow(TAG).map { list ->
         list.flatMap { info -> info.tags.filter { it.startsWith(PREFIX) }.map { it.removePrefix(PREFIX) to info } }
-            .groupBy({ it.first }, { it.second }).mapValues { (_, work) ->
-                work.firstOrNull { !it.state.isFinished } ?: work.first()
+            .groupBy({ it.first }, { it.second }).mapValues { (_, works) ->
+                val candidates = works.map { info ->
+                    val ts = info.tags.firstNotNullOfOrNull { tag ->
+                        if (tag.startsWith(TS_PREFIX)) tag.removePrefix(TS_PREFIX).toLongOrNull() else null
+                    } ?: 0L
+                    WorkCandidate(info.state, ts)
+                }
+                works[selectPreferredWorkIndex(candidates)]
             }
     }
 
@@ -158,7 +189,9 @@ class DownloadQueue(private val app: ReaderApplication) {
             .setInputData(workDataOf("gallery" to key))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(networkType).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
-            .addTag(TAG).addTag(PREFIX + key)
+            .addTag(TAG)
+            .addTag(PREFIX + key)
+            .addTag(TS_PREFIX + System.currentTimeMillis())
             .build()
         manager.enqueueUniqueWork(PREFIX + key, ExistingWorkPolicy.KEEP, request)
     }
@@ -177,6 +210,7 @@ class DownloadQueue(private val app: ReaderApplication) {
     companion object {
         private const val TAG = "offline-download"
         private const val PREFIX = "gallery-download:"
+        private const val TS_PREFIX = "gallery-ts:"
     }
 }
 
@@ -286,32 +320,47 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 }.isSuccess
 
                 val completedCount = AtomicInteger(initialDone)
-                val lastProgressEmit = AtomicLong(0L)
-                val lastNotifEmit = AtomicLong(SystemClock.elapsedRealtime())
+                val progressMutex = Mutex()
+                var lastProgressEmit = 0L
+                var lastNotifEmit = SystemClock.elapsedRealtime()
                 val rateMeter = RollingRateMeter()
 
                 suspend fun emitStatus(bytes: Long, force: Boolean = false) {
-                    val done = completedCount.get()
-                    val now = SystemClock.elapsedRealtime()
-                    val rate = rateMeter.record(bytes, now)
-                    val prevProg = lastProgressEmit.get()
-                    if (force || now - prevProg >= 300L) {
-                        if (force || lastProgressEmit.compareAndSet(prevProg, now)) {
+                    val rate = rateMeter.record(bytes, SystemClock.elapsedRealtime())
+                    progressMutex.withLock {
+                        val done = completedCount.get()
+                        val now = SystemClock.elapsedRealtime()
+                        if (force || now - lastProgressEmit >= 300L) {
+                            lastProgressEmit = now
                             setProgress(workDataOf("completed" to done, "bytesPerSec" to rate))
                         }
-                    }
-                    if (foregroundActive) {
-                        val prevNotif = lastNotifEmit.get()
-                        if (force || now - prevNotif >= 800L) {
-                            if (force || lastNotifEmit.compareAndSet(prevNotif, now)) {
-                                runCatching {
-                                    setForeground(
-                                        buildDownloadForegroundInfo(applicationContext, gallery.title, done, total, rate)
-                                    )
-                                }
+                        if (foregroundActive && (force || now - lastNotifEmit >= 800L)) {
+                            lastNotifEmit = now
+                            runCatching {
+                                setForeground(
+                                    buildDownloadForegroundInfo(applicationContext, gallery.title, done, total, rate)
+                                )
                             }
                         }
                     }
+                }
+
+                suspend fun downloadPageWithRetry(page: Int): Long {
+                    val target = app.downloads.page(gallery, page, record.quality)
+                    var lastError: Exception? = null
+                    repeat(3) { attempt ->
+                        currentCoroutineContext().ensureActive()
+                        try {
+                            return app.repository.downloadPageTo(gallery, page, record.quality, target)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            lastError = error
+                            if (!isRetryableDownloadError(error) || attempt >= 2) throw error
+                            delay(if (attempt == 0) 600L else 1_500L)
+                        }
+                    }
+                    throw requireNotNull(lastError)
                 }
 
                 emitStatus(0L, force = true)
@@ -327,8 +376,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     // Prime showKey on the first page so subsequent workers hit the fast JSON showpage API immediately.
                     val poolPages = if (parallel > 1 && remaining.size > 1) {
                         val firstPage = remaining.first()
-                        val target = app.downloads.page(gallery, firstPage, record.quality)
-                        val bytes = app.repository.downloadPageTo(gallery, firstPage, record.quality, target)
+                        val bytes = downloadPageWithRetry(firstPage)
                         currentCoroutineContext().ensureActive()
                         completedCount.incrementAndGet()
                         emitStatus(bytes)
@@ -350,8 +398,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                                         if (page % 16 == 0) {
                                             launch { app.repository.warmPageIndex(gallery, page) }
                                         }
-                                        val target = app.downloads.page(gallery, page, record.quality)
-                                        val bytes = app.repository.downloadPageTo(gallery, page, record.quality, target)
+                                        val bytes = downloadPageWithRetry(page)
                                         currentCoroutineContext().ensureActive()
                                         completedCount.incrementAndGet()
                                         emitStatus(bytes)
@@ -364,7 +411,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
                 outcome.fold(
                     onSuccess = {
-                        setProgress(workDataOf("completed" to total, "bytesPerSec" to 0L))
+                        progressMutex.withLock {
+                            setProgress(workDataOf("completed" to total, "bytesPerSec" to 0L))
+                        }
                         Result.success()
                     },
                     onFailure = { error ->

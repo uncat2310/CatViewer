@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '2.1.3';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -384,6 +384,10 @@ function renderStatusToast() {
   document.body.appendChild(el);
 }
 
+function isReaderActive(): boolean {
+  return view === 'reader';
+}
+
 function isFeedSection(s: Section): boolean {
   return s === 'front' || s === 'popular' || s === 'watched' || s === 'cloud_favorites';
 }
@@ -506,7 +510,7 @@ async function loadCatalog(
   }
   errorText = '';
   skeletonTimer = window.setTimeout(() => {
-    if (seq === requestSeq) {
+    if (seq === requestSeq && !isReaderActive()) {
       loading = true;
       renderShell(false, false);
     }
@@ -543,7 +547,7 @@ async function loadCatalog(
     if (seq === requestSeq) {
       clearSkeletonTimer();
       loading = false;
-      renderShell(false, true);
+      if (!isReaderActive()) renderShell(false, true);
     }
   }
 }
@@ -581,7 +585,7 @@ async function goToCatalogPage(rawTarget: number) {
   clearSkeletonTimer();
   errorText = '';
   skeletonTimer = window.setTimeout(() => {
-    if (seq === requestSeq) {
+    if (seq === requestSeq && !isReaderActive()) {
       loading = true;
       renderShell(false, false);
     }
@@ -622,7 +626,7 @@ async function goToCatalogPage(rawTarget: number) {
     if (seq === requestSeq) {
       clearSkeletonTimer();
       loading = false;
-      renderShell(false, true);
+      if (!isReaderActive()) renderShell(false, true);
     }
   }
 }
@@ -639,7 +643,7 @@ async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
   view = 'detail';
   errorText = '';
   skeletonTimer = window.setTimeout(() => {
-    if (seq === requestSeq) {
+    if (seq === requestSeq && !isReaderActive()) {
       loading = true;
       renderShell(false, false);
     }
@@ -655,7 +659,7 @@ async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
     if (seq === requestSeq) {
       clearSkeletonTimer();
       loading = false;
-      renderShell(false, overviewPage === 0);
+      if (!isReaderActive()) renderShell(false, overviewPage === 0);
     }
   }
 }
@@ -745,7 +749,20 @@ function saveReadProgress(gallery: Gallery, page: number, total: number) {
   progressSaveTimer = window.setTimeout(flushReadProgress, 1200);
 }
 
+const MAX_GALLERY_INDEX = 1500;
 const galleryIndex = new Map<string, Gallery>();
+
+function indexGallery(g: Gallery) {
+  if (galleryIndex.has(g.url)) {
+    galleryIndex.delete(g.url);
+  }
+  galleryIndex.set(g.url, g);
+  while (galleryIndex.size > MAX_GALLERY_INDEX) {
+    const oldest = galleryIndex.keys().next().value;
+    if (oldest === undefined) break;
+    galleryIndex.delete(oldest);
+  }
+}
 
 async function shareGallery(gallery: Gallery, urlOnly = false) {
   const payload = urlOnly ? gallery.url : `《${gallery.title}》\n${gallery.url}`;
@@ -940,7 +957,7 @@ function hideFilterPopoverIfOpen() {
 
 // ---------- View Renderers ----------
 function renderCards(items: Gallery[], eagerCount = 16, removableHistory = false): string {
-  for (const g of items) galleryIndex.set(g.url, g);
+  for (const g of items) indexGallery(g);
   return `<div class="gallery-grid">${items
     .map((item, idx) => {
       const entry = entries.get(item.url);
@@ -1296,7 +1313,7 @@ function renderDownloadsView(): string {
     </div>
     <div class="download-list">${list
       .map((item) => {
-        galleryIndex.set(item.gallery.url, item.gallery);
+        indexGallery(item.gallery);
         const pct = item.total > 0 ? Math.min(100, Math.round((item.completed / item.total) * 100)) : 0;
         const cov = item.gallery.cover ? thumbSrc(item.gallery.cover, item.gallery.url) : '';
         const armed = armedDestructive === `del-${item.gallery.gid}`;
@@ -1703,6 +1720,14 @@ function toggleSidebarInPlace() {
   if (btn) btn.setAttribute('aria-expanded', String(!sidebarCollapsed));
 }
 
+function syncSiteUiInPlace() {
+  document.querySelectorAll<HTMLButtonElement>('[data-site]').forEach((el) => {
+    const active = el.dataset.site === settings.site;
+    el.classList.toggle('active', active);
+    el.setAttribute('aria-pressed', String(active));
+  });
+}
+
 function syncThemeUiInPlace() {
   const tm = themeButtonMeta();
   const btn = document.querySelector<HTMLButtonElement>('[data-action="cycle-theme"]');
@@ -1875,13 +1900,17 @@ function ensureCloudFavDialog(): HTMLDialogElement {
     dialog.setAttribute('aria-labelledby', 'cloud-fav-title');
     document.body.appendChild(dialog);
 
+    dialog.addEventListener('cancel', (e) => {
+      if (cloudFavDialog?.saving) e.preventDefault();
+    });
+
     dialog.addEventListener('close', () => {
       const opener = cloudFavDialog?.opener ?? null;
       cloudFavDialog = null;
       if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     });
 
-    attachDialogBackdropFallback(dialog);
+    attachDialogBackdropFallback(dialog, () => !cloudFavDialog?.saving);
 
     dialog.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
@@ -1920,6 +1949,7 @@ function renderCloudFavDialogBody() {
   const dialog = document.querySelector<HTMLDialogElement>('#cloud-fav-modal');
   if (!dialog || !cloudFavDialog) return;
   const st = cloudFavDialog;
+  dialog.setAttribute('closedby', st.saving ? 'none' : 'any');
   const slots = st.options?.slots ?? defaultCloudFavSlots();
   const isFavorited = st.options?.current_slot !== null && st.options?.current_slot !== undefined;
 
@@ -2012,7 +2042,8 @@ async function openCloudFavModal(
 }
 
 async function submitCloudFavUpdate(remove: boolean) {
-  if (!cloudFavDialog) return;
+  if (!cloudFavDialog || cloudFavDialog.saving) return;
+  const seq = cloudFavSeq;
   const st = cloudFavDialog;
   const targetUrl = st.url;
   const chosenSlot = remove ? null : st.selectedSlot;
@@ -2040,6 +2071,7 @@ async function submitCloudFavUpdate(remove: boolean) {
     tabStates.delete(tabKey('public', 'cloud_favorites'));
     tabStates.delete(tabKey('private', 'cloud_favorites'));
 
+    if (seq !== cloudFavSeq) return;
     document.querySelector<HTMLDialogElement>('#cloud-fav-modal')?.close();
     showStatus(
       res.cloud_fav_slot !== null
@@ -2052,7 +2084,7 @@ async function submitCloudFavUpdate(remove: boolean) {
       renderShell(false, false);
     }
   } catch (e) {
-    if (cloudFavDialog) {
+    if (seq === cloudFavSeq && cloudFavDialog) {
       cloudFavDialog.saving = false;
       cloudFavDialog.error = errMsg(e);
       renderCloudFavDialogBody();
@@ -2568,11 +2600,13 @@ function stopReaderTimers() {
 }
 
 function predecodeUpcoming(galleryUrl: string, current: number, total: number) {
-  void api.prefetchPages(galleryUrl, current, total);
-  for (let offset = 1; offset <= 2; offset++) {
+  const count = Math.min(2, Math.max(0, settings.preload_count));
+  if (count <= 0) return;
+  void api.prefetchPages(galleryUrl, current, total).catch(() => {});
+  for (let offset = 1; offset <= count; offset++) {
     const p = current + offset;
     if (p > total) break;
-    const url = pageSrc(galleryUrl, p, total);
+    const url = pageSrc(galleryUrl, p, total, undefined, true);
     if (predecodedUrls.has(url)) continue;
     predecodedUrls.add(url);
     if (predecodedUrls.size > 40) {
@@ -2587,6 +2621,9 @@ function predecodeUpcoming(galleryUrl: string, current: number, total: number) {
 
 function openReader(startPage: number, returnTo: 'detail' | 'downloads' | 'list' = 'detail') {
   if (!detail || detail.total < 1) return;
+  ++requestSeq;
+  clearSkeletonTimer();
+  loading = false;
   hideFilterPopoverIfOpen();
   readerReturnView = returnTo;
   view = 'reader';
@@ -2594,7 +2631,7 @@ function openReader(startPage: number, returnTo: 'detail' | 'downloads' | 'list'
   readerHudHidden = false;
   readerCachedCount = 0;
   pageReloadNonces.clear();
-  void api.syncReaderChrome(true);
+  void api.syncReaderChrome(true).catch(() => {});
   mountReaderDom();
   updateReaderStage();
   startReaderCachePoll();
@@ -2750,6 +2787,7 @@ function updateReaderHud() {
 function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number): HTMLDivElement {
   const box = document.createElement('div');
   box.className = 'reader-img-box';
+  box.dataset.page = String(pageNum);
 
   const overlay = document.createElement('div');
   overlay.className = 'reader-overlay-msg';
@@ -2775,6 +2813,49 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
 
   box.appendChild(img);
   return box;
+}
+
+function loadWebtoonSlotImage(
+  slot: HTMLDivElement,
+  galleryUrl: string,
+  pageNum: number,
+  total: number,
+) {
+  slot.dataset.loaded = '1';
+  slot.innerHTML = `<span class="webtoon-page-tag">${pageNum} / ${total}</span><div class="spinner"></div>`;
+  const img = document.createElement('img');
+  img.alt = `第 ${pageNum} 页`;
+  img.decoding = 'async';
+  img.src = pageSrc(galleryUrl, pageNum, total, pageReloadNonces.get(pageNum));
+  img.addEventListener('load', () => {
+    slot.querySelector('.spinner')?.remove();
+    slot.style.minHeight = 'auto';
+  });
+  img.addEventListener('error', () => {
+    slot.querySelector('.spinner')?.remove();
+    img.remove();
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn prominent';
+    btn.textContent = `第 ${pageNum} 页加载失败 · 换源重试`;
+    btn.dataset.reloadSpecific = String(pageNum);
+    slot.appendChild(btn);
+  });
+  slot.appendChild(img);
+}
+
+function reloadReaderPage(pageNum: number) {
+  if (!detail) return;
+  pageReloadNonces.set(pageNum, Date.now());
+  if (settings.reader_mode === 'webtoon') {
+    const slot = document.querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${pageNum}"]`);
+    if (slot) {
+      loadWebtoonSlotImage(slot, detail.gallery.url, pageNum, detail.total);
+    }
+  } else {
+    updateReaderStage();
+  }
+  showStatus(`正在为第 ${pageNum} 页切换 H@H 节点重新加载…`);
 }
 
 function updateReaderStage() {
@@ -2819,25 +2900,7 @@ function updateReaderStage() {
           const slot = rec.target as HTMLDivElement;
           const p = Number(slot.dataset.page);
           if (!slot.dataset.loaded) {
-            slot.dataset.loaded = '1';
-            const img = document.createElement('img');
-            img.alt = `第 ${p} 页`;
-            img.decoding = 'async';
-            img.src = pageSrc(d.gallery.url, p, d.total, pageReloadNonces.get(p));
-            img.addEventListener('load', () => {
-              slot.querySelector('.spinner')?.remove();
-              slot.style.minHeight = 'auto';
-            });
-            img.addEventListener('error', () => {
-              slot.querySelector('.spinner')?.remove();
-              const btn = document.createElement('button');
-              btn.type = 'button';
-              btn.className = 'btn prominent';
-              btn.textContent = `第 ${p} 页加载失败 · 换源重试`;
-              btn.dataset.reloadSpecific = String(p);
-              slot.appendChild(btn);
-            });
-            slot.appendChild(img);
+            loadWebtoonSlotImage(slot, d.gallery.url, p, d.total);
           }
           if (Math.abs(p - readerPage) >= 1) {
             readerPage = p;
@@ -2925,8 +2988,21 @@ async function exitReader() {
   } else {
     view = 'detail';
   }
-  void api.syncReaderChrome(false);
+  void api.syncReaderChrome(false).catch(() => {});
   renderShell(readerReturnView !== 'detail', true);
+}
+
+function returnFromDetail() {
+  ++requestSeq;
+  clearSkeletonTimer();
+  view = section;
+  errorText = '';
+  loading = false;
+  if (isFeedSection(section) && !catalog && !(section === 'cloud_favorites' && !session.logged_in)) {
+    void loadCatalog(null, false, 1);
+    return;
+  }
+  renderShell(true, true);
 }
 
 function navigateToSection(nextSec: Section) {
@@ -2934,6 +3010,8 @@ function navigateToSection(nextSec: Section) {
     document.querySelector('#content-scroller')?.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
+  ++requestSeq;
+  clearSkeletonTimer();
   saveCurrentTabState();
   section = nextSec;
   view = nextSec;
@@ -2974,15 +3052,22 @@ function navigateToSection(nextSec: Section) {
 }
 
 function openSettingsPage() {
+  ++requestSeq;
+  clearSkeletonTimer();
+  loading = false;
+  errorText = '';
   saveCurrentTabState();
   section = 'settings';
   view = 'settings';
   savedScroll = sectionScrolls.get('settings') ?? 0;
   renderShell(true, false);
-  void api.cacheStats().then((st) => {
-    cacheStatsData = st;
-    if (view === 'settings') patchCacheMeterInPlace();
-  });
+  void api
+    .cacheStats()
+    .then((st) => {
+      cacheStatsData = st;
+      if (view === 'settings') patchCacheMeterInPlace();
+    })
+    .catch(() => {});
   if (session.logged_in && !imageQuota && !imageQuotaLoading) {
     void refreshImageQuota(true);
   }
@@ -2996,6 +3081,7 @@ app.addEventListener('submit', async (event) => {
 
   if (form.id === 'search-form') {
     const raw = String(fd.get('q') ?? '').trim();
+    form.querySelector<HTMLInputElement>('#search-input')?.blur();
     if (/^https?:\/\/(e-hentai|exhentai)\.org\/g\//i.test(raw)) {
       void openDetail(raw);
       return;
@@ -3171,10 +3257,7 @@ app.addEventListener('click', async (event) => {
     return;
   }
   if (button.dataset.reloadSpecific) {
-    const p = Number(button.dataset.reloadSpecific);
-    pageReloadNonces.set(p, Date.now());
-    updateReaderStage();
-    showStatus(`正在为第 ${p} 页切换 H@H 节点重新加载…`);
+    reloadReaderPage(Number(button.dataset.reloadSpecific));
     return;
   }
   if (button.dataset.favTab) {
@@ -3219,11 +3302,40 @@ app.addEventListener('click', async (event) => {
       openSettingsPage();
       return;
     }
+    if (view === 'detail') {
+      await persistSettingPatch({ site: nextSite });
+      if (isFeedSection(section)) {
+        const saved = tabStates.get(tabKey(nextSite, section));
+        if (saved && saved.catalog) {
+          catalog = saved.catalog;
+          cursor = saved.cursor;
+          currentPage = saved.page;
+          pageHistory = new Map(saved.pageHistory);
+          query = saved.query;
+          restoreExcludedCatsFromMask(saved.excludedMask);
+          if (section === 'cloud_favorites') cloudFavCat = saved.favcat;
+          savedScroll = saved.scrollTop;
+        } else {
+          catalog = null;
+          cursor = null;
+          currentPage = 1;
+          pageHistory = new Map();
+          savedScroll = 0;
+        }
+      }
+      syncSiteUiInPlace();
+      showStatus(`已切换为${nextSite === 'private' ? '里站' : '表站'}，返回列表后生效。`);
+      return;
+    }
     saveCurrentTabState();
     await persistSettingPatch({ site: nextSite });
     if (isFeedSection(section)) {
       const saved = tabStates.get(tabKey(nextSite, section));
       if (saved && saved.catalog) {
+        ++requestSeq;
+        clearSkeletonTimer();
+        loading = false;
+        errorText = '';
         catalog = saved.catalog;
         cursor = saved.cursor;
         currentPage = saved.page;
@@ -3241,7 +3353,7 @@ app.addEventListener('click', async (event) => {
         void loadCatalog(null, false, 1);
       }
     } else {
-      renderShell(false, false);
+      syncSiteUiInPlace();
     }
     return;
   }
@@ -3323,11 +3435,7 @@ app.addEventListener('click', async (event) => {
       }
       break;
     case 'back-list':
-      ++requestSeq;
-      view = section;
-      errorText = '';
-      loading = false;
-      renderShell(true, true);
+      returnFromDetail();
       break;
     case 'retry-detail':
       void openDetail(detailUrl, 0, true);
@@ -3409,7 +3517,7 @@ app.addEventListener('click', async (event) => {
       break;
     case 'stop-browser-sync':
       browserSync = null;
-      void api.stopBrowserSync();
+      void api.stopBrowserSync().catch(() => {});
       renderShell(false, false);
       break;
     case 'copy-sync-snippet':
@@ -3447,17 +3555,21 @@ app.addEventListener('click', async (event) => {
       renderShell(false, false);
       break;
     case 'logout':
-      session = await api.logout();
-      browserSync = null;
-      cloudFavSlotsCache = null;
-      cloudFavCat = null;
-      imageQuota = null;
-      imageQuotaError = '';
-      preferredFavSection = 'favorites';
-      tabStates.clear();
-      if (settings.site === 'private') await persistSettingPatch({ site: 'public' });
-      settingsNotice = { kind: 'ok', text: '已退出登录并清除本地会话。' };
-      renderShell(false, false);
+      try {
+        session = await api.logout();
+        browserSync = null;
+        cloudFavSlotsCache = null;
+        cloudFavCat = null;
+        imageQuota = null;
+        imageQuotaError = '';
+        preferredFavSection = 'favorites';
+        tabStates.clear();
+        if (settings.site === 'private') await persistSettingPatch({ site: 'public' });
+        settingsNotice = { kind: 'ok', text: '已退出登录并清除本地会话。' };
+        renderShell(false, false);
+      } catch (e) {
+        showStatus(errMsg(e));
+      }
       break;
     case 'open-cookie-modal':
       modalReturnFocusSelector = '[data-action="open-cookie-modal"]';
@@ -3494,9 +3606,13 @@ app.addEventListener('click', async (event) => {
       }
       break;
     case 'prune-cache':
-      cacheStatsData = await api.pruneCache();
-      showStatus('已按设定上限整理完成。');
-      renderShell(false, false);
+      try {
+        cacheStatsData = await api.pruneCache();
+        showStatus('已按设定上限整理完成。');
+        renderShell(false, false);
+      } catch (e) {
+        showStatus(errMsg(e));
+      }
       break;
     case 'clear-cache':
       if (armedDestructive !== 'clear-cache') {
@@ -3505,12 +3621,16 @@ app.addEventListener('click', async (event) => {
         break;
       }
       clearArmedDestructive();
-      cacheStatsData = await api.clearCache();
-      predecodedUrls.clear();
-      prefetchedDetailUrls.clear();
-      tabStates.clear();
-      showStatus('缓存已清空（离线下载完整保留）。');
-      renderShell(false, false);
+      try {
+        cacheStatsData = await api.clearCache();
+        predecodedUrls.clear();
+        prefetchedDetailUrls.clear();
+        tabStates.clear();
+        showStatus('缓存已清空（离线下载完整保留）。');
+        renderShell(false, false);
+      } catch (e) {
+        showStatus(errMsg(e));
+      }
       break;
     case 'toggle-favorite':
       if (detail) {
@@ -3558,7 +3678,11 @@ app.addEventListener('click', async (event) => {
       }
       break;
     case 'pause-download':
-      await api.downloadPause(Number(button.dataset.gid));
+      try {
+        await api.downloadPause(Number(button.dataset.gid));
+      } catch (e) {
+        showStatus(errMsg(e));
+      }
       break;
     case 'resume-download': {
       const gid = Number(button.dataset.gid);
@@ -3584,11 +3708,15 @@ app.addEventListener('click', async (event) => {
         break;
       }
       clearArmedDestructive();
-      await api.downloadDelete(gid);
-      downloads.delete(gid);
-      syncSidebarDownloadBadge();
-      showStatus('已删除离线下载文件。');
-      renderShell(false, false);
+      try {
+        await api.downloadDelete(gid);
+        downloads.delete(gid);
+        syncSidebarDownloadBadge();
+        showStatus('已删除离线下载文件。');
+        renderShell(false, false);
+      } catch (e) {
+        showStatus(errMsg(e));
+      }
       break;
     }
     case 'close-reader':
@@ -3604,9 +3732,7 @@ app.addEventListener('click', async (event) => {
       openReaderInlineJump();
       break;
     case 'reload-page':
-      pageReloadNonces.set(readerPage, Date.now());
-      updateReaderStage();
-      showStatus(`正在为第 ${readerPage} 页切换 H@H 节点重新加载…`);
+      reloadReaderPage(readerPage);
       break;
     case 'toggle-fullscreen':
       void toggleFullscreen();
@@ -3671,11 +3797,7 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.altKey && event.key === 'ArrowLeft' && view === 'detail') {
     event.preventDefault();
-    ++requestSeq;
-    view = section;
-    errorText = '';
-    loading = false;
-    renderShell(true, true);
+    returnFromDetail();
     return;
   }
 
@@ -3719,9 +3841,7 @@ document.addEventListener('keydown', (event) => {
     case 'r':
     case 'R':
       event.preventDefault();
-      pageReloadNonces.set(readerPage, Date.now());
-      updateReaderStage();
-      showStatus(`正在为第 ${readerPage} 页切换 H@H 节点重新加载…`);
+      reloadReaderPage(readerPage);
       break;
     case 'h':
     case 'H':
@@ -3911,7 +4031,7 @@ async function bootstrap() {
   }
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
-      void api.showMainWindow();
+      void api.showMainWindow().catch(() => {});
     });
   });
 
@@ -4058,8 +4178,9 @@ function initContextMenu() {
     if (view === 'reader' && detail) {
       event.preventDefault();
       const d = detail;
-      const slot = target.closest<HTMLElement>('.webtoon-slot[data-page]');
-      const targetPage = slot ? Number(slot.dataset.page) : readerPage;
+      const pageEl = target.closest<HTMLElement>('[data-page]');
+      const parsedPage = pageEl ? Number(pageEl.dataset.page) : NaN;
+      const targetPage = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : readerPage;
       const dl = downloads.get(d.gallery.gid);
       const specs: CtxItemSpec[] = [
         {
@@ -4072,11 +4193,7 @@ function initContextMenu() {
           kind: 'cmd',
           label: `换源重载第 ${targetPage} 页`,
           iconName: 'refresh',
-          run: () => {
-            pageReloadNonces.set(targetPage, Date.now());
-            updateReaderStage();
-            showStatus(`正在为第 ${targetPage} 页切换 H@H 节点重新加载…`);
-          },
+          run: () => reloadReaderPage(targetPage),
         },
         { kind: 'sep' },
         {
@@ -4136,7 +4253,7 @@ function initContextMenu() {
               return;
             }
             await openDetail(g.url);
-            if (detail && detail.total > 0) {
+            if (view === 'detail' && detail?.gallery.url === g.url && detail.total > 0) {
               const p = entry && entry.page > 0 && entry.page <= detail.total ? entry.page : 1;
               openReader(p, 'detail');
             }
@@ -4224,7 +4341,13 @@ function initContextMenu() {
           kind: 'cmd',
           label: '在浏览器打开',
           iconName: 'globe',
-          run: () => api.openExternal(g.url),
+          run: async () => {
+            try {
+              await api.openExternal(g.url);
+            } catch (e) {
+              showStatus(errMsg(e));
+            }
+          },
         },
       );
 
@@ -4237,11 +4360,15 @@ function initContextMenu() {
             iconName: 'trash',
             danger: true,
             run: async () => {
-              const updated = await api.libraryRemoveHistory(g.url);
-              if (updated) entries.set(g.url, updated);
-              else entries.delete(g.url);
-              showStatus('已从阅读历史移除。');
-              renderShell(false, false);
+              try {
+                const updated = await api.libraryRemoveHistory(g.url);
+                if (updated) entries.set(g.url, updated);
+                else entries.delete(g.url);
+                showStatus('已从阅读历史移除。');
+                renderShell(false, false);
+              } catch (e) {
+                showStatus(errMsg(e));
+              }
             },
           },
         );

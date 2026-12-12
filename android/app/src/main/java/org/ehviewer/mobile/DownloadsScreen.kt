@@ -275,7 +275,7 @@ private fun DownloadCard(
                     enabled = count > 0,
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    modifier = Modifier.height(40.dp)
+                    modifier = Modifier.height(44.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
                     Gap(5.dp)
@@ -284,7 +284,7 @@ private fun DownloadCard(
                 if (!finished) {
                     FilledTonalIconButton(
                         onClick = if (active) pause else resume,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             if (active) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,

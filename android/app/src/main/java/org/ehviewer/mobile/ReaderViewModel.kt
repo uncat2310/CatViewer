@@ -83,7 +83,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     private fun activeShelf(): Shelf = enumOr(shelf.value, Shelf.Cloud)
 
-    private val catalogMap = linkedMapOf<CatalogRequest, BrowseState>()
+    private val catalogMap = linkedMapOf<CatalogRequest, Pair<Long, BrowseState>>()
     private val _browse = MutableStateFlow(
         BrowseState(
             CatalogRequest(
@@ -111,7 +111,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     private var detailJob: Job? = null
     private var firstPageWarmup: Job? = null
     private var updateJob: Job? = null
-    private var downloadedApk: File? = null
+    private var downloadedApk: Pair<String, File>? = null
 
     init {
         viewModelScope.launch {
@@ -120,9 +120,14 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         viewModelScope.launch {
             // Initialize WorkManager off the Main Thread so frame 1 stays unblocked.
             val workFlow = withContext(Dispatchers.IO) { app.transfer.work }
-            workFlow.collectLatest {
-                work.value = it
-                refreshCounts()
+            var prevStates: Map<String, WorkInfo.State> = emptyMap()
+            workFlow.collectLatest { map ->
+                work.value = map
+                val nextStates = map.mapValues { it.value.state }
+                if (nextStates != prevStates) {
+                    prevStates = nextStates
+                    refreshCounts()
+                }
             }
         }
         viewModelScope.launch { downloads.collectLatest { refreshCounts() } }
@@ -183,13 +188,13 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         else _cloud.value = BrowseState(CatalogRequest(site, Channel.Cloud))
     }
 
-    fun search(input: String, ofCloud: Boolean = false) {
+    fun search(input: String, ofCloud: Boolean = false, preserveJumpHistory: Boolean = false) {
         galleryAddress(input)?.let { url ->
             showDetail(Gallery(url.toString(), "画廊"))
             return
         }
         val trimmed = input.trim()
-        if (!ofCloud && trimmed.isEmpty()) _jumpHistory.value = emptyList()
+        if (!ofCloud && !preserveJumpHistory) _jumpHistory.value = emptyList()
         val source = if (ofCloud) _cloud else _browse
         val request = source.value.request
         updateCatalog(
@@ -212,7 +217,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         }
         closeDetail()
         navigate(Section.Browse)
-        search(query)
+        search(query, preserveJumpHistory = true)
     }
 
     fun popTagJump(): Boolean {
@@ -229,6 +234,9 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         saved["channel"] = restoredBrowse.request.channel.name
         saved["query"] = restoredBrowse.request.query
         saved["exclude"] = restoredBrowse.request.exclude
+        if (restoredBrowse.result.value == null) {
+            updateCatalog(restoredBrowse.request)
+        }
         saved["section"] = origin.previousSection.name
         saved["detail"] = origin.detail.seed.toJson().toString()
         _detail.value = origin.detail.copy(detail = origin.detail.detail.copy(busy = false))
@@ -267,11 +275,18 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             saved["query"] = request.query
             saved["exclude"] = request.exclude
         }
-        val cached = catalogMap[request]
-        if (!fresh && cached?.result?.value != null) {
-            if (isCloud) cloudJob?.cancel() else browseJob?.cancel()
-            state.value = cached.copy(pullRefreshing = false)
-            return
+        val cachedEntry = catalogMap[request]
+        if (!fresh && cachedEntry != null) {
+            val (savedAt, cached) = cachedEntry
+            if (cached.result.value != null &&
+                isSnapshotFresh(savedAt, System.currentTimeMillis(), preferences.value.metaMinutes)
+            ) {
+                if (isCloud) cloudJob?.cancel() else browseJob?.cancel()
+                state.value = cached.copy(pullRefreshing = false)
+                return
+            } else {
+                catalogMap.remove(request)
+            }
         }
         val sameRequest = state.value.request == request
         val base = if (sameRequest) state.value else BrowseState(request)
@@ -408,15 +423,12 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 { error ->
                     val snapCatalog = shownSnapshot
                     if (snapCatalog != null) {
-                        // Keep cached content usable when offline or temporarily unreachable.
-                        commitCatalog(
-                            state,
-                            current.copy(
-                                result = Load(snapCatalog),
-                                index = index,
-                                pages = if (index > 0) current.pages + (index to snapCatalog.url) else current.pages,
-                                pullRefreshing = false
-                            )
+                        // Keep cached content usable when offline or temporarily unreachable without marking it fresh.
+                        state.value = current.copy(
+                            result = Load(snapCatalog),
+                            index = index,
+                            pages = if (index > 0) current.pages + (index to snapCatalog.url) else current.pages,
+                            pullRefreshing = false
                         )
                         message.value = "当前显示缓存内容，${error.userMessage()}"
                     } else {
@@ -456,7 +468,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     private fun commitCatalog(state: MutableStateFlow<BrowseState>, value: BrowseState) {
         catalogMap.remove(value.request)
-        catalogMap[value.request] = value
+        catalogMap[value.request] = System.currentTimeMillis() to value
         if (catalogMap.size > 18) catalogMap.remove(catalogMap.keys.first())
         state.value = value
     }
@@ -485,7 +497,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                     val (detailValue, isFresh) = cached
                     shownCached = detailValue
                     saved["detail"] = detailValue.gallery.toJson().toString()
-                    _detail.value = DetailState(detailValue.gallery, Load(detailValue, busy = !isFresh), overview, state.openArchiveOnLoad)
+                    val openArchive = _detail.value?.openArchiveOnLoad == true
+                    _detail.value = DetailState(detailValue.gallery, Load(detailValue, busy = !isFresh), overview, openArchive)
                     if (overview == 0) warmReadingStart(detailValue.gallery)
                     if (isFresh) return@launch
                 }
@@ -493,15 +506,18 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             readerResult { app.repository.detail(state.seed, overview, fresh = forceFresh || shownCached != null) }.fold(
                 { value ->
                     saved["detail"] = value.gallery.toJson().toString()
-                    _detail.value = DetailState(value.gallery, Load(value), overview, state.openArchiveOnLoad)
+                    val openArchive = _detail.value?.openArchiveOnLoad == true
+                    _detail.value = DetailState(value.gallery, Load(value), overview, openArchive)
                     if (overview == 0 && shownCached == null) warmReadingStart(value.gallery)
                 },
                 { error ->
                     val fallback = shownCached
                     if (fallback != null) {
-                        _detail.value = DetailState(fallback.gallery, Load(fallback), overview, state.openArchiveOnLoad)
+                        val openArchive = _detail.value?.openArchiveOnLoad == true
+                        _detail.value = DetailState(fallback.gallery, Load(fallback), overview, openArchive)
                     } else {
-                        _detail.value = state.copy(detail = Load(state.detail.value, error = error.userMessage()))
+                        val openArchive = _detail.value?.openArchiveOnLoad == true
+                        _detail.value = state.copy(detail = Load(state.detail.value, error = error.userMessage()), openArchiveOnLoad = openArchive)
                     }
                 }
             )
@@ -511,10 +527,11 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     private fun warmReadingStart(gallery: Gallery) {
         val prefs = preferences.value
         if (gallery.pages < 1 || prefs.prefetch == 0 || prefs.quality == PictureQuality.Original) return
-        val start = (library.value[gallery.key]?.page ?: 1).coerceIn(1, gallery.pages)
-        val extraCount = if (prefs.quality == PictureQuality.Standard) minOf(prefs.prefetch, 3) else 1
         firstPageWarmup?.cancel()
         firstPageWarmup = viewModelScope.launch {
+            app.library.awaitReady()
+            val start = (library.value[gallery.key]?.page ?: 1).coerceIn(1, gallery.pages)
+            val extraCount = if (prefs.quality == PictureQuality.Standard) minOf(prefs.prefetch, 3) else 1
             withTimeoutOrNull(18_000) {
                 // Step 1: Fetch start page first to prime showKey for fast JSON showpage API
                 readerResult { app.repository.page(gallery, start, prefs.quality) }
@@ -597,6 +614,9 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             app.sessions.save(Session())
             app.repository.clearCache()
         }
+        cloudJob?.cancel()
+        _cloud.value = BrowseState(CatalogRequest(preferences.value.site, Channel.Cloud))
+        _jumpHistory.value = emptyList()
         session.value = Session()
         quota.value = Load()
         message.value = "已退出登录"
@@ -608,8 +628,9 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         accountError.value = null
         viewModelScope.launch {
             try {
-                readerResult { action() }.onFailure { accountError.value = it.userMessage() }
-                if (reload) invalidateCatalog()
+                val result = readerResult { action() }
+                result.onFailure { accountError.value = it.userMessage() }
+                if (reload && result.isSuccess) invalidateCatalog()
             } finally {
                 accountBusy.value = false
             }
@@ -651,8 +672,11 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     fun invalidateCatalog() {
         catalogMap.clear()
+        _jumpHistory.value = emptyList()
         updateCatalog(_browse.value.request, fresh = true)
-        if (activeShelf() == Shelf.Cloud) updateCatalog(_cloud.value.request, fresh = true)
+        if (activeShelf() == Shelf.Cloud && session.value.connected) {
+            updateCatalog(_cloud.value.request, fresh = true)
+        }
     }
 
     fun invalidateCloudCatalog() {
@@ -692,6 +716,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             val res = readerResult { app.updater.checkLatestRelease() }
             res.fold(
                 onSuccess = { info ->
+                    if (downloadedApk?.first != info.latestVersion) downloadedApk = null
                     updateInfo.value = Load(info)
                     if (manual && !info.hasUpdate) {
                         message.value = "当前已是最新版本 v${info.currentVersion}"
@@ -711,14 +736,12 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     fun installUpdate() {
         val info = updateInfo.value.value ?: return
         if (!info.hasUpdate || info.downloadUrl.isBlank() || updateJob?.isActive == true) return
-        val cached = downloadedApk?.takeIf { it.isFile }
+        val cached = downloadedApk?.takeIf { (ver, file) -> ver == info.latestVersion && file.isFile }?.second
         if (cached != null) {
-            val launched = runCatching { app.updater.launchInstaller(cached) }.getOrDefault(false)
-            if (!launched) {
-                message.value = "请先允许「安装未知应用」权限，返回后再点击安装。"
-            }
+            launchApkInstaller(cached, alreadyDownloaded = true)
             return
         }
+        downloadedApk = null
         updateJob = viewModelScope.launch {
             updateProgress.value = UpdateDownloadProgress(0L, info.assetSize, 0, "正在准备下载…")
             readerResult {
@@ -727,12 +750,9 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 }
             }.fold(
                 onSuccess = { apk ->
-                    downloadedApk = apk
+                    downloadedApk = info.latestVersion to apk
                     updateProgress.value = null
-                    val launched = runCatching { app.updater.launchInstaller(apk) }.getOrDefault(false)
-                    if (!launched) {
-                        message.value = "安装包已就绪，请先允许「安装未知应用」后再次点击「立即更新」。"
-                    }
+                    launchApkInstaller(apk, alreadyDownloaded = false)
                 },
                 onFailure = { error ->
                     updateProgress.value = null
@@ -742,8 +762,26 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         }
     }
 
+    private fun launchApkInstaller(apk: File, alreadyDownloaded: Boolean) {
+        readerResult { app.updater.launchInstaller(apk) }.fold(
+            onSuccess = { launched ->
+                if (!launched) {
+                    message.value = if (alreadyDownloaded) {
+                        "请先允许「安装未知应用」权限，返回后再点击安装。"
+                    } else {
+                        "安装包已就绪，请先允许「安装未知应用」后再次点击「立即更新」。"
+                    }
+                }
+            },
+            onFailure = { error ->
+                message.value = "无法启动系统安装器：${error.userMessage()}"
+            }
+        )
+    }
+
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearCache() = runTask("已清理缓存") {
+        catalogMap.clear()
         withContext(Dispatchers.IO) {
             app.repository.clearCache()
             app.imageLoader.memoryCache?.clear()

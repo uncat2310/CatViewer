@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
@@ -221,7 +224,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                             IconButton(
                                 onClick = { resetArmed = false; vm.imageQuota() },
                                 enabled = !quota.busy,
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 if (quota.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                                 else Icon(Icons.Outlined.Refresh, contentDescription = "刷新图片配额", modifier = Modifier.size(20.dp))
@@ -602,6 +605,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             sheetState = accountSheetState,
             containerColor = colors.surfaceContainerLow
         ) {
+            SyncSheetSystemBars()
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -655,7 +659,14 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                     InsetDivider()
                     InsetRow(
                         title = "切换 / 重新登录",
-                        onClick = { sheet = ""; vm.setLogin(true) }
+                        onClick = {
+                            sheet = ""
+                            CookieManager.getInstance().apply {
+                                removeAllCookies(null)
+                                flush()
+                            }
+                            vm.setLogin(true)
+                        }
                     )
                     InsetDivider()
                     InsetRow(
@@ -745,6 +756,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                 sheetState = pickerSheetState,
                 containerColor = colors.surfaceContainerLow
             ) {
+                SyncSheetSystemBars()
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -754,38 +766,44 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                 ) {
                     Text(spec.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 8.dp))
                     InsetGroup {
-                        spec.options.forEachIndexed { idx, opt ->
-                            val selected = opt.value == spec.current
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 52.dp)
-                                    .clickable { spec.onPick(opt.value); sheet = "" }
-                                    .padding(horizontal = 16.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        opt.label,
-                                        style = MaterialTheme.typography.bodyLarge.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                        ),
-                                        color = if (selected) colors.primary else colors.onSurface
-                                    )
-                                    if (!opt.subtitle.isNullOrBlank()) {
-                                        Text(
-                                            opt.subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurfaceVariant
+                        Column(Modifier.fillMaxWidth().selectableGroup()) {
+                            spec.options.forEachIndexed { idx, opt ->
+                                val selected = opt.value == spec.current
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .selectable(
+                                            selected = selected,
+                                            role = Role.RadioButton,
+                                            onClick = { spec.onPick(opt.value); sheet = "" }
                                         )
+                                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            opt.label,
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                            ),
+                                            color = if (selected) colors.primary else colors.onSurface
+                                        )
+                                        if (!opt.subtitle.isNullOrBlank()) {
+                                            Text(
+                                                opt.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (selected) {
+                                        Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
                                     }
                                 }
-                                if (selected) {
-                                    Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                                }
+                                if (idx < spec.options.lastIndex) InsetDivider()
                             }
-                            if (idx < spec.options.lastIndex) InsetDivider()
                         }
                     }
                     Spacer(Modifier.height(14.dp))
@@ -850,7 +868,14 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             title = { Text("退出当前账号？") },
             text = { Text("将清除本机会话与列表缓存，已下载画廊与本地收藏不受影响。") },
             confirmButton = {
-                TextButton(onClick = { dialog = ""; vm.signOut(); CookieManager.getInstance().removeAllCookies(null) }) {
+                TextButton(onClick = {
+                    dialog = ""
+                    vm.signOut()
+                    CookieManager.getInstance().apply {
+                        removeAllCookies(null)
+                        flush()
+                    }
+                }) {
                     Text("退出登录", color = colors.error)
                 }
             },
@@ -930,7 +955,7 @@ fun LoginScreen(vm: ReaderViewModel, modifier: Modifier = Modifier) {
             Button(
                 onClick = {
                     val manager = CookieManager.getInstance()
-                    val all = listOf("https://e-hentai.org/", FORUM, "https://exhentai.org/")
+                    val all = listOf("https://exhentai.org/", "https://e-hentai.org/", FORUM)
                         .mapNotNull(manager::getCookie).joinToString("; ")
                     extractError = readerResult { Session.fromCookies(all) }.isFailure
                     if (!extractError) vm.importSession(all)

@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -49,6 +48,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -122,6 +122,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -336,24 +337,31 @@ fun BrowseScreen(
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 // Row 1: Mathematically centered Site Toggle aligned directly beneath the centered punch-hole
-                Box(Modifier.fillMaxWidth().height(38.dp)) {
+                Box(Modifier.fillMaxWidth().height(48.dp)) {
                     if (jumpHistory.isNotEmpty()) {
                         Box(
                             Modifier
                                 .align(Alignment.CenterStart)
-                                .size(38.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(colors.surfaceContainerHigh)
                                 .clickable(onClickLabel = "返回上一画廊") { vm.popTagJump() }
                                 .semantics { contentDescription = "返回上一画廊" },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = null,
-                                tint = colors.onSurface,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = null,
+                                    tint = colors.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     } else {
                         Image(
@@ -494,30 +502,37 @@ private fun FilterIconAction(activeCount: Int, onClick: () -> Unit, modifier: Mo
     val active = activeCount > 0
     Box(
         modifier
-            .size(38.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(if (active) colors.primaryContainer else colors.surfaceContainer.copy(alpha = 0.01f))
             .clickable(onClick = onClick)
             .semantics {
                 contentDescription = if (active) "分类筛选，已启用 $activeCount 项条件" else "分类筛选"
             },
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            Icons.Outlined.FilterList,
-            contentDescription = null,
-            tint = if (active) colors.primary else colors.onSurface,
-            modifier = Modifier.size(21.dp)
-        )
-        if (active) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 7.dp, end = 7.dp)
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(colors.primary)
+        Box(
+            Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(if (active) colors.primaryContainer else Color.Transparent),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.FilterList,
+                contentDescription = null,
+                tint = if (active) colors.primary else colors.onSurface,
+                modifier = Modifier.size(21.dp)
             )
+            if (active) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 7.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                )
+            }
         }
     }
 }
@@ -545,6 +560,7 @@ private fun BrowseFilterSheet(
         sheetState = sheetState,
         containerColor = colors.surfaceContainerLow
     ) {
+        SyncSheetSystemBars()
         Column(
             Modifier
                 .fillMaxWidth()
@@ -629,14 +645,18 @@ private fun BrowseFilterSheet(
                                 Row(
                                     Modifier
                                         .weight(1f)
-                                        .height(42.dp)
+                                        .height(44.dp)
                                         .clip(shape)
                                         .background(bgColor)
                                         .border(if (included) 1.dp else 0.5.dp, borderColor, shape)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            mask = mask xor category.mask
-                                        }
+                                        .toggleable(
+                                            value = included,
+                                            role = Role.Checkbox,
+                                            onValueChange = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                mask = mask xor category.mask
+                                            }
+                                        )
                                         .padding(horizontal = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -654,7 +674,7 @@ private fun BrowseFilterSheet(
                                     )
                                     Icon(
                                         if (included) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
-                                        contentDescription = if (included) "已包含" else "已排除",
+                                        contentDescription = null,
                                         tint = if (included) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.35f),
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -711,6 +731,15 @@ fun ShelfScreen(
     LaunchedEffect(shelf, session.connected) {
         if (shelf == Shelf.Cloud && session.connected) vm.ensureCloudLoaded()
     }
+    val cloudUrl = state.result.value?.url?.toString()
+    var lastCloudUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(cloudUrl) {
+        if (cloudUrl != null && lastCloudUrl != null && cloudUrl != lastCloudUrl) {
+            cloudGrid.scrollToItem(0)
+            latestDockCb(false)
+        }
+        if (cloudUrl != null) lastCloudUrl = cloudUrl
+    }
 
     Column(Modifier.fillMaxSize().topSafePadding()) {
         Column(Modifier.fillMaxWidth().zIndex(2f).background(MaterialTheme.colorScheme.background)) {
@@ -735,12 +764,13 @@ fun ShelfScreen(
             HorizontalDivider(thickness = 0.5.dp, color = LocalEhColors.current.hairline)
         }
         if (shelf != Shelf.Cloud) {
-            val filtered = remember(entries, shelf) {
+            val filteredGalleries = remember(entries, shelf) {
                 entries.values
                     .filter { entry -> if (shelf == Shelf.Local) entry.favorite else entry.page > 0 }
                     .sortedByDescending(Entry::timestamp)
+                    .map(Entry::gallery)
             }
-            if (filtered.isEmpty()) {
+            if (filteredGalleries.isEmpty()) {
                 Box(
                     Modifier.weight(1f).fillMaxWidth().padding(bottom = bottomPad),
                     contentAlignment = Alignment.Center
@@ -755,7 +785,7 @@ fun ShelfScreen(
                 Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(dockScroll)) {
                     GalleryGrid(
                         grid = localGrid,
-                        items = filtered.map(Entry::gallery),
+                        items = filteredGalleries,
                         onOpen = vm::showDetail,
                         compact = prefs.compactCatalog,
                         topPad = 10.dp,
@@ -901,6 +931,7 @@ private fun GalleryGrid(
             }
         }
     }
+    val skeletonAlpha = if (showSkeleton && items.isEmpty()) skeletonPulseAlpha() else 0.65f
     LazyVerticalGrid(
         columns = if (compact) GridCells.Fixed(1) else GridCells.Adaptive(154.dp),
         state = grid,
@@ -912,7 +943,7 @@ private fun GalleryGrid(
         top()
         if (showSkeleton && items.isEmpty()) {
             items(if (compact) 6 else 8, key = { "skeleton-$it" }, contentType = { "skeleton" }) {
-                if (compact) CompactSkeletonCard() else GallerySkeletonCell()
+                if (compact) CompactSkeletonCard(skeletonAlpha) else GallerySkeletonCell(skeletonAlpha)
             }
         } else {
             items(items, key = Gallery::key, contentType = { "gallery" }) { gallery ->
@@ -938,8 +969,7 @@ private fun skeletonPulseAlpha(): Float {
 }
 
 @Composable
-private fun GallerySkeletonCell() {
-    val alpha = skeletonPulseAlpha()
+private fun GallerySkeletonCell(alpha: Float) {
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
@@ -969,8 +999,7 @@ private fun GallerySkeletonCell() {
 }
 
 @Composable
-private fun CompactSkeletonCard() {
-    val alpha = skeletonPulseAlpha()
+private fun CompactSkeletonCard(alpha: Float) {
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -1016,20 +1045,7 @@ private fun CompactGalleryCard(gallery: Gallery, page: Int, open: () -> Unit) {
         ) {
             Cover(gallery.cover, Modifier.size(76.dp, 104.dp), radius = 10.dp) {
                 if (gallery.pages > 0) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(4.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(extra.badgeBg)
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            "${gallery.pages}P",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = extra.badgeInk
-                        )
-                    }
+                    CoverBadge("${gallery.pages}P", outerPadding = 4.dp, compact = true)
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1137,20 +1153,7 @@ private fun GalleryCell(gallery: Gallery, page: Int, open: () -> Unit) {
                 }
             }
             if (gallery.pages > 0) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(extra.badgeBg)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        "${gallery.pages} 页",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = extra.badgeInk
-                    )
-                }
+                CoverBadge("${gallery.pages} 页")
             }
         }
         Text(
@@ -1356,9 +1359,9 @@ private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolea
             border = BorderStroke(0.5.dp, extra.cardBorder)
         ) {
             Row(
-                Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 PagerCircleButton(
                     icon = Icons.Outlined.FirstPage,
@@ -1451,7 +1454,7 @@ private fun PagerCircleButton(
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val size = if (emphasized) 38.dp else 34.dp
+    val visualSize = if (emphasized) 38.dp else 34.dp
     val bg = when {
         emphasized && enabled -> colors.surfaceContainer
         else -> Color.Transparent
@@ -1463,14 +1466,21 @@ private fun PagerCircleButton(
     }
     Box(
         Modifier
-            .size(size)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(bg)
             .clickable(enabled = enabled, onClickLabel = label, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(if (emphasized) 21.dp else 18.dp))
+        Box(
+            Modifier
+                .size(visualSize)
+                .clip(CircleShape)
+                .background(bg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(if (emphasized) 21.dp else 18.dp))
+        }
     }
 }
 
