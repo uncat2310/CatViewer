@@ -29,6 +29,16 @@ struct ReaderSettingsSheet: View {
                     .pickerStyle(.segmented)
 
                     if prefs.mode != .scroll {
+                        Picker("翻页效果", selection: Binding(
+                            get: { prefs.pageTurn },
+                            set: { style in appState.updatePreferences { $0.pageTurn = style } }
+                        )) {
+                            ForEach(PageTurnStyle.allCases) { style in
+                                Text(style.label).tag(style)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
                         Picker("画面适配", selection: Binding(
                             get: { prefs.fit },
                             set: { f in appState.updatePreferences { $0.fit = f } }

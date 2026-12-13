@@ -156,6 +156,23 @@ enum Appearance: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 }
 
+enum PageTurnStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case slide = "Slide"
+    case curl = "Curl"
+    case cover = "Cover"
+    case none = "None"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .slide: return "平移"
+        case .curl: return "仿真"
+        case .cover: return "覆盖"
+        case .none: return "无动画"
+        }
+    }
+}
+
 enum FitMode: String, CaseIterable, Codable, Identifiable, Sendable {
     case screen = "Screen"
     case width = "Width"
@@ -176,6 +193,7 @@ enum FitMode: String, CaseIterable, Codable, Identifiable, Sendable {
 struct Preferences: Codable, Equatable, Sendable {
     var site: Site = .public
     var mode: ReadingMode = .single
+    var pageTurn: PageTurnStyle = .slide
     var quality: PictureQuality = .standard
     var fit: FitMode = .screen
     var appearance: Appearance = .system
@@ -190,6 +208,30 @@ struct Preferences: Codable, Equatable, Sendable {
     var showReaderStatus: Bool = true
     var autoCheckUpdates: Bool = true
     var lastShelf: Shelf = .cloud
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Preferences()
+        site = try c.decodeIfPresent(Site.self, forKey: .site) ?? d.site
+        mode = try c.decodeIfPresent(ReadingMode.self, forKey: .mode) ?? d.mode
+        pageTurn = try c.decodeIfPresent(PageTurnStyle.self, forKey: .pageTurn) ?? d.pageTurn
+        quality = try c.decodeIfPresent(PictureQuality.self, forKey: .quality) ?? d.quality
+        fit = try c.decodeIfPresent(FitMode.self, forKey: .fit) ?? d.fit
+        appearance = try c.decodeIfPresent(Appearance.self, forKey: .appearance) ?? d.appearance
+        prefetch = try c.decodeIfPresent(Int.self, forKey: .prefetch) ?? d.prefetch
+        downloadParallelism = try c.decodeIfPresent(Int.self, forKey: .downloadParallelism) ?? d.downloadParallelism
+        wifiOnlyDownload = try c.decodeIfPresent(Bool.self, forKey: .wifiOnlyDownload) ?? d.wifiOnlyDownload
+        cacheMb = try c.decodeIfPresent(Int.self, forKey: .cacheMb) ?? d.cacheMb
+        metaMinutes = try c.decodeIfPresent(Int.self, forKey: .metaMinutes) ?? d.metaMinutes
+        proxy = try c.decodeIfPresent(String.self, forKey: .proxy) ?? d.proxy
+        compactCatalog = try c.decodeIfPresent(Bool.self, forKey: .compactCatalog) ?? d.compactCatalog
+        tapZoneFlip = try c.decodeIfPresent(Bool.self, forKey: .tapZoneFlip) ?? d.tapZoneFlip
+        showReaderStatus = try c.decodeIfPresent(Bool.self, forKey: .showReaderStatus) ?? d.showReaderStatus
+        autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? d.autoCheckUpdates
+        lastShelf = try c.decodeIfPresent(Shelf.self, forKey: .lastShelf) ?? d.lastShelf
+    }
 
     func resettingRecommended() -> Preferences {
         var next = Preferences()

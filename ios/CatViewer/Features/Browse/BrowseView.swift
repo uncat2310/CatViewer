@@ -233,6 +233,7 @@ struct ScopedSearchView: View {
     @State private var result: LoadState<Catalog> = LoadState(busy: true)
     @State private var pageIndex: Int = 1
     @State private var pages: [Int: URL] = [:]
+    @State private var loadGeneration: Int = 0
 
     private var baseRequest: CatalogRequest {
         CatalogRequest(site: site, channel: .latest, query: query)
@@ -274,8 +275,8 @@ struct ScopedSearchView: View {
                                 let target: (URL?, Int) = {
                                     switch dir {
                                     case "first": return (catalog.first ?? baseRequest.url(), 1)
-                                    case "previous": return (catalog.previous, max(1, pageIndex - 1))
-                                    case "next": return (catalog.next, pageIndex + 1)
+                                    case "previous": return (catalog.previous, pageIndex > 1 ? pageIndex - 1 : 0)
+                                    case "next": return (catalog.next, pageIndex > 0 ? pageIndex + 1 : 0)
                                     case "last": return (catalog.last, 0)
                                     default: return (nil, pageIndex)
                                     }
@@ -312,6 +313,8 @@ struct ScopedSearchView: View {
     }
 
     private func load(url: URL, page: Int, fresh: Bool) async {
+        loadGeneration &+= 1
+        let gen = loadGeneration
         result = LoadState(value: result.value, busy: true)
         do {
             let catalog = try await appState.repository.catalog(
@@ -320,11 +323,13 @@ struct ScopedSearchView: View {
                 metaMinutes: appState.preferences.metaMinutes,
                 fresh: fresh
             )
+            guard gen == loadGeneration else { return }
             appState.imageCache.prewarmCovers(catalog.galleries, network: appState.network, session: appState.session)
             if page > 0 { pages[page] = catalog.url }
             pageIndex = page
             result = LoadState(value: catalog)
         } catch {
+            guard gen == loadGeneration else { return }
             result = LoadState(value: result.value, error: error.userMessage)
         }
     }

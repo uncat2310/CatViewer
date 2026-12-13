@@ -152,17 +152,98 @@ final class CatViewerCoreTests: XCTestCase {
     func testReaderPageOrderAndRetryRules() {
         XCTAssertEqual(readerPageOrder(page: 3, total: 10, stride: 1, ahead: 3, backwards: false), [3, 4, 5, 6, 2])
         XCTAssertEqual(readerPageOrder(page: 5, total: 10, stride: 2, ahead: 2, backwards: false), [5, 6, 7, 8, 4])
+        XCTAssertEqual(readerPageOrder(page: 1, total: 0, stride: 2, ahead: 4, backwards: false), [])
+        XCTAssertEqual(readerPageOrder(page: 99, total: 10, stride: 2, ahead: 2, backwards: true), [10, 9, 8, 7])
 
         let now = Date()
         XCTAssertTrue(shouldAutoRetryPrefetch(errorMessage: "连接超时", attempts: 0, now: now, nextRetryAt: now, urgent: true))
         XCTAssertFalse(shouldAutoRetryPrefetch(errorMessage: "图片配额已用完", attempts: 0, now: now, nextRetryAt: now, urgent: true))
     }
 
+    func testRandomizedReaderModeSwitchingAndSpreadInvariants() {
+        // Deterministic PRNG for reproducible fuzzing across 2,000+ random transitions.
+        var rngState: UInt64 = 0xC47_2026_1213
+        func nextRand(_ upper: Int) -> Int {
+            rngState = rngState &* 6364136223846793005 &+ 1442695040888963407
+            return Int((rngState >> 33) % UInt64(max(1, upper)))
+        }
+
+        let modes = ReadingMode.allCases
+        for totalPages in [0, 1, 2, 3, 19, 20, 21, 500] {
+            let safeTotal = max(1, totalPages)
+            var currentPage = 1
+            var currentMode: ReadingMode = .single
+
+            for _ in 0..<300 {
+                let action = nextRand(5)
+                switch action {
+                case 0:
+                    // Random reading mode switch (e.g. Single -> Double RTL -> Scroll -> Double LTR)
+                    currentMode = modes[nextRand(modes.count)]
+                case 1:
+                    // Step forward or backward
+                    let delta = nextRand(2) == 0 ? 1 : -1
+                    if let dest = readerStepPage(current: currentPage, delta: delta, totalPages: totalPages, mode: currentMode) {
+                        XCTAssertTrue((1...safeTotal).contains(dest))
+                        currentPage = dest
+                    }
+                case 2:
+                    // Jump to an arbitrary (even out-of-bounds) page
+                    let rawTarget = nextRand(safeTotal + 10) - 4
+                    currentPage = min(max(1, rawTarget), safeTotal)
+                case 3:
+                    // Simulate swiping to an arbitrary visual slot (including stale out-of-bounds slot)
+                    let count = readerSpreadCount(totalPages: totalPages, mode: currentMode)
+                    let rawSlot = nextRand(count + 6) - 2
+                    let spread = readerSpread(atVisualSlot: rawSlot, totalPages: totalPages, mode: currentMode)
+                    XCTAssertFalse(spread.visualPages.isEmpty)
+                    XCTAssertTrue(spread.firstPage >= 1 && spread.lastPage <= safeTotal && spread.firstPage <= spread.lastPage)
+                    if currentMode == .rightToLeft && spread.visualPages.count == 2 {
+                        XCTAssertEqual(spread.visualPages, [spread.lastPage, spread.firstPage])
+                    } else {
+                        XCTAssertEqual(spread.visualPages, Array(spread.firstPage...spread.lastPage))
+                    }
+                    if currentPage < spread.firstPage || currentPage > spread.lastPage {
+                        currentPage = spread.firstPage
+                    }
+                default:
+                    // Verify visualSlot <-> logicalSpread bijection & prefetch order safety
+                    let count = readerSpreadCount(totalPages: totalPages, mode: currentMode)
+                    let logical = readerLogicalSpreadIndex(for: currentPage, totalPages: totalPages, mode: currentMode)
+                    let slot = readerVisualSlot(forLogicalSpread: logical, spreadCount: count, mode: currentMode)
+                    let roundTrip = readerLogicalSpread(forVisualSlot: slot, spreadCount: count, mode: currentMode)
+                    XCTAssertEqual(roundTrip, logical)
+                    let spread = readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: currentMode)
+                    XCTAssertTrue(spread.visualPages.contains(currentPage))
+                    let order = readerPageOrder(
+                        page: currentPage,
+                        total: safeTotal,
+                        stride: readerStride(for: currentMode),
+                        ahead: 6,
+                        backwards: nextRand(2) == 0
+                    )
+                    XCTAssertEqual(order.first, currentPage)
+                    XCTAssertTrue(order.allSatisfy { (1...safeTotal).contains($0) })
+                }
+            }
+        }
+    }
+
     func testSemVerComparison() {
         XCTAssertTrue(AppUpdater.isNewer(current: "2.1.3", latest: "2.2.0"))
         XCTAssertTrue(AppUpdater.isNewer(current: "2.1.3-beta.1", latest: "2.1.3"))
         XCTAssertFalse(AppUpdater.isNewer(current: "2.1.3", latest: "2.1.3"))
-        XCTAssertFalse(AppUpdater.isNewer(current: "2.2.0", latest: "2.1.9"))
+        XCTAssertEqual(AppUpdater.isNewer(current: "2.2.0", latest: "2.1.9"), false)
+    }
+
+    func testPreferencesBackwardCompatDecoding() throws {
+        let legacyJSON = #"{"site":"Private","mode":"RightToLeft","quality":"Preferred"}"#
+        let decoded = try JSONDecoder().decode(Preferences.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.site, .private)
+        XCTAssertEqual(decoded.mode, .rightToLeft)
+        XCTAssertEqual(decoded.quality, .preferred)
+        XCTAssertEqual(decoded.pageTurn, .slide)
+        XCTAssertEqual(decoded.tapZoneFlip, true)
     }
 
     func testZipWriterProducesValidArchive() throws {

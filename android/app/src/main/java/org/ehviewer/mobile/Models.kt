@@ -38,6 +38,13 @@ enum class Appearance(val label: String) {
     Dark("深色")
 }
 
+enum class PageTurnStyle(val label: String) {
+    Slide("平移"),
+    Curl("仿真"),
+    Cover("覆盖"),
+    None("无动画")
+}
+
 enum class Fit(val label: String) {
     Screen("适应屏幕"),
     Width("适应宽度"),
@@ -48,6 +55,7 @@ enum class Fit(val label: String) {
 data class Preferences(
     val site: Site = Site.Public,
     val mode: ReadingMode = ReadingMode.Single,
+    val pageTurn: PageTurnStyle = PageTurnStyle.Slide,
     val quality: PictureQuality = PictureQuality.Standard,
     val fit: Fit = Fit.Screen,
     val appearance: Appearance = Appearance.System,

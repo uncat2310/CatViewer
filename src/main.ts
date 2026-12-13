@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '2.1.3';
+const APP_VERSION = '2.1.5';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -297,6 +297,9 @@ let readerCachedCount = 0;
 let readerReturnView: 'detail' | 'downloads' | 'list' = 'detail';
 let readerCacheTimer: number | null = null;
 let webtoonObserver: IntersectionObserver | null = null;
+let webtoonScrollCleanup: (() => void) | null = null;
+let webtoonIgnoreScrollUntil = 0;
+let settingsSaveSeq = 0;
 const predecodedUrls = new Set<string>();
 const pageReloadNonces = new Map<number, number>();
 let progressQueue = Promise.resolve();
@@ -700,6 +703,7 @@ function themeButtonMeta(): { iconName: string; title: string; label: string } {
 }
 
 async function persistSettingPatch(patch: Partial<AppSettings>) {
+  const seq = ++settingsSaveSeq;
   const themeChanged = patch.theme !== undefined && patch.theme !== settings.theme;
   settings = { ...settings, ...patch };
   if (themeChanged) {
@@ -713,7 +717,10 @@ async function persistSettingPatch(patch: Partial<AppSettings>) {
     syncThemeUiInPlace();
   }
   try {
-    settings = await api.saveSettings(settings);
+    const saved = await api.saveSettings(settings);
+    if (seq === settingsSaveSeq) {
+      settings = saved;
+    }
   } catch (e) {
     showStatus(`保存设置失败：${errMsg(e)}`);
   }
@@ -2621,15 +2628,60 @@ function renderShell(restoreScroll = false, animate = false) {
 }
 
 // ---------- Detached Clear-Glass Multi-Mode Reader ----------
+function readerStride(mode: AppSettings['reader_mode']): number {
+  return mode === 'double-rtl' || mode === 'double-ltr' ? 2 : 1;
+}
+
+function readerSpreadStart(page: number, total: number, mode: AppSettings['reader_mode']): number {
+  const safeTotal = Math.max(1, total);
+  const clamped = Math.max(1, Math.min(safeTotal, Math.floor(page) || 1));
+  const stride = readerStride(mode);
+  return Math.floor((clamped - 1) / stride) * stride + 1;
+}
+
+function readerSpreadPages(page: number, total: number, mode: AppSettings['reader_mode']): number[] {
+  const safeTotal = Math.max(1, total);
+  const stride = readerStride(mode);
+  const first = readerSpreadStart(page, safeTotal, mode);
+  const last = Math.min(safeTotal, first + stride - 1);
+  const pages: number[] = [];
+  for (let p = first; p <= last; p++) pages.push(p);
+  if (mode === 'double-rtl' && pages.length === 2) {
+    pages.reverse();
+  }
+  return pages;
+}
+
+function readerStepDestination(
+  page: number,
+  delta: number,
+  total: number,
+  mode: AppSettings['reader_mode'],
+): number | null {
+  const safeTotal = Math.max(1, total);
+  const stride = readerStride(mode);
+  const groupStart = readerSpreadStart(page, safeTotal, mode);
+  const dest = groupStart + delta * stride;
+  return dest >= 1 && dest <= safeTotal ? dest : null;
+}
+
+function stopWebtoonTrackers() {
+  if (webtoonObserver) {
+    webtoonObserver.disconnect();
+    webtoonObserver = null;
+  }
+  if (webtoonScrollCleanup) {
+    webtoonScrollCleanup();
+    webtoonScrollCleanup = null;
+  }
+}
+
 function stopReaderTimers() {
   if (readerCacheTimer) {
     window.clearInterval(readerCacheTimer);
     readerCacheTimer = null;
   }
-  if (webtoonObserver) {
-    webtoonObserver.disconnect();
-    webtoonObserver = null;
-  }
+  stopWebtoonTrackers();
 }
 
 function predecodeUpcoming(galleryUrl: string, current: number, total: number) {
@@ -2777,6 +2829,7 @@ function openReaderInlineJump() {
       if (target !== readerPage) {
         readerPage = target;
         if (settings.reader_mode === 'webtoon') {
+          webtoonIgnoreScrollUntil = performance.now() + 500;
           document
             .querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${readerPage}"]`)
             ?.scrollIntoView({ behavior: 'smooth' });
@@ -2807,14 +2860,26 @@ function updateReaderHud() {
   const slider = document.querySelector<HTMLInputElement>('#reader-slider');
   const prevBtn = document.querySelector<HTMLButtonElement>('#reader-prev-btn');
   const nextBtn = document.querySelector<HTMLButtonElement>('#reader-next-btn');
+  const mode = settings.reader_mode;
+  const isRtl = mode === 'double-rtl';
+  const canBack = readerStepDestination(readerPage, -1, detail.total, mode) !== null;
+  const canForward = readerStepDestination(readerPage, 1, detail.total, mode) !== null;
   if (counter) counter.textContent = `${readerPage} / ${detail.total}`;
   if (slider) {
     slider.value = String(readerPage);
     slider.style.setProperty('--pct', sliderPct(readerPage, detail.total));
     slider.setAttribute('aria-valuetext', `第 ${readerPage} 页，共 ${detail.total} 页`);
   }
-  if (prevBtn) prevBtn.disabled = readerPage <= 1;
-  if (nextBtn) nextBtn.disabled = readerPage >= detail.total;
+  if (prevBtn) {
+    prevBtn.disabled = isRtl ? !canForward : !canBack;
+    prevBtn.setAttribute('aria-label', isRtl ? '下一页' : '上一页');
+    prevBtn.title = isRtl ? '下一页' : '上一页';
+  }
+  if (nextBtn) {
+    nextBtn.disabled = isRtl ? !canBack : !canForward;
+    nextBtn.setAttribute('aria-label', isRtl ? '上一页' : '下一页');
+    nextBtn.title = isRtl ? '上一页' : '下一页';
+  }
 }
 
 function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number): HTMLDivElement {
@@ -2897,13 +2962,11 @@ function updateReaderStage() {
   const stage = document.querySelector<HTMLDivElement>('#reader-stage');
   if (!stage) return;
 
-  if (webtoonObserver) {
-    webtoonObserver.disconnect();
-    webtoonObserver = null;
-  }
+  stopWebtoonTrackers();
 
   const mode = settings.reader_mode;
   const fit = settings.fit_mode;
+  readerPage = Math.max(1, Math.min(d.total, Math.floor(readerPage) || 1));
   stage.className = 'reader-stage';
   if (fit === 'width') stage.classList.add('fit-width');
   if (fit === 'original') stage.classList.add('fit-original');
@@ -2911,7 +2974,7 @@ function updateReaderStage() {
 
   updateReaderHud();
   saveReadProgress(d.gallery, readerPage, d.total);
-  predecodeUpcoming(d.gallery.url, readerPage, d.total);
+  predecodeUpcoming(d.gallery.url, readerSpreadStart(readerPage, d.total, mode), d.total);
 
   if (mode === 'webtoon') {
     stage.classList.add('webtoon-mode');
@@ -2926,6 +2989,7 @@ function updateReaderStage() {
     }
     stage.appendChild(frag);
 
+    // Observer is strictly for lazy-loading images, never for clobbering readerPage.
     webtoonObserver = new IntersectionObserver(
       (recs) => {
         for (const rec of recs) {
@@ -2935,34 +2999,66 @@ function updateReaderStage() {
           if (!slot.dataset.loaded) {
             loadWebtoonSlotImage(slot, d.gallery.url, p, d.total);
           }
-          if (Math.abs(p - readerPage) >= 1) {
-            readerPage = p;
-            updateReaderHud();
-            saveReadProgress(d.gallery, readerPage, d.total);
-            predecodeUpcoming(d.gallery.url, readerPage, d.total);
-          }
         }
       },
       { root: stage, rootMargin: '900px 0px' },
     );
-    stage.querySelectorAll('.webtoon-slot').forEach((el) => webtoonObserver?.observe(el));
+    const slots = Array.from(stage.querySelectorAll<HTMLDivElement>('.webtoon-slot'));
+    slots.forEach((el) => webtoonObserver?.observe(el));
+
+    // Jump directly to current page before enabling user scroll tracking.
+    webtoonIgnoreScrollUntil = performance.now() + 260;
     stage
       .querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${readerPage}"]`)
       ?.scrollIntoView({ behavior: 'instant' as ScrollBehavior });
+
+    let scrollRaf: number | null = null;
+    const onWebtoonScroll = () => {
+      if (performance.now() < webtoonIgnoreScrollUntil) return;
+      if (scrollRaf !== null) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = null;
+        if (view !== 'reader' || settings.reader_mode !== 'webtoon' || !detail) return;
+        const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 8;
+        let detected = readerPage;
+        if (atBottom) {
+          detected = d.total;
+        } else {
+          const anchorY = stage.scrollTop + Math.min(180, stage.clientHeight * 0.25);
+          for (const slot of slots) {
+            const top = slot.offsetTop;
+            const bottom = top + slot.offsetHeight;
+            if (bottom > anchorY) {
+              detected = Number(slot.dataset.page) || detected;
+              break;
+            }
+          }
+        }
+        if (detected !== readerPage) {
+          readerPage = detected;
+          updateReaderHud();
+          saveReadProgress(d.gallery, readerPage, d.total);
+          predecodeUpcoming(d.gallery.url, readerPage, d.total);
+        }
+      });
+    };
+    stage.addEventListener('scroll', onWebtoonScroll, { passive: true });
+    webtoonScrollCleanup = () => {
+      stage.removeEventListener('scroll', onWebtoonScroll);
+      if (scrollRaf !== null) {
+        window.cancelAnimationFrame(scrollRaf);
+        scrollRaf = null;
+      }
+    };
     return;
   }
 
   stage.innerHTML = '';
   stage.scrollTop = 0;
+  stage.scrollLeft = 0;
   const spread = document.createElement('div');
   spread.className = 'reader-spread';
-  const pagesToShow: number[] = [readerPage];
-  if ((mode === 'double-rtl' || mode === 'double-ltr') && readerPage + 1 <= d.total) {
-    pagesToShow.push(readerPage + 1);
-  }
-  if (mode === 'double-rtl' && pagesToShow.length === 2) {
-    pagesToShow.reverse();
-  }
+  const pagesToShow = readerSpreadPages(readerPage, d.total, mode);
   for (const p of pagesToShow) {
     spread.appendChild(makeReaderImageNode(d.gallery.url, p, d.total));
   }
@@ -2971,14 +3067,17 @@ function updateReaderStage() {
 
 function jumpReaderTo(page: number) {
   if (!detail) return;
-  const next = Math.max(1, Math.min(detail.total, page));
+  const next = Math.max(1, Math.min(detail.total, Math.floor(page) || 1));
   if (next === readerPage) return;
   readerPage = next;
   if (settings.reader_mode === 'webtoon') {
+    webtoonIgnoreScrollUntil = performance.now() + 500;
     document
       .querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${readerPage}"]`)
       ?.scrollIntoView({ behavior: 'smooth' });
     updateReaderHud();
+    saveReadProgress(detail.gallery, readerPage, detail.total);
+    predecodeUpcoming(detail.gallery.url, readerPage, detail.total);
   } else {
     updateReaderStage();
   }
@@ -2986,9 +3085,10 @@ function jumpReaderTo(page: number) {
 
 function stepReader(delta: number) {
   if (!detail) return;
-  const step =
-    settings.reader_mode === 'double-rtl' || settings.reader_mode === 'double-ltr' ? 2 : 1;
-  jumpReaderTo(readerPage + delta * step);
+  const dest = readerStepDestination(readerPage, delta, detail.total, settings.reader_mode);
+  if (dest !== null) {
+    jumpReaderTo(dest);
+  }
 }
 
 async function toggleFullscreen() {
@@ -3763,10 +3863,10 @@ app.addEventListener('click', async (event) => {
       void exitReader();
       break;
     case 'reader-prev':
-      stepReader(-1);
+      stepReader(settings.reader_mode === 'double-rtl' ? 1 : -1);
       break;
     case 'reader-next':
-      stepReader(1);
+      stepReader(settings.reader_mode === 'double-rtl' ? -1 : 1);
       break;
     case 'reader-open-jump':
       openReaderInlineJump();

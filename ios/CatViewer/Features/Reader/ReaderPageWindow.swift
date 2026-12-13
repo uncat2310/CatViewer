@@ -2,12 +2,73 @@ import Foundation
 import SwiftUI
 import UIKit
 
+/// Pure, bounds-safe spread descriptor for paged reader modes.
+struct ReaderSpread: Identifiable, Equatable, Sendable {
+    let logicalIndex: Int
+    let firstPage: Int
+    let lastPage: Int
+    /// Pages ordered visually from left to right (already reversed for RTL double-page spreads).
+    let visualPages: [Int]
+
+    var id: Int { logicalIndex }
+}
+
+func readerStride(for mode: ReadingMode) -> Int {
+    mode.isDoublePage ? 2 : 1
+}
+
+func readerSpreadCount(totalPages: Int, mode: ReadingMode) -> Int {
+    let total = max(1, totalPages)
+    let stride = readerStride(for: mode)
+    return max(1, (total + stride - 1) / stride)
+}
+
+func readerLogicalSpreadIndex(for page: Int, totalPages: Int, mode: ReadingMode) -> Int {
+    let total = max(1, totalPages)
+    let clampedPage = min(max(1, page), total)
+    let stride = readerStride(for: mode)
+    let count = readerSpreadCount(totalPages: total, mode: mode)
+    return min(max(0, (clampedPage - 1) / stride), count - 1)
+}
+
+func readerVisualSlot(forLogicalSpread logicalIndex: Int, spreadCount: Int, mode: ReadingMode) -> Int {
+    let count = max(1, spreadCount)
+    let clampedLogical = min(max(0, logicalIndex), count - 1)
+    return mode.isRTL ? (count - 1 - clampedLogical) : clampedLogical
+}
+
+func readerLogicalSpread(forVisualSlot visualSlot: Int, spreadCount: Int, mode: ReadingMode) -> Int {
+    let count = max(1, spreadCount)
+    let clampedVisual = min(max(0, visualSlot), count - 1)
+    return mode.isRTL ? (count - 1 - clampedVisual) : clampedVisual
+}
+
+func readerSpread(atVisualSlot visualSlot: Int, totalPages: Int, mode: ReadingMode) -> ReaderSpread {
+    let total = max(1, totalPages)
+    let stride = readerStride(for: mode)
+    let count = readerSpreadCount(totalPages: total, mode: mode)
+    let logical = readerLogicalSpread(forVisualSlot: visualSlot, spreadCount: count, mode: mode)
+    let first = min(total, max(1, logical * stride + 1))
+    let last = min(total, max(first, first + stride - 1))
+    let pages = mode.isRTL ? Array((first...last).reversed()) : Array(first...last)
+    return ReaderSpread(logicalIndex: logical, firstPage: first, lastPage: last, visualPages: pages)
+}
+
+func readerStepPage(current: Int, delta: Int, totalPages: Int, mode: ReadingMode) -> Int? {
+    let total = max(1, totalPages)
+    let clamped = min(max(1, current), total)
+    let stride = readerStride(for: mode)
+    let groupStart = ((clamped - 1) / stride) * stride + 1
+    let dest = groupStart + delta * stride
+    return (1...total).contains(dest) ? dest : nil
+}
+
 /// Computes strict priority page prefetch order (visible pages first, then forward or backward lookahead).
 func readerPageOrder(page: Int, total: Int, stride: Int, ahead: Int, backwards: Bool) -> [Int] {
     guard total > 0, stride > 0 else { return [] }
     let clampedPage = min(max(1, page), total)
     let first = ((clampedPage - 1) / stride) * stride + 1
-    let end = min(total, first + stride - 1)
+    let end = min(total, max(first, first + stride - 1))
     var order: [Int] = [clampedPage]
     for visible in first...end where visible != clampedPage {
         order.append(visible)
@@ -98,6 +159,9 @@ final class ReaderPageWindow {
 
     func update(page: Int, stride: Int, prefetchDistance: Int, backwards: Bool, maxDecodePixels: CGFloat) {
         self.maxDecodePixels = max(1200, maxDecodePixels)
+        let total = max(1, request.gallery.pages)
+        let safeStride = max(1, stride)
+        let clampedPage = min(max(1, page), total)
         let effectiveAhead: Int = {
             if request.offline || quality == .standard { return prefetchDistance }
             if quality == .preferred { return min(prefetchDistance, 4) }
@@ -105,22 +169,26 @@ final class ReaderPageWindow {
         }()
 
         let nextOrder = readerPageOrder(
-            page: page,
-            total: request.gallery.pages,
-            stride: stride,
+            page: clampedPage,
+            total: total,
+            stride: safeStride,
             ahead: effectiveAhead,
             backwards: backwards
         )
-        let groupStart = ((page - 1) / stride) * stride + 1
-        let visibleCount = min(stride, nextOrder.count, request.gallery.pages - groupStart + 1)
+        let groupStart = ((clampedPage - 1) / safeStride) * safeStride + 1
+        let visibleCount = min(safeStride, nextOrder.count, max(0, total - groupStart + 1))
         let nextVisible = Set(nextOrder.prefix(max(1, visibleCount)))
         let newlyVisible = nextVisible.subtracting(visible)
 
         visible = nextVisible
         ordered = nextOrder
         var keep = Set(nextOrder)
-        for p in max(1, page - stride - 1)...min(request.gallery.pages, page + stride + 1) {
-            keep.insert(p)
+        let retainLow = max(1, clampedPage - safeStride - 1)
+        let retainHigh = min(total, clampedPage + safeStride + 1)
+        if retainLow <= retainHigh {
+            for p in retainLow...retainHigh {
+                keep.insert(p)
+            }
         }
         retained = keep
 
@@ -145,7 +213,7 @@ final class ReaderPageWindow {
             indexWarmTask = Task {
                 await repository.warmPageIndex(
                     gallery: request.gallery,
-                    currentPage: page,
+                    currentPage: clampedPage,
                     session: session,
                     metaMinutes: metaMinutes
                 )

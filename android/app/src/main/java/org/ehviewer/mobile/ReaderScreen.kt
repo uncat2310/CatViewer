@@ -7,7 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -80,6 +82,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -91,9 +94,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -115,7 +123,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.imageLoader
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import java.io.File
 
 private data class Jump(val page: Int, val sequence: Int = 0)
@@ -133,12 +144,13 @@ fun ReaderScreen(
     val mode = prefs.mode
     val two = mode == ReadingMode.RightToLeft || mode == ReadingMode.LeftToRight
     val rtl = mode == ReadingMode.RightToLeft
-    val total = gallery.pages
-    var current by rememberSaveable(gallery.key) { mutableIntStateOf(request.start) }
+    val total = gallery.pages.coerceAtLeast(1)
+    val initialStart = request.start.coerceIn(1, total)
+    var current by rememberSaveable(gallery.key) { mutableIntStateOf(initialStart) }
     var controls by rememberSaveable(gallery.key) { mutableStateOf(true) }
     var settingsSheet by rememberSaveable(gallery.key) { mutableStateOf(false) }
     var jumpDialog by rememberSaveable(gallery.key) { mutableStateOf(false) }
-    var target by remember { mutableStateOf(Jump(request.start)) }
+    var target by remember { mutableStateOf(Jump(initialStart)) }
     var visibleFile by remember { mutableStateOf<File?>(null) }
     var pendingSavePath by rememberSaveable(gallery.key) { mutableStateOf<String?>(null) }
     var backwards by remember { mutableStateOf(false) }
@@ -153,11 +165,10 @@ fun ReaderScreen(
     val stride = if (two) 2 else 1
     val go: (Int) -> Unit = { page -> target = Jump(page.coerceIn(1, total), target.sequence + 1) }
     val stepDelta: (Int) -> Unit = { dir ->
-        val groupStart = ((current - 1) / stride) * stride + 1
-        val dest = groupStart + dir * stride
-        if (dest in 1..total) go(dest)
+        readerStepDestination(current, dir, total, stride)?.let(go)
     }
-    val onVisible: (Int) -> Unit = { next ->
+    val onVisible: (Int) -> Unit = { rawNext ->
+        val next = rawNext.coerceIn(1, total)
         if (current != next) {
             backwards = next < current
             current = next
@@ -205,24 +216,35 @@ fun ReaderScreen(
     BoxWithConstraints(Modifier.fillMaxSize().background(rc.canvas)) {
         val scroll = mode == ReadingMode.Scroll
         val decode = with(density) {
-            val width = (maxWidth.roundToPx() / stride).coerceAtMost(1920)
-            val height = if (scroll) 7168 else maxHeight.roundToPx().coerceAtMost(2800)
+            val width = (maxWidth.roundToPx() / stride).coerceIn(1, 1920)
+            val height = if (scroll) 7168 else maxHeight.roundToPx().coerceIn(1, 2800)
             PageDecodeSize(width, height, if (scroll) Fit.Screen else prefs.fit)
         }
         LaunchedEffect(images, current, stride, prefs.prefetch, backwards, decode) {
             images.update(current, stride, prefs.prefetch, backwards, decode)
         }
         key(mode) {
-            val initial = current
+            val initial = current.coerceIn(1, total)
             val initialJumpSequence = remember { target.sequence }
             if (mode == ReadingMode.Scroll) {
-                val list = rememberLazyListState(initialFirstVisibleItemIndex = initial - 1)
+                val list = rememberLazyListState(initialFirstVisibleItemIndex = (initial - 1).coerceIn(0, total - 1))
                 LaunchedEffect(target.sequence) {
-                    if (target.sequence != initialJumpSequence && list.firstVisibleItemIndex != target.page - 1) {
-                        list.scrollToItem(target.page - 1)
+                    if (target.sequence != initialJumpSequence) {
+                        val destIndex = (target.page - 1).coerceIn(0, total - 1)
+                        onVisible(target.page)
+                        if (list.firstVisibleItemIndex != destIndex) {
+                            list.scrollToItem(destIndex)
+                        }
                     }
                 }
-                LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex }.collect { onVisible(it + 1) } }
+                LaunchedEffect(list, total) {
+                    snapshotFlow {
+                        val info = list.layoutInfo
+                        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index
+                        if (!list.canScrollForward && lastVisible == total - 1) total
+                        else (list.firstVisibleItemIndex + 1).coerceIn(1, total)
+                    }.collect { onVisible(it) }
+                }
                 LazyColumn(
                     state = list,
                     modifier = Modifier.fillMaxSize(),
@@ -252,25 +274,43 @@ fun ReaderScreen(
                     }
                 }
             } else {
-                val pager = rememberPagerState(initialPage = (initial - 1) / stride) { (total + stride - 1) / stride }
+                val pageCount = readerSpreadCount(total, stride)
+                val pager = rememberPagerState(initialPage = readerSpreadIndex(initial, total, stride)) { pageCount }
+                val pageTurn = prefs.pageTurn
                 LaunchedEffect(target.sequence) {
-                    val index = (target.page - 1) / stride
+                    val index = readerSpreadIndex(target.page, total, stride)
                     if (target.sequence != initialJumpSequence) {
                         images.present(target.page)
-                        if (pager.currentPage != index) {
-                            if (kotlin.math.abs(index - pager.currentPage) == 1 &&
-                                android.animation.ValueAnimator.areAnimatorsEnabled()
-                            ) {
-                                pager.animateScrollToPage(index, animationSpec = tween(175, easing = FastOutSlowInEasing))
-                            } else pager.scrollToPage(index)
+                        try {
+                            if (pager.currentPage != index) {
+                                val animateSingle = pageTurn != PageTurnStyle.None &&
+                                    kotlin.math.abs(index - pager.currentPage) == 1 &&
+                                    android.animation.ValueAnimator.areAnimatorsEnabled()
+                                if (animateSingle) {
+                                    val spec = if (pageTurn == PageTurnStyle.Curl) {
+                                        tween<Float>(240, easing = FastOutSlowInEasing)
+                                    } else {
+                                        spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    }
+                                    pager.animateScrollToPage(index, animationSpec = spec)
+                                } else {
+                                    pager.scrollToPage(index)
+                                }
+                            }
+                        } finally {
+                            onVisible(target.page)
                         }
-                        onVisible(target.page)
                     }
                 }
-                LaunchedEffect(pager) {
+                LaunchedEffect(pager, total, stride) {
                     snapshotFlow { pager.currentPage }.collect { index ->
-                        val first = index * stride + 1
-                        if (current !in first until (first + stride)) onVisible(first)
+                        val spreadPages = readerSpreadPages(index, total, stride, rtl = false)
+                        val first = spreadPages.first()
+                        val last = spreadPages.last()
+                        if (current !in first..last) onVisible(first)
                     }
                 }
                 HorizontalPager(
@@ -279,10 +319,71 @@ fun ReaderScreen(
                     modifier = Modifier.fillMaxSize(),
                     beyondViewportPageCount = 2
                 ) { index ->
-                    val first = index * stride + 1
-                    val ordered = (first..minOf(total, first + stride - 1)).let { if (rtl) it.reversed() else it }.toList()
+                    val ordered = readerSpreadPages(index, total, stride, rtl)
+                    val transitionModifier = when (pageTurn) {
+                        PageTurnStyle.Curl -> Modifier
+                            .zIndex(if (pager.getOffsetDistanceInPages(index) <= 0f) 1f else 0f)
+                            .graphicsLayer {
+                                val offset = pager.getOffsetDistanceInPages(index).coerceIn(-1f, 1f)
+                                cameraDistance = 16f * this.density
+                                if (offset < 0f) {
+                                    val progress = -offset
+                                    translationX = if (rtl) -progress * size.width else progress * size.width
+                                    transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
+                                    rotationY = if (rtl) progress * 88f else -progress * 88f
+                                    alpha = if (progress > 0.86f) ((1f - progress) / 0.14f).coerceIn(0f, 1f) else 1f
+                                } else if (offset > 0f) {
+                                    translationX = if (rtl) offset * size.width else -offset * size.width
+                                }
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                val offset = pager.getOffsetDistanceInPages(index).coerceIn(-1f, 1f)
+                                if (offset > 0.001f) {
+                                    // Soft shadow cast by the curling upper page onto the revealed page underneath
+                                    val shadowAlpha = (offset * 0.42f).coerceIn(0f, 0.42f)
+                                    val edgeColors = if (rtl) {
+                                        listOf(Color.Black.copy(alpha = shadowAlpha * 0.35f), Color.Black.copy(alpha = shadowAlpha))
+                                    } else {
+                                        listOf(Color.Black.copy(alpha = shadowAlpha), Color.Black.copy(alpha = shadowAlpha * 0.35f))
+                                    }
+                                    drawRect(Brush.horizontalGradient(edgeColors))
+                                } else if (offset < -0.001f) {
+                                    // Subtle paper-fold shading near the lifted edge
+                                    val foldAlpha = (-offset * 0.24f).coerceIn(0f, 0.24f)
+                                    val foldColors = if (rtl) {
+                                        listOf(Color.Black.copy(alpha = foldAlpha), Color.Transparent)
+                                    } else {
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = foldAlpha))
+                                    }
+                                    drawRect(Brush.horizontalGradient(foldColors))
+                                }
+                            }
+                        PageTurnStyle.Cover -> Modifier
+                            .zIndex(if (pager.getOffsetDistanceInPages(index) <= 0f) 1f else 0f)
+                            .graphicsLayer {
+                                val offset = pager.getOffsetDistanceInPages(index).coerceIn(-1f, 1f)
+                                if (offset > 0f) {
+                                    translationX = if (rtl) offset * size.width else -offset * size.width
+                                    val scale = 1f - 0.03f * offset
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                val offset = pager.getOffsetDistanceInPages(index).coerceIn(-1f, 1f)
+                                if (offset > 0.001f) {
+                                    drawRect(Color.Black.copy(alpha = (offset * 0.24f).coerceIn(0f, 0.24f)))
+                                }
+                            }
+                        PageTurnStyle.Slide, PageTurnStyle.None -> Modifier
+                    }
                     Row(
-                        Modifier.fillMaxSize(),
+                        Modifier
+                            .fillMaxSize()
+                            .background(rc.canvas)
+                            .then(transitionModifier),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -369,8 +470,9 @@ fun ReaderScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val turnSuffix = if (mode == ReadingMode.Scroll) "" else " · ${prefs.pageTurn.label}"
                         Text(
-                            "${mode.shortLabel} · ${prefs.quality.label}",
+                            "${mode.shortLabel}$turnSuffix · ${prefs.quality.label}",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
                             maxLines = 1
@@ -447,6 +549,15 @@ fun ReaderScreen(
                 }
 
                 if (prefs.mode != ReadingMode.Scroll) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("翻页效果", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SegmentedControl(
+                            items = PageTurnStyle.entries,
+                            selected = prefs.pageTurn,
+                            label = PageTurnStyle::label,
+                            onSelect = { style -> store.update { it.copy(pageTurn = style) } }
+                        )
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("画面适配", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         SegmentedControl(
@@ -574,8 +685,8 @@ private fun ReaderFooter(
 ) {
     val colors = MaterialTheme.colorScheme
     val rc = LocalReaderColors.current
-    var drag by remember(current) { mutableStateOf<Float?>(null) }
-    val groupStart = ((current - 1) / stride) * stride + 1
+    var drag by remember(current, rtl, total) { mutableStateOf<Float?>(null) }
+    val groupStart = ((current.coerceIn(1, total) - 1) / stride) * stride + 1
     val back = groupStart - stride
     val forward = groupStart + stride
     val sliderColors = SliderDefaults.colors(
@@ -596,7 +707,7 @@ private fun ReaderFooter(
                     LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
                 ) {
                     Slider(
-                        value = drag ?: current.toFloat(),
+                        value = (drag ?: current.toFloat()).coerceIn(1f, total.toFloat()),
                         onValueChange = { drag = it },
                         onValueChangeFinished = { drag?.let { go(kotlin.math.round(it).toInt()) }; drag = null },
                         valueRange = 1f..total.toFloat(),
@@ -722,6 +833,11 @@ private fun PageImage(
     val currentSlotIndex by rememberUpdatedState(slotIndex)
     val currentSlotCount by rememberUpdatedState(slotCount)
     val report by rememberUpdatedState(onDisplayed)
+    val tapScope = rememberCoroutineScope()
+    val doubleTapMaxDistPx = with(LocalDensity.current) { 56.dp.toPx() }
+    var lastCenterTapMs by remember(number) { mutableLongStateOf(0L) }
+    var lastCenterTapPos by remember(number) { mutableStateOf(Offset.Zero) }
+    var pendingCenterTapJob by remember(number) { mutableStateOf<Job?>(null) }
 
     val transform = rememberTransformableState { scale, pan, _ ->
         pinchActive = true
@@ -735,7 +851,11 @@ private fun PageImage(
 
     DisposableEffect(images, number) {
         images.mount(number)
-        onDispose { images.unmount(number) }
+        onDispose {
+            pendingCenterTapJob?.cancel()
+            pendingCenterTapJob = null
+            images.unmount(number)
+        }
     }
     LaunchedEffect(displayed, file, active) {
         if (displayed && active && file != null) report(file.file)
@@ -755,35 +875,59 @@ private fun PageImage(
                 onClick("显示或隐藏阅读控制") { currentToggle(); true }
             }
             .pointerInput(number, scrolling) {
+                // Use onTap ONLY (without onDoubleTap) so left/right edge flips fire with 0ms delay!
                 detectTapGestures(
                     onTap = { pos ->
                         if (!scrolling && currentZone && targetZoom <= 1.02f && size.width > 0) {
                             val totalWidth = size.width.toFloat() * currentSlotCount.coerceAtLeast(1)
                             val ratio = (currentSlotIndex * size.width.toFloat() + pos.x) / totalWidth
-                            when {
-                                ratio < 0.28f -> currentLeft()
-                                ratio > 0.72f -> currentRight()
-                                else -> currentToggle()
+                            if (ratio < 0.28f) {
+                                pendingCenterTapJob?.cancel()
+                                pendingCenterTapJob = null
+                                lastCenterTapMs = 0L
+                                currentLeft()
+                                return@detectTapGestures
+                            } else if (ratio > 0.72f) {
+                                pendingCenterTapJob?.cancel()
+                                pendingCenterTapJob = null
+                                lastCenterTapMs = 0L
+                                currentRight()
+                                return@detectTapGestures
+                            }
+                        }
+                        if (scrolling) {
+                            currentToggle()
+                            return@detectTapGestures
+                        }
+                        val nowMs = android.os.SystemClock.uptimeMillis()
+                        val dist = (pos - lastCenterTapPos).getDistance()
+                        if (nowMs - lastCenterTapMs <= 230L && dist <= doubleTapMaxDistPx) {
+                            pendingCenterTapJob?.cancel()
+                            pendingCenterTapJob = null
+                            lastCenterTapMs = 0L
+                            pinchActive = false
+                            if (targetZoom > 1.05f) {
+                                targetZoom = 1f
+                                offset = Offset.Zero
+                            } else {
+                                val zoomTo = 2.4f
+                                val cx = size.width / 2f
+                                val cy = size.height / 2f
+                                targetZoom = zoomTo
+                                offset = clampZoomOffset(
+                                    Offset((cx - pos.x) * (zoomTo - 1f), (cy - pos.y) * (zoomTo - 1f)),
+                                    zoomTo,
+                                    size
+                                )
                             }
                         } else {
-                            currentToggle()
-                        }
-                    },
-                    onDoubleTap = if (scrolling) null else { pos ->
-                        pinchActive = false
-                        if (targetZoom > 1.05f) {
-                            targetZoom = 1f
-                            offset = Offset.Zero
-                        } else {
-                            val zoomTo = 2.4f
-                            val cx = size.width / 2f
-                            val cy = size.height / 2f
-                            targetZoom = zoomTo
-                            offset = clampZoomOffset(
-                                Offset((cx - pos.x) * (zoomTo - 1f), (cy - pos.y) * (zoomTo - 1f)),
-                                zoomTo,
-                                size
-                            )
+                            lastCenterTapMs = nowMs
+                            lastCenterTapPos = pos
+                            pendingCenterTapJob?.cancel()
+                            pendingCenterTapJob = tapScope.launch {
+                                delay(215L)
+                                currentToggle()
+                            }
                         }
                     }
                 )

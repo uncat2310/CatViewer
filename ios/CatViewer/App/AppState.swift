@@ -295,8 +295,8 @@ final class AppState {
         let target: (URL?, Int) = {
             switch direction {
             case "first": return (catalog.first ?? current.request.url(), 1)
-            case "previous": return (catalog.previous, max(1, current.pageIndex - 1))
-            case "next": return (catalog.next, current.pageIndex + 1)
+            case "previous": return (catalog.previous, current.pageIndex > 1 ? current.pageIndex - 1 : 0)
+            case "next": return (catalog.next, current.pageIndex > 0 ? current.pageIndex + 1 : 0)
             case "last": return (catalog.last, 0)
             default: return (nil, current.pageIndex)
             }
@@ -306,6 +306,7 @@ final class AppState {
     }
 
     func jumpCatalog(isCloud: Bool, targetPage: Int) {
+        guard targetPage >= 1 else { return }
         let current = isCloud ? cloudState : browseState
         if targetPage == 1 || current.pages[targetPage] != nil {
             let dest = current.pages[targetPage] ?? current.request.url()
@@ -313,6 +314,7 @@ final class AppState {
             return
         }
         let knownStart = current.pages.keys.filter { $0 > 0 && $0 < targetPage }.max() ?? 1
+        guard knownStart < targetPage else { return }
         if targetPage - knownStart > 25 {
             showToast("离已访问页太远，请先通过下一页接近目标。")
             return

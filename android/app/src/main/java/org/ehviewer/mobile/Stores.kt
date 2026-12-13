@@ -35,6 +35,7 @@ class PreferencesStore(context: Context) {
         val initial = Preferences(
             site = enumOr(prefs.getString("site", null), Site.Public),
             mode = enumOr(prefs.getString("mode", null), ReadingMode.Single),
+            pageTurn = enumOr(prefs.getString("pageTurn", null), PageTurnStyle.Slide),
             quality = enumOr(prefs.getString("quality", null), PictureQuality.Standard),
             fit = enumOr(prefs.getString("fit", null), Fit.Screen),
             appearance = enumOr(prefs.getString("appearance", null), Appearance.System),
@@ -75,6 +76,7 @@ class PreferencesStore(context: Context) {
             putInt("prefsVersion", 3)
             putString("site", value.site.name)
             putString("mode", value.mode.name)
+            putString("pageTurn", value.pageTurn.name)
             putString("quality", value.quality.name)
             putString("fit", value.fit.name)
             putString("appearance", value.appearance.name)

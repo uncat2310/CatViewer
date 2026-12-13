@@ -37,14 +37,49 @@ internal data class PageDecodeSize(val width: Int, val height: Int, val fit: Fit
         .build()
 }
 
+internal fun readerSpreadCount(total: Int, stride: Int): Int {
+    val safeTotal = total.coerceAtLeast(1)
+    val safeStride = stride.coerceAtLeast(1)
+    return ((safeTotal + safeStride - 1) / safeStride).coerceAtLeast(1)
+}
+
+internal fun readerSpreadIndex(page: Int, total: Int, stride: Int): Int {
+    val safeTotal = total.coerceAtLeast(1)
+    val safeStride = stride.coerceAtLeast(1)
+    val clamped = page.coerceIn(1, safeTotal)
+    val count = readerSpreadCount(safeTotal, safeStride)
+    return ((clamped - 1) / safeStride).coerceIn(0, count - 1)
+}
+
+internal fun readerSpreadPages(index: Int, total: Int, stride: Int, rtl: Boolean): List<Int> {
+    val safeTotal = total.coerceAtLeast(1)
+    val safeStride = stride.coerceAtLeast(1)
+    val count = readerSpreadCount(safeTotal, safeStride)
+    val safeIndex = index.coerceIn(0, count - 1)
+    val first = (safeIndex * safeStride + 1).coerceIn(1, safeTotal)
+    val last = (first + safeStride - 1).coerceIn(first, safeTotal)
+    return (first..last).let { if (rtl) it.reversed() else it }.toList()
+}
+
+internal fun readerStepDestination(current: Int, delta: Int, total: Int, stride: Int): Int? {
+    val safeTotal = total.coerceAtLeast(1)
+    val safeStride = stride.coerceAtLeast(1)
+    val clamped = current.coerceIn(1, safeTotal)
+    val groupStart = ((clamped - 1) / safeStride) * safeStride + 1
+    val dest = groupStart + delta * safeStride
+    return if (dest in 1..safeTotal) dest else null
+}
+
 internal fun readerPageOrder(page: Int, total: Int, stride: Int, ahead: Int, backwards: Boolean): List<Int> {
-    val first = ((page - 1) / stride) * stride + 1
-    val end = minOf(total, first + stride - 1)
+    if (total <= 0 || stride <= 0) return emptyList()
+    val clamped = page.coerceIn(1, total)
+    val first = ((clamped - 1) / stride) * stride + 1
+    val end = minOf(total, maxOf(first, first + stride - 1))
     val forward = (end + 1)..minOf(total, end + ahead)
     val back = (first - 1) downTo maxOf(1, first - ahead)
     return buildList {
-        add(page)
-        for (visible in first..end) if (visible != page) add(visible)
+        add(clamped)
+        for (visible in first..end) if (visible != clamped) add(visible)
         if (ahead > 0) {
             if (backwards) {
                 addAll(back)
@@ -117,7 +152,7 @@ internal class ReaderPageWindow(
 
     fun unmount(number: Int) {
         val slot = pages[number] ?: return
-        slot.mounted--
+        slot.mounted = (slot.mounted - 1).coerceAtLeast(0)
         if (slot.mounted == 0 && number !in retained) forget(number, slot)
     }
 
@@ -127,20 +162,27 @@ internal class ReaderPageWindow(
     }
 
     fun update(number: Int, stride: Int, distance: Int, backwards: Boolean, spec: PageDecodeSize) {
+        val total = request.gallery.pages.coerceAtLeast(1)
+        val safeStride = stride.coerceAtLeast(1)
+        val clamped = number.coerceIn(1, total)
         val prefetch = when {
             request.offline || quality == PictureQuality.Standard -> distance
             quality == PictureQuality.Preferred -> minOf(distance, 4)
             else -> minOf(distance, 2)
         }
-        val next = readerPageOrder(number, request.gallery.pages, stride, prefetch, backwards)
-        val nextVisible = next.take(minOf(stride, next.size, request.gallery.pages - ((number - 1) / stride) * stride)).toSet()
+        val next = readerPageOrder(clamped, total, safeStride, prefetch, backwards)
+        val groupStart = ((clamped - 1) / safeStride) * safeStride + 1
+        val visibleCount = minOf(safeStride, next.size, (total - groupStart + 1).coerceAtLeast(0))
+        val nextVisible = next.take(visibleCount).toSet()
         if (size != spec) pages.values.forEach { it.decode?.cancel(); it.decode = null }
         val newlyVisible = nextVisible - visible
         visible = nextVisible
         ordered = next
-        near = if (spec.fit == Fit.Actual) emptySet() else next.filterNot(visible::contains).take(stride + 4).toSet()
+        near = if (spec.fit == Fit.Actual) emptySet() else next.filterNot(visible::contains).take(safeStride + 4).toSet()
         size = spec
-        retained = (next + ((number - stride - 1)..(number + stride + 1))).toSet()
+        val retainLow = (clamped - safeStride - 1).coerceAtLeast(1)
+        val retainHigh = (clamped + safeStride + 1).coerceAtMost(total)
+        retained = (next + (retainLow..retainHigh)).toSet()
         pages.toList().forEach { (id, slot) ->
             if (id !in retained && slot.mounted == 0) {
                 forget(id, slot)
@@ -159,7 +201,7 @@ internal class ReaderPageWindow(
         }
         if (!request.offline) {
             indexWarmJob?.cancel()
-            indexWarmJob = scope.launch { repository.warmPageIndex(request.gallery, number) }
+            indexWarmJob = scope.launch { repository.warmPageIndex(request.gallery, clamped) }
         }
         recount()
         pump()
