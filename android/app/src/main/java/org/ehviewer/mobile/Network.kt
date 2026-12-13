@@ -223,7 +223,10 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
                 } else {
                     if (!reply.isSuccessful) throw ReaderFailure(when (reply.code) {
                         401, 403 -> "站点拒绝访问。请检查会话和网络。"
-                        404 -> "站点找不到此内容。"
+                        404 -> if (galleryAddress(reply.request.url.toString()) != null) {
+                            val site = if (reply.request.url.host == Site.Private.host) Site.Private else Site.Public
+                            "${site.label}未找到该画廊（404）。链接可能已失效，或当前账号无法查看。"
+                        } else "站点找不到此内容。"
                         429 -> "请求过于频繁，请稍后重试。"
                         509 -> "图片配额已用完，请等待恢复。"
                         else -> "站点返回 HTTP ${reply.code}。"

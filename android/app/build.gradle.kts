@@ -10,8 +10,8 @@ android {
         applicationId = "org.ehviewer.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "2.1.13"
+        versionCode = 20
+        versionName = "2.1.14"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

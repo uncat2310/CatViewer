@@ -112,27 +112,31 @@ struct SettingsView: View {
                     }
                 }
 
-                Picker("图片画质策略", selection: appState.preferenceBinding(\.quality)) {
+                Picker("图片画质", selection: appState.preferenceBinding(\.quality)) {
                     ForEach(PictureQuality.allCases) { q in
                         Text(q == .standard ? "\(q.label)（推荐）" : q.label).tag(q)
                     }
                 }
 
-                Picker("画面适配方式", selection: appState.preferenceBinding(\.fit)) {
-                    ForEach(FitMode.allCases) { f in
-                        Text(f == .screen ? "\(f.label)（推荐）" : f.label).tag(f)
+                if prefs.mode != .scroll {
+                    Picker("画面适配方式", selection: appState.preferenceBinding(\.fit)) {
+                        ForEach(FitMode.allCases) { f in
+                            Text(f == .screen ? "\(f.label)（推荐）" : f.label).tag(f)
+                        }
                     }
                 }
 
-                Picker("智能预读页数", selection: appState.preferenceBinding(\.prefetch)) {
+                Picker("预读页数", selection: appState.preferenceBinding(\.prefetch)) {
                     ForEach([0, 4, 8, 12, 15], id: \.self) { count in
                         Text(count == 0 ? "关闭预读" : (count == 12 ? "预读 12 页（推荐）" : "预读 \(count) 页"))
                             .tag(count)
                     }
                 }
 
-                Toggle("点击屏幕左右边缘翻页", isOn: appState.preferenceBinding(\.tapZoneFlip))
-                Toggle("沉浸模式显示角标页码", isOn: appState.preferenceBinding(\.showReaderStatus))
+                if prefs.mode != .scroll {
+                    Toggle("轻点左右边缘翻页", isOn: appState.preferenceBinding(\.tapZoneFlip))
+                }
+                Toggle("隐藏控制栏时显示页码", isOn: appState.preferenceBinding(\.showReaderStatus))
             }
 
             // 4. Network & Storage
@@ -156,7 +160,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Picker("离线下载并发数", selection: appState.preferenceBinding(\.downloadParallelism)) {
+                Picker("同时下载数", selection: appState.preferenceBinding(\.downloadParallelism)) {
                     ForEach([2, 4, 6, 8], id: \.self) { n in
                         Text(n == 6 ? "6 线程（推荐）" : "\(n) 线程").tag(n)
                     }
@@ -181,7 +185,7 @@ struct SettingsView: View {
 
             // 5. Software Updates
             Section("软件更新") {
-                Toggle("启动时自动检测更新", isOn: appState.preferenceBinding(\.autoCheckUpdates))
+                Toggle("启动时检查更新", isOn: appState.preferenceBinding(\.autoCheckUpdates))
                 updateRow
             }
 

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -98,6 +99,8 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     val gallery = latest?.gallery ?: state.seed
     val entry = library[gallery.key]
     val favorite = entry?.favorite == true
+    val savingFavorite by vm.savingFavorite.collectAsStateWithLifecycle()
+    val cloudSaved = session.connected && (state.confirmedFavorite ?: latest?.isCloudFavorite ?: false)
     val progress = entry?.page ?: 0
     val downloadRecord = downloads[gallery.key]
     val downloadedPages = counts[gallery.key] ?: 0
@@ -161,7 +164,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
             showArchive()
         }
     }
-    LaunchedEffect(modal, latest?.archive, session.connected) {
+    LaunchedEffect(modal, session.cacheKey, if (modal == "archive") latest?.archive else null) {
         if (modal == "archive" && archive.value == null && !archive.busy && archive.error == null) {
             latest?.archive?.let { address ->
                 archive = Load(busy = true)
@@ -171,7 +174,10 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
         } else if (modal == "cloud" && folderOptions.value == null && !folderOptions.busy && folderOptions.error == null && session.connected) {
             folderOptions = Load(busy = true)
             folderOptions = readerResult { vm.app.repository.favoriteOptions(gallery) }
-                .fold({ Load(it) }, { Load(error = it.userMessage()) })
+                .fold({
+                    vm.confirmFavorite(gallery, it.selected != null)
+                    Load(it)
+                }, { Load(error = it.userMessage()) })
         }
     }
 
@@ -183,6 +189,11 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
             Box {
                 GlyphButton(Icons.Outlined.MoreVert, "更多操作", { more = true })
                 DropdownMenu(more, { more = false }) {
+                    DropdownMenuItem(
+                        text = { Text("刷新详情") },
+                        enabled = !savingFavorite && !state.detail.busy,
+                        onClick = { more = false; vm.loadDetail(state.overview, refresh = true) }
+                    )
                     if (progress > 1) {
                         DropdownMenuItem(
                             text = { Text("从第 1 页开始读") },
@@ -346,8 +357,10 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                 modifier = Modifier.weight(1f)
                             )
                             QuickActionCell(
-                                icon = Icons.Outlined.CloudQueue,
-                                label = "云端收藏",
+                                icon = if (cloudSaved) Icons.Filled.CloudDone else Icons.Outlined.CloudQueue,
+                                label = if (savingFavorite) "保存中…" else if (cloudSaved) "已存云端" else "云端收藏",
+                                active = cloudSaved,
+                                enabled = !savingFavorite,
                                 onClick = ::showCloud,
                                 modifier = Modifier.weight(1f)
                             )
@@ -845,10 +858,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                 OutlinedButton(
                                     onClick = {
                                         modal = ""
-                                        vm.runTask("已移出云端收藏") {
-                                            vm.app.repository.updateFavorite(gallery, null, "")
-                                            vm.invalidateCloudCatalog()
-                                        }
+                                        vm.saveCloudFavorite(gallery, null, "")
                                     },
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
@@ -860,10 +870,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                             Button(
                                 onClick = {
                                     modal = ""
-                                    vm.runTask("云端收藏已保存") {
-                                        vm.app.repository.updateFavorite(gallery, slot, note)
-                                        vm.invalidateCloudCatalog()
-                                    }
+                                    vm.saveCloudFavorite(gallery, slot, note)
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f).height(46.dp)

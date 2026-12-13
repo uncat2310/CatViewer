@@ -14,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -21,6 +22,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,8 +43,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -62,6 +63,8 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -74,15 +77,20 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -268,10 +276,18 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                 }
                 login -> LoginScreen(vm, Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
                 else -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val expanded = maxWidth >= 600.dp
+                    val navigation = catalogNavigation(maxWidth.value, maxHeight.value)
+                    val expanded = navigation == CatalogNavigation.Rail
                     val colors = MaterialTheme.colorScheme
                     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    val contentBottomPad: Dp = if (expanded) navBottom + 16.dp else navBottom + 78.dp
+                    val contentBottomPad = navBottom + when (navigation) {
+                        CatalogNavigation.Rail -> 16.dp
+                        CatalogNavigation.Bar -> 88.dp
+                        CatalogNavigation.Dock -> 78.dp
+                    }
+                    val pagerBottom = if (expanded || (navigation == CatalogNavigation.Dock && dockHidden)) {
+                        navBottom + 12.dp
+                    } else contentBottomPad + 6.dp
 
                     val railItemColors = NavigationRailItemDefaults.colors(
                         selectedIconColor = colors.primary,
@@ -284,11 +300,13 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                     Row(
                         Modifier
                             .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .windowInsetsPadding(
+                                WindowInsets.displayCutout.only(if (expanded) WindowInsetsSides.End else WindowInsetsSides.Horizontal)
+                            )
                     ) {
                         if (expanded) {
                             NavigationRail(
-                                containerColor = colors.surfaceContainerLowest,
+                                containerColor = colors.surfaceContainerLow,
                                 header = {
                                     Image(
                                         painter = painterResource(R.drawable.ic_brand_cat),
@@ -299,9 +317,7 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                                             .clip(RoundedCornerShape(10.dp))
                                     )
                                 },
-                                modifier = Modifier.windowInsetsPadding(
-                                    WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
-                                )
+                                windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)
                             ) {
                                 for (destination in Section.entries) {
                                     val selected = destination == section
@@ -321,13 +337,16 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                             holder.SaveableStateProvider(section.name) {
                                 when (section) {
                                     Section.Browse -> BrowseScreen(
+                                        railVisible = expanded,
                                         vm = vm,
                                         bottomPad = contentBottomPad,
+                                        pagerBottom = pagerBottom,
                                         onDockVisibilityChange = { hidden -> dockHidden = hidden }
                                     )
                                     Section.Library -> ShelfScreen(
                                         vm = vm,
                                         bottomPad = contentBottomPad,
+                                        pagerBottom = pagerBottom,
                                         onDockVisibilityChange = { hidden -> dockHidden = hidden }
                                     )
                                     Section.Downloads -> DownloadsScreen(
@@ -345,10 +364,26 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                                 hostState = snackbars,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = if (expanded) navBottom + 16.dp else navBottom + 74.dp)
+                                    .padding(bottom = contentBottomPad)
                             )
 
-                            if (!expanded) {
+                            if (navigation == CatalogNavigation.Bar) {
+                                var preview by remember { mutableStateOf<Section?>(null) }
+                                NavigationBar(
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                        .slideToSelect(section, { preview = it }, vm::navigate)
+                                ) {
+                                    for (destination in Section.entries) {
+                                        val selected = destination == (preview ?: section)
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { vm.navigate(destination) },
+                                            icon = { SectionIcon(destination, selected, activeDownloads, hasUpdate) },
+                                            label = { Text(destination.label) }
+                                        )
+                                    }
+                                }
+                            } else if (!expanded) {
                                 // Soft bottom fade scrim so scrolled text never bleeds harshly behind the floating dock
                                 if (!dockHidden) {
                                     Box(
@@ -386,10 +421,66 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
     }
 }
 
-/**
- * Apple iOS 26-inspired Floating Glass Tab Capsule:
- * compact 56dp height, GPU spring-animated active pill, auto-hides on downward scroll for full-bleed browsing.
- */
+internal fun dockDestination(x: Float, width: Int, rtl: Boolean): Section? {
+    if (width <= 0 || x < 0 || x >= width) return null
+    val index = (x / width * Section.entries.size).toInt()
+    return Section.entries.getOrNull(if (rtl) Section.entries.lastIndex - index else index)
+}
+
+internal fun dockLensPosition(x: Float, width: Int, rtl: Boolean): Float {
+    val fraction = if (rtl) 1f - x / width else x / width
+    return (fraction * Section.entries.size - 0.5f).coerceIn(0f, Section.entries.lastIndex.toFloat())
+}
+
+@Composable
+private fun Modifier.slideToSelect(
+    selected: Section,
+    onPreview: (Section?) -> Unit,
+    onSelect: (Section) -> Unit,
+    onPosition: (Float) -> Unit = {}
+): Modifier {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val haptic = LocalHapticFeedback.current
+    val preview by rememberUpdatedState(onPreview)
+    val commit by rememberUpdatedState(onSelect)
+    val move by rememberUpdatedState(onPosition)
+    return pointerInput(selected, rtl) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var target = dockDestination(down.position.x, size.width, rtl)
+            var dragging = false
+            try {
+                preview(target)
+                if (target != null) move(dockLensPosition(down.position.x, size.width, rtl))
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed) break
+                    val position = change.position
+                    if ((position - down.position).getDistance() > viewConfiguration.touchSlop) dragging = true
+                    // Ordinary taps and accessibility actions still belong to the native selectable.
+                    if (dragging) change.consume()
+                    val next = if (position.y in -size.height * 0.5f..size.height * 1.5f) {
+                        dockDestination(position.x, size.width, rtl)
+                    } else null
+                    if (next != null) move(dockLensPosition(position.x, size.width, rtl))
+                    if (next != target) {
+                        target = next
+                        preview(next)
+                        if (next != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    if (!change.pressed) {
+                        if (dragging && next != null && next != selected) commit(next)
+                        break
+                    }
+                }
+            } finally {
+                preview(null)
+            }
+        }
+    }
+}
+
 @Composable
 private fun FloatingGlassTabDock(
     selected: Section,
@@ -412,12 +503,26 @@ private fun FloatingGlassTabDock(
         label = "dock-hide"
     )
     val hideOffsetPx = with(density) { (56.dp + navBottom + 24.dp).toPx() }
-    val selectedIndex = Section.entries.indexOf(selected).coerceAtLeast(0)
-    val animatedIndex by animateFloatAsState(
-        targetValue = selectedIndex.toFloat(),
-        animationSpec = if (animEnabled) spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMedium) else snap(),
-        label = "dock-pill"
+    var preview by remember(hidden) { mutableStateOf<Section?>(null) }
+    val highlighted = preview ?: selected
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // Update only the drawing layer on pointer moves. The screen changes once, on release.
+    var lensIndex by remember { mutableFloatStateOf(selected.ordinal.toFloat()) }
+    val pressed = preview != null
+    val lift by animateFloatAsState(
+        targetValue = if (pressed && animEnabled) 1f else 0f,
+        animationSpec = if (animEnabled) spring(dampingRatio = 0.85f, stiffness = 580f) else snap(),
+        label = "dock-lift"
     )
+    LaunchedEffect(selected, pressed, animEnabled) {
+        if (!pressed) {
+            val end = selected.ordinal.toFloat()
+            if (!animEnabled) lensIndex = end
+            else animate(lensIndex, end, animationSpec = spring(dampingRatio = 0.9f, stiffness = 620f)) { value, _ ->
+                lensIndex = value
+            }
+        }
+    }
 
     BoxWithConstraints(
         modifier
@@ -428,12 +533,6 @@ private fun FloatingGlassTabDock(
                 translationY = hideProgress * hideOffsetPx
                 alpha = (1f - hideProgress).coerceIn(0f, 1f)
             }
-            .shadow(
-                elevation = 10.dp,
-                shape = dockShape,
-                ambientColor = extra.thumbShadow,
-                spotColor = extra.thumbShadow
-            )
             .clip(dockShape)
             .background(extra.glassSurface)
             .border(0.5.dp, extra.glassBorder, dockShape)
@@ -448,14 +547,22 @@ private fun FloatingGlassTabDock(
             Modifier
                 .width(itemWidth)
                 .fillMaxHeight()
-                .graphicsLayer { translationX = animatedIndex * itemWidthPx }
+                .graphicsLayer {
+                    translationX = lensIndex * itemWidthPx * if (rtl) -1f else 1f
+                    scaleX = 1f + lift * 0.07f
+                    scaleY = 1f + lift * 0.10f
+                }
                 .clip(pillShape)
-                .background(colors.primaryContainer.copy(alpha = 0.72f))
+                .background(colors.primaryContainer.copy(alpha = if (pressed) 0.9f else 0.72f))
+                .border(0.75.dp, if (pressed) extra.glassBorder else Color.Transparent, pillShape)
         )
 
-        Row(Modifier.fillMaxSize().selectableGroup()) {
+        Row(
+            Modifier.fillMaxSize().selectableGroup()
+                .slideToSelect(selected, { preview = it }, onSelect) { lensIndex = it }
+        ) {
             Section.entries.forEach { destination ->
-                val active = destination == selected
+                val active = destination == highlighted
                 val ink by animateColorAsState(
                     targetValue = if (active) colors.primary else colors.onSurfaceVariant,
                     animationSpec = if (animEnabled) tween(140) else snap(),
@@ -468,12 +575,12 @@ private fun FloatingGlassTabDock(
                         .fillMaxHeight()
                         .clip(pillShape)
                         .selectable(
-                            selected = active,
+                            selected = destination == selected,
                             interactionSource = interactionSource,
                             indication = null,
                             role = Role.Tab,
                             onClick = {
-                                if (!active) {
+                                if (destination != selected) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelect(destination)
                                 }

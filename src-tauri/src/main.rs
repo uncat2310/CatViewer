@@ -158,6 +158,11 @@ fn build_feed_base_url(
     cats: Option<u32>,
     favcat: Option<u8>,
 ) -> Url {
+    if let Some(period @ ("11" | "12" | "13" | "15")) = feed.and_then(|f| f.strip_prefix("top:")) {
+        let mut url = Url::parse(&format!("https://{PUBLIC}/toplist.php")).expect("static url");
+        url.query_pairs_mut().append_pair("tl", period);
+        return url;
+    }
     let path = match feed.unwrap_or("front") {
         "popular" => "/popular",
         "watched" => "/watched",

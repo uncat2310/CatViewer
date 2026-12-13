@@ -1,6 +1,21 @@
 package org.ehviewer.mobile
 
 import android.animation.ValueAnimator
+import android.os.Build
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -12,8 +27,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -71,7 +84,6 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FirstPage
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
@@ -86,6 +98,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -172,8 +186,10 @@ private fun applyLanguageToken(query: String, lang: String?): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(
+    railVisible: Boolean,
     vm: ReaderViewModel,
     bottomPad: Dp = 84.dp,
+    pagerBottom: Dp = bottomPad + 6.dp,
     onDockVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
@@ -188,6 +204,7 @@ fun BrowseScreen(
     var filters by rememberSaveable { mutableStateOf(false) }
     var jumpDialog by rememberSaveable { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    val backdrop = rememberPagerBackdrop(prefs.continuousScroll)
     val scope = rememberCoroutineScope()
     var headerHeightPx by remember { mutableFloatStateOf(with(density) { 148.dp.toPx() }) }
     // Keep scroll offset in a state holder read ONLY in graphicsLayer / drawBehind (0 recompositions at 120Hz).
@@ -292,11 +309,14 @@ fun BrowseScreen(
         ) {
             GalleryGrid(
                 grid = gridState,
+                backdrop = backdrop,
+                rankingSite = state.request.site.takeIf { state.request.channel == Channel.Top },
                 compact = prefs.compactCatalog,
                 topPad = 0.dp,
                 bottomPad = bottomPad,
                 loadingEmpty = state.result.value == null && state.result.busy,
                 pageFor = { entries[it.key]?.page ?: 0 },
+                headerCount = if (activeResume == null) 1 else 2,
                 top = {
                     item(key = "header-spacer", span = { GridItemSpan(maxLineSpan) }) {
                         Spacer(Modifier.height(topSafeInset + headerHeightDp + 2.dp))
@@ -354,27 +374,24 @@ fun BrowseScreen(
                     .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                // Row 1: Mathematically centered Site Toggle aligned directly beneath the centered punch-hole
-                Box(Modifier.fillMaxWidth().height(48.dp)) {
+                val draft = rememberSaveable(state.request.query) { mutableStateOf(state.request.query) }
+                val leading: @Composable () -> Unit = {
                     if (jumpHistory.isNotEmpty()) {
                         CircleActionButton(
                             icon = Icons.AutoMirrored.Outlined.ArrowBack,
                             contentDescription = "返回上一画廊",
                             onClick = { vm.popTagJump() },
-                            containerColor = colors.surfaceContainerHigh,
-                            iconTint = colors.onSurface,
-                            modifier = Modifier.align(Alignment.CenterStart)
+                            containerColor = colors.surfaceContainerHigh
                         )
-                    } else {
+                    } else if (!railVisible) {
                         Image(
                             painter = painterResource(R.drawable.ic_brand_cat),
                             contentDescription = "CatViewer",
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(9.dp))
+                            modifier = Modifier.size(30.dp).clip(RoundedCornerShape(9.dp))
                         )
                     }
+                }
+                val sites: @Composable () -> Unit = {
                     SegmentedControl(
                         items = Site.entries,
                         selected = prefs.site,
@@ -384,12 +401,12 @@ fun BrowseScreen(
                             vm.setSite(site)
                         },
                         icon = { if (it == Site.Private) Icons.Outlined.Lock else null },
-                        height = 34.dp,
-                        cornerRadius = 10.dp,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .width(168.dp)
+                        height = if (railVisible) 44.dp else 38.dp,
+                        cornerRadius = 12.dp,
+                        modifier = Modifier.width(if (railVisible) 192.dp else 168.dp)
                     )
+                }
+                val filterButton: @Composable () -> Unit = {
                     val filterActive = activeFilterCount > 0
                     CircleActionButton(
                         icon = Icons.Outlined.FilterList,
@@ -398,34 +415,65 @@ fun BrowseScreen(
                         iconSize = 21.dp,
                         containerColor = if (filterActive) colors.primaryContainer else Color.Transparent,
                         iconTint = if (filterActive) colors.primary else colors.onSurface,
-                        badgeDot = filterActive,
-                        modifier = Modifier.align(Alignment.CenterEnd)
+                        badgeDot = filterActive
+                    )
+                }
+                val search: @Composable (Modifier) -> Unit = { layout ->
+                    CatalogSearchField(
+                        query = state.request.query,
+                        placeholder = "搜索标题、标签或粘贴链接",
+                        onSubmit = { vm.search(it) },
+                        modifier = layout,
+                        draft = draft
+                    )
+                }
+                val selectChannel: (Channel) -> Unit = { channel ->
+                    headerOffsetState.floatValue = 0f
+                    vm.channel(channel)
+                }
+                if (railVisible) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        leading()
+                        sites()
+                        search(Modifier.weight(1f))
+                        CatalogLayoutButton(vm, prefs.compactCatalog)
+                        filterButton()
+                    }
+                    PrimaryTabRow(
+                        selectedTabIndex = browseChannels.indexOf(state.request.channel).coerceAtLeast(0),
+                        containerColor = Color.Transparent,
+                        divider = {}
+                    ) {
+                        for (channel in browseChannels) {
+                            Tab(
+                                selected = state.request.channel == channel,
+                                onClick = { selectChannel(channel) },
+                                text = { Text(channel.label) }
+                            )
+                        }
+                    }
+                } else {
+                    Box(Modifier.fillMaxWidth().height(48.dp)) {
+                        Box(Modifier.align(Alignment.CenterStart)) { leading() }
+                        Box(Modifier.align(Alignment.Center)) { sites() }
+                        Box(Modifier.align(Alignment.CenterEnd)) { filterButton() }
+                    }
+                    search(Modifier.fillMaxWidth())
+                    SegmentedControl(
+                        items = browseChannels,
+                        selected = state.request.channel,
+                        label = Channel::label,
+                        onSelect = selectChannel,
+                        height = 38.dp,
+                        cornerRadius = 10.dp,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
-                // Row 2: Slim 38dp Apple Search Pill
-                AppleSearchPill(
-                    query = state.request.query,
-                    placeholder = "搜索标题、标签或粘贴链接",
-                    onSubmit = { vm.search(it) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Row 3: Spring-animated Apple Channel Segmented Control
-                SegmentedControl(
-                    items = browseChannels,
-                    selected = state.request.channel,
-                    label = Channel::label,
-                    onSelect = { ch ->
-                        headerOffsetState.floatValue = 0f
-                        vm.channel(ch)
-                    },
-                    height = 34.dp,
-                    cornerRadius = 10.dp,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Optional Row 4: Toplist period segmented bar
                 AnimatedVisibility(
                     visible = state.request.channel == Channel.Top,
                     enter = expandVertically(tween(180)) + fadeIn(tween(140)),
@@ -497,16 +545,19 @@ fun BrowseScreen(
             jumpEnabled = !state.result.busy,
             canScrollUp = canScrollUp,
             onJump = { jumpDialog = true },
+            backdrop = backdrop,
+            bottom = pagerBottom,
+            onFirst = { vm.jumpCatalog(false, 1) },
+            onPaged = { vm.setContinuousScroll(false, false, livePage) },
             onScrollTop = {
                 scope.launch {
-                    gridState.animateScrollToItem(0)
+                    if (ValueAnimator.areAnimatorsEnabled()) gridState.animateScrollToItem(0) else gridState.scrollToItem(0)
                     headerOffsetState.floatValue = 0f
                     latestDockCb(false)
                 }
             },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = bottomPad + 6.dp)
                 .zIndex(3f)
         )
     }
@@ -527,7 +578,12 @@ fun BrowseScreen(
     if (jumpDialog) {
         NumberDialog("跳转列表页", livePage.coerceAtLeast(1), null, { jumpDialog = false }) {
             jumpDialog = false
-            vm.jumpCatalog(cloud = false, page = it)
+            val target = loadedPageIndex(state.pageStarts, it, topItemCount)
+            if (target != null) {
+                scope.launch { gridState.scrollToItem(target) }
+            } else {
+                vm.jumpCatalog(cloud = false, page = it)
+            }
         }
     }
 }
@@ -688,6 +744,7 @@ private fun BrowseFilterSheet(
 fun ShelfScreen(
     vm: ReaderViewModel,
     bottomPad: Dp = 84.dp,
+    pagerBottom: Dp = bottomPad + 6.dp,
     onDockVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val shelfValue by vm.shelf.collectAsStateWithLifecycle()
@@ -701,6 +758,7 @@ fun ShelfScreen(
 
     val localGrid = rememberLazyGridState()
     val cloudGrid = rememberLazyGridState()
+    val backdrop = rememberPagerBackdrop(prefs.continuousScroll && shelf == Shelf.Cloud)
     val scope = rememberCoroutineScope()
     val historyCount = remember(entries) { entries.values.count { it.page > 0 } }
     val cloudLivePage = rememberContinuousCatalogPage(
@@ -739,11 +797,7 @@ fun ShelfScreen(
                 if (shelf == Shelf.History && historyCount > 0) {
                     GlyphButton(Icons.Outlined.DeleteOutline, "清空阅读历史", { clearConfirm = true })
                 }
-                GlyphButton(
-                    icon = if (prefs.compactCatalog) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
-                    label = if (prefs.compactCatalog) "切换为封面网格" else "切换为详细列表",
-                    onClick = { vm.app.preferences.update { it.copy(compactCatalog = !it.compactCatalog) } }
-                )
+                CatalogLayoutButton(vm, prefs.compactCatalog)
             }
             SegmentedControl(
                 items = Shelf.entries,
@@ -810,6 +864,7 @@ fun ShelfScreen(
                 ) {
                     GalleryGrid(
                         grid = cloudGrid,
+                        backdrop = backdrop,
                         items = state.result.value?.galleries.orEmpty(),
                         onOpen = vm::showDetail,
                         onRemoveCloud = vm::removeCloudFavorite,
@@ -818,9 +873,10 @@ fun ShelfScreen(
                         bottomPad = bottomPad,
                         loadingEmpty = state.result.value == null && state.result.busy,
                         pageFor = { entries[it.key]?.page ?: 0 },
+                        headerCount = 1,
                         top = {
                             full("cloud-form") {
-                                AppleSearchPill(
+                                CatalogSearchField(
                                     query = state.request.query,
                                     placeholder = "搜索云端收藏",
                                     onSubmit = { vm.search(it, true) }
@@ -863,15 +919,18 @@ fun ShelfScreen(
                     jumpEnabled = !state.result.busy,
                     canScrollUp = cloudCanScrollUp,
                     onJump = { cloudJumpDialog = true },
+                    backdrop = backdrop,
+                    bottom = pagerBottom,
+                    onFirst = { vm.jumpCatalog(true, 1) },
+                    onPaged = { vm.setContinuousScroll(false, true, cloudLivePage) },
                     onScrollTop = {
                         scope.launch {
-                            cloudGrid.animateScrollToItem(0)
+                            if (ValueAnimator.areAnimatorsEnabled()) cloudGrid.animateScrollToItem(0) else cloudGrid.scrollToItem(0)
                             latestDockCb(false)
                         }
                     },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = bottomPad + 6.dp)
                         .zIndex(3f)
                 )
             }
@@ -891,7 +950,12 @@ fun ShelfScreen(
     if (cloudJumpDialog) {
         NumberDialog("跳转列表页", cloudLivePage.coerceAtLeast(1), null, { cloudJumpDialog = false }) {
             cloudJumpDialog = false
-            vm.jumpCatalog(cloud = true, page = it)
+            val target = loadedPageIndex(state.pageStarts, it, 1)
+            if (target != null) {
+                scope.launch { cloudGrid.scrollToItem(target) }
+            } else {
+                vm.jumpCatalog(cloud = true, page = it)
+            }
         }
     }
 }
@@ -900,8 +964,11 @@ fun ShelfScreen(
 private fun GalleryGrid(
     grid: LazyGridState,
     items: List<Gallery>,
+    backdrop: PagerBackdrop? = null,
+    rankingSite: Site? = null,
     onOpen: (Gallery) -> Unit,
     onRemoveCloud: ((Gallery) -> Unit)? = null,
+    headerCount: Int = 0,
     top: LazyGridScope.() -> Unit = {},
     compact: Boolean = false,
     topPad: Dp = 10.dp,
@@ -922,27 +989,32 @@ private fun GalleryGrid(
             showSkeleton = false
         }
     }
-    LaunchedEffect(grid, items.size, compact, context) {
+    LaunchedEffect(grid, headerCount, compact, context) {
+        var prefetched = emptySet<String>()
         snapshotFlow {
-            grid.layoutInfo.visibleItemsInfo.lastOrNull { it.contentType == "gallery" }?.key
-        }.collectLatest { key ->
-            delay(80)
-            if (key == null) return@collectLatest
+            val last = grid.layoutInfo.visibleItemsInfo.lastOrNull { it.contentType == "gallery" }
             val list = currentItems
-            val last = list.indexOfFirst { it.key == key }
-            if (last < 0) return@collectLatest
-            for (index in last + 1..minOf(list.lastIndex, last + 8)) {
-                val cover = list[index].cover
-                if (cover.isBlank()) continue
+            val index = (last?.index ?: -1) - headerCount
+            if (index < 0 || list.getOrNull(index)?.key != last?.key) emptySet()
+            else buildSet {
+                for (next in index + 1..minOf(list.lastIndex, index + 8)) {
+                    val cover = list[next].cover
+                    if (cover.isNotBlank()) add(cover)
+                }
+            }
+        }.collectLatest { upcoming ->
+            delay(80)
+            for (cover in upcoming - prefetched) {
                 context.imageLoader.enqueue(coverImageRequest(context, cover, compact))
             }
+            prefetched = upcoming
         }
     }
     val skeletonAlpha = if (showSkeleton && items.isEmpty()) skeletonPulseAlpha() else 0.65f
     LazyVerticalGrid(
         columns = if (compact) GridCells.Adaptive(340.dp) else GridCells.Adaptive(154.dp),
         state = grid,
-        modifier = Modifier.fillMaxSize().clipToBounds(),
+        modifier = Modifier.fillMaxSize().clipToBounds().recordForPager(backdrop),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topPad, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
         horizontalArrangement = Arrangement.spacedBy(11.dp)
@@ -953,7 +1025,8 @@ private fun GalleryGrid(
                 if (compact) CompactSkeletonCard(skeletonAlpha) else GallerySkeletonCell(skeletonAlpha)
             }
         } else {
-            items(items, key = Gallery::key, contentType = { "gallery" }) { gallery ->
+            items(items, key = Gallery::key, contentType = { "gallery" }) { item ->
+                val gallery = remember(item, rankingSite) { item.forRanking(rankingSite) }
                 val removeAction = onRemoveCloud?.let { cb -> { cb(gallery) } }
                 if (compact) CompactGalleryCard(gallery, pageFor(gallery), removeAction) { onOpen(gallery) }
                 else GalleryCell(gallery, pageFor(gallery), removeAction) { onOpen(gallery) }
@@ -1284,20 +1357,30 @@ private fun CompactResumePill(entry: Entry, open: () -> Unit) {
 
 /** Slim 38dp Apple iOS-style rounded search pill (no bloated 56dp Material TextField box). */
 @Composable
-private fun AppleSearchPill(
+private fun CatalogLayoutButton(vm: ReaderViewModel, compact: Boolean) {
+    GlyphButton(
+        icon = if (compact) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
+        label = if (compact) "切换为封面网格" else "切换为详细列表",
+        onClick = { vm.app.preferences.update { it.copy(compactCatalog = !it.compactCatalog) } }
+    )
+}
+
+@Composable
+private fun CatalogSearchField(
     query: String,
     placeholder: String,
     onSubmit: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    draft: androidx.compose.runtime.MutableState<String> = rememberSaveable(query) { mutableStateOf(query) }
 ) {
-    var input by rememberSaveable(query) { mutableStateOf(query) }
+    var input by draft
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
 
     Row(
         modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(19.dp))
+            .height(48.dp)
+            .clip(RoundedCornerShape(24.dp))
             .background(colors.surfaceContainerHigh)
             .padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1401,6 +1484,29 @@ private fun rememberContinuousCatalogPage(
     return livePage
 }
 
+internal fun loadedPageIndex(boundaries: List<PageBoundary>, page: Int, headerCount: Int): Int? =
+    boundaries.firstOrNull { it.page == page }?.let { it.startIndex + headerCount }
+
+// Reuse the grid display list. Only the small clipped layer behind the controls is blurred.
+private class PagerBackdrop(val layer: GraphicsLayer) {
+    var origin by mutableStateOf(Offset.Zero)
+}
+
+@Composable
+private fun rememberPagerBackdrop(enabled: Boolean): PagerBackdrop? {
+    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+    val layer = rememberGraphicsLayer()
+    return remember(layer) { PagerBackdrop(layer) }
+}
+
+private fun Modifier.recordForPager(backdrop: PagerBackdrop?): Modifier {
+    if (backdrop == null) return this
+    return onGloballyPositioned { backdrop.origin = it.positionInRoot() }.drawWithContent {
+        backdrop.layer.record { this@drawWithContent.drawContent() }
+        drawLayer(backdrop.layer)
+    }
+}
+
 @Composable
 private fun FloatingPagePill(
     visible: Boolean,
@@ -1410,86 +1516,82 @@ private fun FloatingPagePill(
     canScrollUp: Boolean,
     onJump: () -> Unit,
     onScrollTop: () -> Unit,
+    onFirst: () -> Unit,
+    onPaged: () -> Unit,
+    backdrop: PagerBackdrop?,
+    bottom: Dp,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
     val extra = LocalEhColors.current
     val haptic = LocalHapticFeedback.current
     val animEnabled = ValueAnimator.areAnimatorsEnabled()
+    val inset by animateDpAsState(bottom, if (animEnabled) tween(180) else snap(), label = "pagerInset")
+    var menu by remember(visible) { mutableStateOf(false) }
+    var origin by remember { mutableStateOf(Offset.Zero) }
 
     AnimatedVisibility(
         visible = visible,
-        enter = if (animEnabled) fadeIn(tween(160)) + scaleIn(tween(160), initialScale = 0.92f) else fadeIn(snap()),
-        exit = if (animEnabled) fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.92f) else fadeOut(snap()),
-        modifier = modifier
+        enter = if (animEnabled) fadeIn(tween(160)) else fadeIn(snap()),
+        exit = if (animEnabled) fadeOut(tween(120)) else fadeOut(snap()),
+        modifier = modifier.padding(end = 14.dp, bottom = inset)
     ) {
-        Surface(
-            shape = CircleShape,
-            color = colors.surfaceContainerHigh,
-            border = BorderStroke(0.5.dp, extra.cardBorder),
-            shadowElevation = 3.dp
+        Box(
+            Modifier.clip(CircleShape)
+                .border(BorderStroke(1.dp, extra.cardBorder), CircleShape)
+                .onGloballyPositioned { origin = it.positionInRoot() }
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    modifier = Modifier
-                        .height(44.dp)
-                        .clickable(
-                            enabled = jumpEnabled,
-                            role = Role.Button,
-                            onClickLabel = "跳转列表页",
-                            onClick = {
+            if (backdrop != null) {
+                Box(Modifier.matchParentSize().blur(16.dp).drawBehind {
+                    val delta = backdrop.origin - origin
+                    translate(delta.x, delta.y) { drawLayer(backdrop.layer) }
+                })
+            }
+            Row(
+                Modifier.background(colors.surface.copy(alpha = if (backdrop != null) 0.78f else 0.94f)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box {
+                    Row(
+                        Modifier.heightIn(min = 48.dp)
+                            .clickable(enabled = jumpEnabled, role = Role.Button, onClickLabel = "打开页码菜单") {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onJump()
+                                menu = true
                             }
+                            .padding(start = 16.dp, end = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            if (page > 0) "第 $page 页" else "尾页",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"
+                            ),
+                            color = colors.onSurface,
+                            maxLines = 1
                         )
-                        .padding(start = 15.dp, end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (appending) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.primary
-                        )
+                        if (appending) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.primary)
+                        } else {
+                            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                        }
                     }
-                    Text(
-                        text = if (page > 0) "第 $page 页" else "尾页",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = colors.onSurface,
-                        maxLines = 1
-                    )
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("跳至指定页") }, onClick = { menu = false; onJump() })
+                        if (page != 1) {
+                            DropdownMenuItem(text = { Text("返回首页") }, onClick = { menu = false; onFirst() })
+                        }
+                        DropdownMenuItem(text = { Text("切换为分页浏览") }, onClick = { menu = false; onPaged() })
+                    }
                 }
-                Box(
-                    Modifier
-                        .width(0.5.dp)
-                        .height(20.dp)
-                        .background(extra.hairline)
-                )
-                Box(
-                    modifier = Modifier
-                        .width(40.dp)
-                        .height(44.dp)
-                        .clickable(
-                            enabled = canScrollUp,
-                            role = Role.Button,
-                            onClickLabel = "回到顶部",
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onScrollTop()
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Outlined.KeyboardArrowUp,
-                        contentDescription = "回到顶部",
-                        tint = if (canScrollUp) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.38f),
-                        modifier = Modifier.size(20.dp)
-                    )
+                if (canScrollUp) {
+                    Box(Modifier.width(1.dp).height(18.dp).background(extra.hairline))
+                    Box(
+                        Modifier.size(48.dp).clickable(role = Role.Button, onClick = onScrollTop),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.ArrowUpward, "回到顶部", Modifier.size(21.dp), tint = colors.onSurface)
+                    }
                 }
             }
         }

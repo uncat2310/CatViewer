@@ -44,7 +44,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -311,7 +310,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         items = browsePagingOptions,
                         selected = prefs.continuousScroll,
                         label = { if (it) "连续滚动" else "传统分页" },
-                        onSelect = { continuous -> store.update { it.copy(continuousScroll = continuous) } },
+                        onSelect = { continuous -> vm.setContinuousScroll(continuous) },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                         titleColor = colors.onSurface,
@@ -330,31 +329,28 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                     )
                     InsetDivider()
                     InsetRow(
-                        title = "图片画质策略",
+                        title = "图片画质",
                         subtitle = prefs.quality.subtitle,
                         value = prefs.quality.label,
                         onClick = { sheet = "quality" }
                     )
                     InsetDivider()
+                    if (prefs.mode != ReadingMode.Scroll) {
+                        InsetRow(
+                            title = "画面适配方式",
+                            value = prefs.fit.label,
+                            onClick = { sheet = "fit" }
+                        )
+                        InsetDivider()
+                    }
                     InsetRow(
-                        title = "画面适配方式",
-                        value = prefs.fit.label,
-                        onClick = { sheet = "fit" }
-                    )
-                    InsetDivider()
-                    InsetRow(
-                        title = "智能预读页数",
-                        subtitle = "阅读时提前下载并解码后续页面，提升翻页流畅度",
+                        title = "预读页数",
+                        subtitle = "提前加载后续页面，减少翻页等待",
                         value = if (prefs.prefetch == 0) "关闭" else "${prefs.prefetch} 页",
                         onClick = { sheet = "prefetch" }
                     )
                     InsetDivider()
-                    ReaderToggleRows(
-                        prefs = prefs,
-                        store = store,
-                        tapSubtitle = "轻点屏幕中央显示或隐藏控制栏",
-                        statusTitle = "沉浸模式显示角标页码"
-                    )
+                    ReaderToggleRows(prefs, store)
                 }
             }
 
@@ -370,21 +366,14 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                     InsetDivider()
                     InsetRow(
                         title = "离线下载并发数",
-                        subtitle = "标准画质并发提速；优先原图限 2 线程，严格原图限 1 线程",
+                        subtitle = "优先原图最多同时下载 2 张，严格原图每次 1 张",
                         value = "${prefs.downloadParallelism} 线程",
                         onClick = { sheet = "parallel" }
                     )
                     InsetDivider()
-                    InsetRow(
-                        title = "仅在 Wi-Fi 下离线下载",
-                        subtitle = "后台下载遵循系统省电调度，无下载任务时零驻留",
-                        trailing = {
-                            Switch(
-                                checked = prefs.wifiOnlyDownload,
-                                onCheckedChange = { on -> store.update { it.copy(wifiOnlyDownload = on) } }
-                            )
-                        }
-                    )
+                    SettingsSwitch("仅在 Wi-Fi 下离线下载", prefs.wifiOnlyDownload) { on ->
+                        store.update { it.copy(wifiOnlyDownload = on) }
+                    }
                     InsetDivider()
                     InsetRow(
                         title = "列表与详情缓存时长",
@@ -434,16 +423,9 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                 val progress = updateProgress
                 val downloading = progress != null
                 InsetGroup(title = "软件更新") {
-                    InsetRow(
-                        title = "启动时自动检测更新",
-                        subtitle = "后台静默检查 GitHub 新版本，不影响启动速度",
-                        trailing = {
-                            Switch(
-                                checked = prefs.autoCheckUpdates,
-                                onCheckedChange = { on -> store.update { it.copy(autoCheckUpdates = on) } }
-                            )
-                        }
-                    )
+                    SettingsSwitch("启动时检查更新", prefs.autoCheckUpdates) { on ->
+                        store.update { it.copy(autoCheckUpdates = on) }
+                    }
                     InsetDivider()
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -669,7 +651,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                 }
             ) { v -> store.update { it.copy(mode = enumOr(v, ReadingMode.Single)) } }
             "quality" -> PickerSpec(
-                "图片画质策略",
+                "图片画质",
                 prefs.quality.name,
                 PictureQuality.entries.map {
                     SheetOption(it.name, if (it == PictureQuality.Standard) "${it.label}（推荐）" else it.label, it.subtitle)
@@ -683,7 +665,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                 }
             ) { v -> store.update { it.copy(fit = enumOr(v, Fit.Screen)) } }
             "prefetch" -> PickerSpec(
-                "智能预读页数",
+                "预读页数",
                 prefs.prefetch.toString(),
                 prefetchOptions.map {
                     val text = when (it) {

@@ -138,6 +138,14 @@ data class Gallery(
     val posted: String = "",
     val id: String = fastGalleryHostAndId(url).second
 ) {
+    // The ranking feed is public, but the detail and all its actions belong to the selected site.
+    fun forRanking(site: Site?): Gallery {
+        if (site == null) return this
+        val address = galleryAddress(url) ?: return this
+        if (address.host == site.host) return this
+        return copy(url = address.newBuilder().host(site.host).build().toString())
+    }
+
     // Computed once per instance to avoid repeated HttpUrl/Regex allocations during 120fps scrolling.
     val key: String = fastGalleryHostAndId(url).first + "_" + id
     val categoryLabel: String = categoryLabelByLower[category.lowercase()] ?: category
@@ -265,6 +273,7 @@ data class Detail(
     val uploader: String = "",
     val size: String = "",
     val favoritedCount: String = "",
+    val isCloudFavorite: Boolean = false,
     val ratingCount: String = "",
     val tags: Map<String, List<String>> = emptyMap(),
     val previews: Map<Int, Preview> = emptyMap(),
@@ -277,6 +286,7 @@ data class Detail(
         .put("uploader", uploader)
         .put("size", size)
         .put("favoritedCount", favoritedCount)
+        .put("isCloudFavorite", isCloudFavorite)
         .put("ratingCount", ratingCount)
         .put("archive", archive?.toString().orEmpty())
         .put("tags", JSONObject().apply {
@@ -350,6 +360,7 @@ data class Detail(
                 uploader = data.optString("uploader"),
                 size = data.optString("size"),
                 favoritedCount = data.optString("favoritedCount"),
+                isCloudFavorite = data.optBoolean("isCloudFavorite"),
                 ratingCount = data.optString("ratingCount"),
                 tags = parsedTags,
                 previews = parsedPreviews,
@@ -425,3 +436,11 @@ fun galleryAddress(raw: String): HttpUrl? {
 }
 
 class ReaderFailure(message: String) : java.io.IOException(message)
+
+internal enum class CatalogNavigation { Dock, Bar, Rail }
+
+internal fun catalogNavigation(widthDp: Float, heightDp: Float): CatalogNavigation = when {
+    heightDp < 480 || widthDp < 600 -> CatalogNavigation.Dock
+    widthDp < 840 -> CatalogNavigation.Bar
+    else -> CatalogNavigation.Rail
+}

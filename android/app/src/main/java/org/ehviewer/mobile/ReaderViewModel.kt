@@ -63,7 +63,8 @@ data class DetailState(
     val seed: Gallery,
     val detail: Load<Detail>,
     val overview: Int = 0,
-    val openArchiveOnLoad: Boolean = false
+    val openArchiveOnLoad: Boolean = false,
+    val confirmedFavorite: Boolean? = null
 )
 
 @Immutable
@@ -417,6 +418,21 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         }
     }
 
+    fun setContinuousScroll(enabled: Boolean, cloud: Boolean = false, page: Int? = null) {
+        if (preferences.value.continuousScroll == enabled) return
+        app.preferences.update { it.copy(continuousScroll = enabled) }
+        if (enabled) return
+        // Merged feeds must not leak back into single-page navigation via the tab cache.
+        catalogMap.entries.removeAll { it.value.second.pageStarts.size > 1 }
+        for (isCloud in listOf(false, true)) {
+            val current = if (isCloud) _cloud.value else _browse.value
+            if (current.pageStarts.size > 1 || current.appending) {
+                val target = if (isCloud == cloud) page ?: current.index else current.index
+                jumpCatalog(isCloud, target.coerceAtLeast(1))
+            }
+        }
+    }
+
     fun jumpCatalog(cloud: Boolean, page: Int) {
         val state = if (cloud) _cloud else _browse
         val current = state.value
@@ -582,7 +598,6 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             readerResult {
                 // Auto-fetch ExHentai igneous pass once if user is logged in and switches to ExHentai.
                 val needsPrivatePass = current.request.site == Site.Private &&
-                    current.request.channel != Channel.Top &&
                     activeSession.connected &&
                     !activeSession.privateReady
                 if (needsPrivatePass) {
@@ -692,10 +707,10 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         _detail.value?.let { if (it.openArchiveOnLoad) _detail.value = it.copy(openArchiveOnLoad = false) }
     }
 
-    fun loadDetail(overview: Int) {
+    fun loadDetail(overview: Int, refresh: Boolean = false) {
         val state = _detail.value ?: return
         detailJob?.cancel()
-        val forceFresh = state.detail.error != null
+        val forceFresh = refresh || state.detail.error != null
         _detail.value = state.copy(detail = Load(state.detail.value, busy = true))
         detailJob = viewModelScope.launch {
             var shownCached: Detail? = null
@@ -706,7 +721,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                     shownCached = detailValue
                     saved["detail"] = detailValue.gallery.toJson().toString()
                     val openArchive = _detail.value?.openArchiveOnLoad == true
-                    _detail.value = DetailState(detailValue.gallery, Load(detailValue, busy = !isFresh), overview, openArchive)
+                    _detail.value = DetailState(detailValue.gallery, Load(detailValue, busy = !isFresh), overview, openArchive, _detail.value?.confirmedFavorite)
                     if (overview == 0) warmReadingStart(detailValue.gallery)
                     if (isFresh) return@launch
                 }
@@ -715,17 +730,17 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 { value ->
                     saved["detail"] = value.gallery.toJson().toString()
                     val openArchive = _detail.value?.openArchiveOnLoad == true
-                    _detail.value = DetailState(value.gallery, Load(value), overview, openArchive)
+                    _detail.value = DetailState(value.gallery, Load(value), overview, openArchive, if (refresh) null else _detail.value?.confirmedFavorite)
                     if (overview == 0 && shownCached == null) warmReadingStart(value.gallery)
                 },
                 { error ->
                     val fallback = shownCached
                     if (fallback != null) {
                         val openArchive = _detail.value?.openArchiveOnLoad == true
-                        _detail.value = DetailState(fallback.gallery, Load(fallback), overview, openArchive)
+                        _detail.value = DetailState(fallback.gallery, Load(fallback), overview, openArchive, _detail.value?.confirmedFavorite)
                     } else {
                         val openArchive = _detail.value?.openArchiveOnLoad == true
-                        _detail.value = state.copy(detail = Load(state.detail.value, error = error.userMessage()), openArchiveOnLoad = openArchive)
+                        _detail.value = (_detail.value ?: state).copy(detail = Load(state.detail.value, error = error.userMessage()), openArchiveOnLoad = openArchive)
                     }
                 }
             )
@@ -1031,9 +1046,39 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         refreshCacheSize()
     }
 
-    fun runTask(success: String, block: suspend () -> Unit) {
+    private fun runTask(success: String, block: suspend () -> Unit) {
         viewModelScope.launch {
             message.value = readerResult { block() }.fold({ success }, { it.userMessage() })
+        }
+    }
+
+    private val _savingFavorite = MutableStateFlow(false)
+    val savingFavorite = _savingFavorite.asStateFlow()
+
+    fun confirmFavorite(gallery: Gallery, saved: Boolean) {
+        val current = _detail.value ?: return
+        if (current.seed.key == gallery.key) _detail.value = current.copy(confirmedFavorite = saved)
+    }
+
+    fun saveCloudFavorite(gallery: Gallery, slot: Int?, note: String) {
+        if (_savingFavorite.value) return
+        val account = session.value
+        _savingFavorite.value = true
+        viewModelScope.launch {
+            try {
+                val result = readerResult { app.repository.updateFavorite(gallery, slot, note) }
+                if (session.value != account) return@launch
+                result.fold(
+                    onSuccess = {
+                        confirmFavorite(gallery, slot != null)
+                        invalidateCloudCatalog()
+                        message.value = if (slot == null) "已移出云端收藏" else "云端收藏已保存"
+                    },
+                    onFailure = { message.value = it.userMessage() }
+                )
+            } finally {
+                _savingFavorite.value = false
+            }
         }
     }
 

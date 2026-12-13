@@ -165,7 +165,11 @@ struct CatalogLayoutToggleButton: View {
 
     var body: some View {
         Button {
-            appState.updatePreferences { $0.compactCatalog.toggle() }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                appState.updatePreferences { $0.compactCatalog.toggle() }
+            }
         } label: {
             Image(systemName: appState.preferences.compactCatalog ? "square.grid.2x2" : "list.bullet")
         }
@@ -287,6 +291,7 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
                 galleries: result.value?.galleries ?? [],
                 compact: appState.preferences.compactCatalog,
                 isLoadingEmpty: result.value == nil && result.busy,
+                rankingSite: result.value?.url.lastPathComponent == Channel.top.path ? appState.preferences.site : nil,
                 onRemoveCloudFavorite: onRemoveCloudFavorite,
                 onManageCloudFavorite: onManageCloudFavorite,
                 onItemAppear: continuous ? onItemAppear : nil,

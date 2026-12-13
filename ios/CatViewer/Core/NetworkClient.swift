@@ -332,7 +332,12 @@ actor NetworkClient {
             guard (200...299).contains(http.statusCode) else {
                 switch http.statusCode {
                 case 401, 403: throw CatError("站点拒绝访问。请检查会话和网络。")
-                case 404: throw CatError("站点找不到此内容。")
+                case 404:
+                    if galleryAddress(currentURL.absoluteString) != nil {
+                        let site = currentURL.host == Site.private.host ? Site.private : Site.public
+                        throw CatError("\(site.label)未找到该画廊（404）。链接可能已失效，或当前账号无法查看。")
+                    }
+                    throw CatError("站点找不到此内容。")
                 case 429: throw CatError("请求过于频繁，请稍后重试。")
                 case 509: throw CatError("图片配额已用完，请等待恢复。")
                 default: throw CatError("站点返回 HTTP \(http.statusCode)。")

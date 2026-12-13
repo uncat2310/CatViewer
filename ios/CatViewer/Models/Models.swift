@@ -369,6 +369,19 @@ struct Gallery: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
+    /// Toplists come from the public site even when the user is browsing the private site.
+    func forRanking(on site: Site?) -> Gallery {
+        guard let site, !key.hasPrefix(site.host + "_"), let address = galleryAddress(url),
+            var parts = URLComponents(url: address, resolvingAgainstBaseURL: false)
+        else { return self }
+        parts.host = site.host
+        guard let target = parts.url else { return self }
+        return Gallery(
+            url: target.absoluteString, title: title, cover: cover, category: category,
+            pages: pages, language: language, rating: rating, posted: posted
+        )
+    }
+
     var token: String {
         guard let u = galleryAddress(url) else { return "" }
         let parts = u.pathComponents.filter { $0 != "/" }

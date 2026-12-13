@@ -522,6 +522,16 @@ impl Network {
                 response.status().as_u16()
             ));
         }
+        if response.status() == StatusCode::NOT_FOUND
+            && crate::gallery::gallery_url(response.url().clone()).is_some()
+        {
+            let site = if response.url().host_str() == Some(PRIVATE) {
+                "里站"
+            } else {
+                "表站"
+            };
+            return Err(format!("{site}未找到该画廊（404）。链接可能已失效，或当前账号无法查看。"));
+        }
         if !response.status().is_success() {
             return Err(format!("站点返回 HTTP {}。", response.status().as_u16()));
         }

@@ -577,7 +577,7 @@ final class AppState {
             }
 
             do {
-                if base.request.site == .private && base.request.channel != .top && session.connected && !session.privateReady {
+                if base.request.site == .private && session.connected && !session.privateReady {
                     if let upgraded = try? await network.refreshPass(auth: session) {
                         sessionStore.save(upgraded)
                         session = upgraded

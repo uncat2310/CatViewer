@@ -1,12 +1,12 @@
 import SwiftUI
 
 struct GalleryGridView: View {
-    @Environment(AppState.self) private var appState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     let galleries: [Gallery]
     let compact: Bool
     let isLoadingEmpty: Bool
+    var rankingSite: Site? = nil
     var onRemoveCloudFavorite: ((Gallery) -> Void)? = nil
     var onManageCloudFavorite: ((Gallery) -> Void)? = nil
     var onItemAppear: ((Int) -> Void)? = nil
@@ -33,95 +33,15 @@ struct GalleryGridView: View {
                     SkeletonGalleryCard(compact: compact)
                 }
             } else {
-                ForEach(Array(galleries.enumerated()), id: \.element.id) { index, gallery in
-                    let savedPage = appState.library[gallery.key]?.page ?? 0
-                    let isFav = appState.library[gallery.key]?.favorite == true
-                    let isOffline = isGalleryOffline(gallery)
-
-                    ZStack(alignment: .topTrailing) {
-                        Button {
-                            onSelect(gallery)
-                        } label: {
-                            if compact {
-                                CompactGalleryRow(
-                                    gallery: gallery,
-                                    savedPage: savedPage,
-                                    isOffline: isOffline,
-                                    reserveTrailingSpace: onRemoveCloudFavorite != nil
-                                )
-                            } else {
-                                CoverGalleryCard(
-                                    gallery: gallery,
-                                    savedPage: savedPage,
-                                    isOffline: isOffline
-                                )
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        if let onRemoveCloudFavorite {
-                            Button {
-                                onRemoveCloudFavorite(gallery)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(compact ? CatTheme.inkSecondary : CatTheme.badgeInk)
-                                    .frame(width: 26, height: 26)
-                                    .background(
-                                        compact ? CatTheme.surfaceSecondary : CatTheme.badgeBackdrop,
-                                        in: Circle()
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .padding(compact ? 10 : 6)
-                            .accessibilityLabel("移出云端收藏")
-                        }
-                    }
-                    .contextMenu {
-                        if let onRemoveCloudFavorite {
-                            Button(role: .destructive) {
-                                onRemoveCloudFavorite(gallery)
-                            } label: {
-                                Label("移出云端收藏", systemImage: "icloud.slash")
-                            }
-                        }
-                        if let onManageCloudFavorite {
-                            Button {
-                                onManageCloudFavorite(gallery)
-                            } label: {
-                                Label("更改云端分类…", systemImage: "icloud")
-                            }
-                        }
-                        if onRemoveCloudFavorite != nil || onManageCloudFavorite != nil {
-                            Divider()
-                        }
-                        if gallery.pages > 0 {
-                            Button {
-                                appState.openReader(gallery: gallery, offline: isOffline)
-                            } label: {
-                                Label(savedPage > 0 ? "续读（第 \(savedPage) 页）" : "立即阅读", systemImage: "book")
-                            }
-                        }
-                        Button {
-                            appState.toggleLocalFavorite(gallery: gallery)
-                        } label: {
-                            Label(isFav ? "取消本地收藏" : "加入本地收藏", systemImage: isFav ? "bookmark.slash" : "bookmark")
-                        }
-                        if gallery.pages > 0 {
-                            Button {
-                                appState.enqueueDownload(gallery: gallery)
-                            } label: {
-                                Label("离线下载", systemImage: "arrow.down.circle")
-                            }
-                        }
-                        Divider()
-                        Button {
-                            UIPasteboard.general.string = gallery.url
-                            appState.showToast("已复制画廊链接")
-                        } label: {
-                            Label("复制链接", systemImage: "doc.on.doc")
-                        }
-                    }
+                // Keep stable gallery IDs without copying the entire continuous feed on layout changes.
+                ForEach(galleries.indices.lazy.map { ($0, galleries[$0]) }, id: \.1.id) { index, item in
+                    GalleryTile(
+                        gallery: item.forRanking(on: rankingSite),
+                        compact: compact,
+                        onRemoveCloudFavorite: onRemoveCloudFavorite,
+                        onManageCloudFavorite: onManageCloudFavorite,
+                        onSelect: onSelect
+                    )
                     .onAppear {
                         onItemAppear?(index)
                         if let onLoadMore, index >= max(0, galleries.count - 10) {
@@ -129,6 +49,108 @@ struct GalleryGridView: View {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+// Observe reading progress and downloads only in cells the lazy grid materializes.
+private struct GalleryTile: View {
+    @Environment(AppState.self) private var appState
+    let gallery: Gallery
+    let compact: Bool
+    let onRemoveCloudFavorite: ((Gallery) -> Void)?
+    let onManageCloudFavorite: ((Gallery) -> Void)?
+    let onSelect: (Gallery) -> Void
+
+    var body: some View {
+        let entry = appState.library[gallery.key]
+        let savedPage = entry?.page ?? 0
+        let isFav = entry?.favorite == true
+        let isOffline = isGalleryOffline(gallery)
+
+        ZStack(alignment: .topTrailing) {
+            Button {
+                onSelect(gallery)
+            } label: {
+                if compact {
+                    CompactGalleryRow(
+                        gallery: gallery,
+                        savedPage: savedPage,
+                        isOffline: isOffline,
+                        reserveTrailingSpace: onRemoveCloudFavorite != nil
+                    )
+                } else {
+                    CoverGalleryCard(
+                        gallery: gallery,
+                        savedPage: savedPage,
+                        isOffline: isOffline
+                    )
+                }
+            }
+            .buttonStyle(.plain)
+
+            if let onRemoveCloudFavorite {
+                Button {
+                    onRemoveCloudFavorite(gallery)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(compact ? CatTheme.inkSecondary : CatTheme.badgeInk)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            compact ? CatTheme.surfaceSecondary : CatTheme.badgeBackdrop,
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .padding(compact ? 10 : 6)
+                .accessibilityLabel("移出云端收藏")
+            }
+        }
+        .contextMenu {
+            if let onRemoveCloudFavorite {
+                Button(role: .destructive) {
+                    onRemoveCloudFavorite(gallery)
+                } label: {
+                    Label("移出云端收藏", systemImage: "icloud.slash")
+                }
+            }
+            if let onManageCloudFavorite {
+                Button {
+                    onManageCloudFavorite(gallery)
+                } label: {
+                    Label("更改云端分类…", systemImage: "icloud")
+                }
+            }
+            if onRemoveCloudFavorite != nil || onManageCloudFavorite != nil {
+                Divider()
+            }
+            if gallery.pages > 0 {
+                Button {
+                    appState.openReader(gallery: gallery, offline: isOffline)
+                } label: {
+                    Label(savedPage > 0 ? "续读（第 \(savedPage) 页）" : "立即阅读", systemImage: "book")
+                }
+            }
+            Button {
+                appState.toggleLocalFavorite(gallery: gallery)
+            } label: {
+                Label(isFav ? "取消本地收藏" : "加入本地收藏", systemImage: isFav ? "bookmark.slash" : "bookmark")
+            }
+            if gallery.pages > 0 {
+                Button {
+                    appState.enqueueDownload(gallery: gallery)
+                } label: {
+                    Label("离线下载", systemImage: "arrow.down.circle")
+                }
+            }
+            Divider()
+            Button {
+                UIPasteboard.general.string = gallery.url
+                appState.showToast("已复制画廊链接")
+            } label: {
+                Label("复制链接", systemImage: "doc.on.doc")
             }
         }
     }
@@ -217,7 +239,7 @@ private struct CompactGalleryRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             ZStack(alignment: .bottomTrailing) {
-                CachedCoverView(urlString: gallery.cover, cornerRadius: 9, maxPixelSize: 280)
+                CachedCoverView(urlString: gallery.cover, cornerRadius: 9, maxPixelSize: 520)
                     .frame(width: 72, height: 100)
                 if gallery.pages > 0 {
                     CoverOverlayBadge(text: "\(gallery.pages)", compact: true)

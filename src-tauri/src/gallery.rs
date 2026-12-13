@@ -135,6 +135,13 @@ pub struct ArchiveInfo {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GalleryComment {
+    pub author: String,
+    pub posted: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Detail {
     pub gallery: Gallery,
     pub original_title: String,
@@ -144,6 +151,8 @@ pub struct Detail {
     pub total: usize,
     pub page_size: usize,
     pub tag_groups: Vec<TagGroup>,
+    #[serde(default)]
+    pub comments: Vec<GalleryComment>,
     pub previews: BTreeMap<usize, PreviewItem>,
     pub current_overview_page: usize,
     pub total_overview_pages: usize,
@@ -984,6 +993,24 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
             (None, String::new())
         };
 
+    let comments = root
+        .select(sel!("#cdiv .c6"))
+        .filter_map(|body| {
+            let content = clean_text(body);
+            if content.is_empty() {
+                return None;
+            }
+            let parent = body
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .find(|el| el.value().classes().any(|name| name == "c1"));
+            let author = parent.map(|el| text(el, sel!(".c3 a"))).unwrap_or_default();
+            let meta = parent.map(|el| text(el, sel!(".c3"))).unwrap_or_default();
+            let posted = meta.split(" by ").next().unwrap_or_default().trim_start_matches("Posted on ");
+            Some(GalleryComment { author, posted: posted.to_owned(), body: content })
+        })
+        .collect();
+
     let archiver_url = extract_archiver_url(base, source);
 
     Ok(Detail {
@@ -1008,6 +1035,7 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
         total,
         page_size,
         tag_groups,
+        comments,
         previews,
         current_overview_page: overview_page,
         total_overview_pages,

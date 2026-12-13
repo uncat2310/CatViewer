@@ -20,6 +20,7 @@ final class ImageCache: @unchecked Sendable {
     private let memory = NSCache<NSString, UIImage>()
     private let spriteSheets = NSCache<NSString, CGImage>()
     private let inflightLock = NSLock()
+    private var inflightCovers: [String: Task<UIImage?, Never>] = [:]
     private var inflightData: [String: Task<Data?, Never>] = [:]
 
     init() {
@@ -86,16 +87,33 @@ final class ImageCache: @unchecked Sendable {
 
         let targetSize = Int(maxPixelSize)
         let memKey = "cover:\(urlString):\(targetSize)"
-        let diskURL = coverDirectory.appendingPathComponent("\(sha256Hex(urlString)).img")
+        // Prewarming and visible cells share disk reads and ImageIO work at the same resolution.
+        let task = inflightLock.withLock {
+            if let pending = inflightCovers[memKey] { return pending }
+            let created = Task<UIImage?, Never>.detached(priority: priority) { [self] in
+                defer { _ = inflightLock.withLock { inflightCovers.removeValue(forKey: memKey) } }
+                if let hit = cachedCover(urlString: urlString, maxPixelSize: maxPixelSize) { return hit }
+                return await decodeCover(
+                    url, urlString: urlString, key: memKey, maxPixelSize: maxPixelSize,
+                    network: network, session: session, priority: priority
+                )
+            }
+            inflightCovers[memKey] = created
+            return created
+        }
+        return await task.value
+    }
 
-        // Fast path: already persisted on disk -> decode directly via ImageIO without allocating raw Data
-        let diskHit: UIImage? = await Task.detached(priority: priority) {
-            guard FileManager.default.fileExists(atPath: diskURL.path) else { return nil }
-            return Self.downsample(fileURL: diskURL, maxPixelSize: maxPixelSize)
-        }.value
-        if let diskHit {
-            storeMemory(diskHit, for: memKey)
-            return diskHit
+    private func decodeCover(
+        _ url: URL, urlString: String, key memKey: String, maxPixelSize: CGFloat,
+        network: NetworkClient, session: Session, priority: TaskPriority
+    ) async -> UIImage? {
+        let diskURL = coverDirectory.appendingPathComponent("\(sha256Hex(urlString)).img")
+        if FileManager.default.fileExists(atPath: diskURL.path),
+            let hit = Self.downsample(fileURL: diskURL, maxPixelSize: maxPixelSize)
+        {
+            storeMemory(hit, for: memKey)
+            return hit
         }
 
         // Coalesce network download per URL regardless of requested maxPixelSize
@@ -120,9 +138,7 @@ final class ImageCache: @unchecked Sendable {
         if let hit = cachedCover(urlString: urlString, maxPixelSize: maxPixelSize) {
             return hit
         }
-        let img = await Task.detached(priority: priority) {
-            Self.downsample(data: data, maxPixelSize: maxPixelSize)
-        }.value
+        let img = Self.downsample(data: data, maxPixelSize: maxPixelSize)
         if let img {
             storeMemory(img, for: memKey)
         }

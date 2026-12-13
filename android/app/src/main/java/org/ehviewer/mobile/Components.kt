@@ -93,6 +93,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -421,9 +422,10 @@ fun InsetRow(
     value: String? = null,
     onClick: (() -> Unit)? = null,
     titleColor: Color = Color.Unspecified,
+    rowModifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    val rowMod = Modifier
+    val rowMod = rowModifier
         .fillMaxWidth()
         .heightIn(min = 50.dp)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
@@ -681,43 +683,26 @@ fun ConfirmDialog(
 }
 
 @Composable
-fun ReaderToggleRows(
-    prefs: Preferences,
-    store: PreferencesStore,
-    tapSubtitle: String = "轻点中央区域呼出或隐藏控制栏",
-    statusTitle: String = "隐藏控制栏时显示角标页码"
-) {
+fun SettingsSwitch(title: String, checked: Boolean, subtitle: String? = null, onChange: (Boolean) -> Unit) {
     InsetRow(
-        title = "点击屏幕左右边缘翻页",
-        subtitle = tapSubtitle,
-        trailing = {
-            Switch(
-                checked = prefs.tapZoneFlip,
-                onCheckedChange = { on -> store.update { it.copy(tapZoneFlip = on) } }
-            )
-        }
+        title = title,
+        subtitle = subtitle,
+        rowModifier = Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange),
+        trailing = { Switch(checked = checked, onCheckedChange = null) }
     )
+}
+
+@Composable
+fun ReaderToggleRows(prefs: Preferences, store: PreferencesStore) {
+    if (prefs.mode != ReadingMode.Scroll) {
+        SettingsSwitch("轻点左右边缘翻页", prefs.tapZoneFlip) { on -> store.update { it.copy(tapZoneFlip = on) } }
+        InsetDivider()
+    }
+    SettingsSwitch("音量键翻页", prefs.volumeKeyFlip) { on -> store.update { it.copy(volumeKeyFlip = on) } }
     InsetDivider()
-    InsetRow(
-        title = "音量键翻页",
-        trailing = {
-            Switch(
-                checked = prefs.volumeKeyFlip,
-                onCheckedChange = { on -> store.update { it.copy(volumeKeyFlip = on) } }
-            )
-        }
-    )
-    InsetDivider()
-    InsetRow(
-        title = statusTitle,
-        subtitle = "隐藏控制栏后在右下角显示页码，轻点可跳页",
-        trailing = {
-            Switch(
-                checked = prefs.showReaderStatus,
-                onCheckedChange = { on -> store.update { it.copy(showReaderStatus = on) } }
-            )
-        }
-    )
+    SettingsSwitch("隐藏控制栏时显示页码", prefs.showReaderStatus, "轻点右下角页码可跳页") { on ->
+        store.update { it.copy(showReaderStatus = on) }
+    }
 }
 
 @Composable

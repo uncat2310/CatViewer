@@ -141,6 +141,9 @@ object HtmlParser {
             uploader = doc.selectedText("#gdn a"),
             size = info["File Size"].orEmpty(),
             favoritedCount = favLocalized,
+            isCloudFavorite = doc.selectedText("#favoritelink").trim().let {
+                it.isNotEmpty() && !it.equals("Add to Favorites", ignoreCase = true)
+            },
             ratingCount = doc.selectedText("#rating_count").trim(),
             tags = tags,
             previews = previews,

@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '2.1.13';
+const APP_VERSION = '2.1.14';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -50,7 +50,8 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 
 const DISCOVER_ITEMS: Array<{ id: Section; label: string; icon: string }> = [
   { id: 'front', label: '首页画廊', icon: 'grid' },
-  { id: 'popular', label: '热门排行', icon: 'flame' },
+  { id: 'popular', label: '热门画廊', icon: 'flame' },
+  { id: 'top', label: '排行榜', icon: 'ranking' },
   { id: 'watched', label: '关注列表', icon: 'eye' },
 ];
 
@@ -67,6 +68,9 @@ const ICONS: Record<string, string> = {
   flame: '<path d="M12 2.5c.6 4-3 6-3 9.7a5 5 0 0 0 10 0c0-3.1-1.9-5.3-3.1-6.8-.2 1.7-1.4 2.9-2.5 3.1.2-1.9-.1-4.3-1.4-6Z"/>',
   eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/>',
   bookmark: '<path d="M6.5 4.5h11v15.5l-5.5-3.8-5.5 3.8V4.5Z"/>',
+  account: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1"/>',
+  ranking: '<path d="M3 20h18M5 16v-5h3v5M11 16V4h3v12M17 16V8h3v8"/>',
+  cloudDone: '<path d="M7.5 18.5h9.2a4.3 4.3 0 0 0 .8-8.5A5.8 5.8 0 0 0 6.3 8.5 3.9 3.9 0 0 0 7.5 18.5Z"/><path d="m9 12 2 2 4-4"/>',
   cloud: '<path d="M7.5 18.5h9.2a4.3 4.3 0 0 0 .8-8.5A5.8 5.8 0 0 0 6.3 8.5 3.9 3.9 0 0 0 7.5 18.5Z"/>',
   download: '<path d="M12 3.5v11.5m0 0-3.8-3.8M12 15l3.8-3.8M4.5 16.5v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.8l3 1.8"/>',
@@ -104,6 +108,7 @@ const ICONS: Record<string, string> = {
   winMax: '<rect x="5.5" y="5.5" width="13" height="13" rx="1.6"/>',
   winRestore: '<rect x="5" y="8" width="11" height="11" rx="1.5"/><path d="M8.5 8V6.5A1.5 1.5 0 0 1 10 5h7.5A1.5 1.5 0 0 1 19 6.5V14a1.5 1.5 0 0 1-1.5 1.5H16"/>',
   winClose: '<path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/>',
+  pagePicker: '<path d="m7 9 5-5 5 5M7 15l5 5 5-5"/>',
   arrowUp: '<path d="M12 18.5V5.5m0 0-5 5M12 5.5l5 5"/>',
   pages: '<rect x="3.5" y="5" width="7" height="14" rx="1.6"/><rect x="13.5" y="5" width="7" height="14" rx="1.6"/>',
 };
@@ -167,7 +172,7 @@ const tabStates = new Map<string, FeedTabState>();
 const sectionScrolls = new Map<string, number>();
 
 function tabKey(site: Site, sec: Section): string {
-  return `${site}:${sec}`;
+  return `${site}:${sec}${sec === 'top' ? `:${rankingPeriod}` : ''}`;
 }
 
 // ---------- App State ----------
@@ -214,6 +219,8 @@ let filterOpenMask = 0;
 let filterAppliedExplicitly = false;
 
 let query = '';
+const rankingPeriods = [['15', '昨日'], ['13', '月榜'], ['12', '年榜'], ['11', '总榜']] as const;
+let rankingPeriod = '15';
 let cursor: string | null = null;
 let currentPage = 1;
 let pageHistory = new Map<number, string>();
@@ -463,18 +470,31 @@ function isReaderActive(): boolean {
 }
 
 function isFeedSection(s: Section): boolean {
-  return s === 'front' || s === 'popular' || s === 'watched' || s === 'cloud_favorites';
+  return s === 'front' || s === 'popular' || s === 'top' || s === 'watched' || s === 'cloud_favorites';
 }
 
 function isFeedView(v: View): boolean {
-  return v === 'front' || v === 'popular' || v === 'watched' || v === 'cloud_favorites';
+  return v !== 'reader' && v !== 'detail' && isFeedSection(v);
 }
 
 function feedParam(s: Section): string {
+  if (s === 'top') return `top:${rankingPeriod}`;
   if (s === 'popular') return 'popular';
   if (s === 'watched') return 'watched';
   if (s === 'cloud_favorites') return 'favorites';
   return 'front';
+}
+
+// Keep pagination on the public ranking feed. Only gallery actions use the selected site.
+function routeRankings(data: Catalog, sec: Section, site: Site): Catalog {
+  if (sec !== 'top') return data;
+  for (const gallery of data.galleries) {
+    const url = new URL(gallery.url);
+    if (url.hostname !== 'e-hentai.org' && url.hostname !== 'exhentai.org') continue;
+    url.hostname = site === 'private' ? 'exhentai.org' : 'e-hentai.org';
+    gallery.url = url.href;
+  }
+  return data;
 }
 
 function excludedCatMask(): number {
@@ -654,7 +674,7 @@ async function loadCatalog(
     seq,
     async () => {
       const data = await api.catalog({
-        site: settings.site,
+        site: section === 'top' ? 'public' : settings.site,
         feed: feedParam(section),
         query,
         cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
@@ -663,7 +683,7 @@ async function loadCatalog(
         forceRefresh,
       });
       if (seq !== requestSeq) return;
-      catalog = data;
+      catalog = routeRankings(data, section, settings.site);
       if (data.fav_folders.length > 0) {
         cloudFavSlotsCache = data.fav_folders.map((f) => ({
           slot: f.slot,
@@ -752,7 +772,7 @@ async function goToCatalogPage(rawTarget: number) {
     seq,
     async () => {
       const res = await api.catalogJump({
-        site: settings.site,
+        site: section === 'top' ? 'public' : settings.site,
         feed: feedParam(section),
         query,
         cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
@@ -764,7 +784,7 @@ async function goToCatalogPage(rawTarget: number) {
         lastUrl: curCat.last,
       });
       if (seq !== requestSeq) return;
-      catalog = res.catalog;
+      catalog = routeRankings(res.catalog, section, settings.site);
       currentPage = Math.max(1, res.actual_page);
       cursor = res.catalog.current_url || cursor;
       for (const [p, u] of res.discovered) {
@@ -927,7 +947,7 @@ async function appendNextCatalogPage() {
 
   try {
     const data = await api.catalog({
-      site: targetSite,
+      site: targetSec === 'top' ? 'public' : targetSite,
       feed: feedParam(targetSec),
       query,
       cats: targetSec === 'front' || targetSec === 'watched' ? excludedCatMask() : 0,
@@ -945,6 +965,7 @@ async function appendNextCatalogPage() {
       return;
     }
 
+    routeRankings(data, targetSec, targetSite);
     const seen = new Set(targetCatalog.galleries.map((g) => g.url));
     const newItems = data.galleries.filter((g) => !seen.has(g.url));
     const oldLen = targetCatalog.galleries.length;
@@ -1001,7 +1022,7 @@ async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
     savedScroll = document.querySelector('#content-scroller')?.scrollTop ?? 0;
   }
   detailUrl = url;
-  if (overviewPage === 0) detail = null;
+  if (overviewPage === 0 && (!forceRefresh || detail?.gallery.url !== url)) detail = null;
   view = 'detail';
   await runWithDeferredSkeleton(
     seq,
@@ -1144,6 +1165,7 @@ function openOfflineReader(item: DownloadItem, returnTo: 'downloads' | 'list' = 
     total: item.total,
     page_size: 20,
     tag_groups: [],
+    comments: [],
     previews: {},
     current_overview_page: 0,
     total_overview_pages: 1,
@@ -1578,6 +1600,7 @@ function renderFloatingJumpPopoverHtml(): string {
   if (!floatingJumpOpen) return '';
   const totalPages = estimateTotalPages(catalog);
   return `<form id="floating-jump-form" class="floating-jump-pop" aria-label="跳转至指定页码">
+    <button type="button" class="page-jump-go" data-action="page-first-cat">首页</button>
     <label class="page-jump-label" for="floating-jump-input">跳至</label>
     <input id="floating-jump-input" class="page-jump-input" name="page" type="number" min="1"${totalPages ? ` max="${totalPages}"` : ''} value="${liveVisiblePage}" aria-label="输入目标页码" />
     ${totalPages ? `<span class="page-jump-label">/ ${totalPages}</span>` : ''}
@@ -1598,7 +1621,7 @@ function renderFloatingPager() {
     <div class="floating-pager glass-capsule" role="region" aria-label="页码与浏览控制">
       <button type="button" id="floating-page-btn" class="floating-pager-btn floating-page-trigger" data-action="toggle-floating-jump" aria-expanded="${floatingJumpOpen}" aria-controls="floating-jump-slot" title="点击跳转至指定页码">
         <span id="floating-pager-spinner" class="mini-spinner"${appendingCatalog ? '' : ' hidden'} aria-hidden="true"></span>
-        <span id="floating-page-text">${formatFloatingPageText()}</span>
+        <span id="floating-page-text">${formatFloatingPageText()}</span>${icon('pagePicker', 13)}
       </button>
       <span class="floating-pager-sep" aria-hidden="true"></span>
       <button type="button" class="floating-pager-btn" data-action="switch-to-paged" aria-label="切换为传统分页" title="切换为传统分页模式">${icon('pages', 13)}<span>分页</span></button>
@@ -1665,14 +1688,16 @@ function closeFloatingJumpInPlace(returnFocus = false) {
   }
 }
 
+function catalogPagingHint(): string {
+  return settings.continuous_scroll
+    ? '滚动到底部自动加载下一页，点击右下角页码跳转'
+    : '每次显示一页，使用底部页码栏翻页';
+}
+
 function syncContinuousScrollUiInPlace() {
   syncSegmented('data-continuous-scroll', String(settings.continuous_scroll));
   const desc = document.querySelector<HTMLElement>('#continuous-scroll-desc');
-  if (desc) {
-    desc.textContent = settings.continuous_scroll
-      ? '触底自动无缝加载下一页，右下角浮窗可随时看页码与跳转'
-      : '每页独立展示，底部显示经典页码栏与直达跳转';
-  }
+  if (desc) desc.textContent = catalogPagingHint();
 }
 
 async function setContinuousScrollMode(enabled: boolean) {
@@ -1730,13 +1755,15 @@ function renderCatalogView(): string {
     );
   }
 
-  const favSwitch = section === 'cloud_favorites' ? renderFavTabSwitch('cloud_favorites') : '';
+  const sourceSwitch = section === 'top'
+    ? renderSegmentedGroup('排行周期', 'data-ranking-period', rankingPeriod, rankingPeriods)
+    : section === 'cloud_favorites' ? renderFavTabSwitch('cloud_favorites') : '';
 
-  const showStrip = Boolean(favSwitch || pills.length > 0);
+  const showStrip = Boolean(sourceSwitch || pills.length > 0);
   const stripHtml = showStrip
     ? `<div class="view-strip">
         <div class="view-strip-meta">
-          ${favSwitch}
+          ${sourceSwitch}
           ${pills.join('')}
         </div>
         ${catalog?.total_results ? `<span class="view-strip-meta">${catalog.total_results.toLocaleString()} 部</span>` : ''}
@@ -1792,6 +1819,22 @@ function renderCatalogView(): string {
   }
 
   return `${stripHtml}${folderBarHtml}${renderCards(catalog.galleries, 16, section === 'cloud_favorites' ? 'cloud-fav' : false)}${settings.continuous_scroll ? renderCatalogSentinel() : renderPagination()}`;
+}
+
+function renderCloudButton(d: Detail): string {
+  const saved = session.logged_in && d.cloud_fav_slot !== null;
+  const title = saved ? `管理云端收藏 · ${d.cloud_fav_name}` : '添加到云端收藏';
+  return `<button type="button" class="btn${saved ? ' fav-active' : ''}" data-action="open-cloud-fav"
+    title="${esc(title)}">${icon(saved ? 'cloudDone' : 'cloud', 15)}<span>${saved ? '已存云端' : '云端收藏'}</span></button>`;
+}
+
+function updateCloudButton(url: string, slot: number | null, name: string) {
+  if (!detail || detail.gallery.url !== url) return;
+  detail.cloud_fav_slot = slot;
+  detail.cloud_fav_name = name;
+  if (view !== 'detail') return;
+  const button = document.querySelector<HTMLButtonElement>('[data-action="open-cloud-fav"]');
+  if (button) button.outerHTML = renderCloudButton(detail);
 }
 
 function renderDetailView(): string {
@@ -1873,11 +1916,7 @@ function renderDetailView(): string {
         </div>
         <div class="actions detail-actions-primary">
           ${d.total > 0 ? `<button type="button" class="btn prominent" data-read-page="${resumePage}">${icon('book', 15)}<span>${resumePage > 1 ? `继续阅读 · 第 ${resumePage} 页` : '开始阅读'}</span></button>` : ''}
-          <button type="button" class="btn${d.cloud_fav_slot !== null ? ' fav-active' : ''}" data-action="open-cloud-fav" title="${d.cloud_fav_slot !== null ? '管理云端收藏分类与备注' : '添加到 E-Hentai 云端收藏'}">${
-            d.cloud_fav_slot !== null
-              ? `<span class="card-cat-dot" style="background:${favSlotColor(d.cloud_fav_slot)}"></span><span>${esc(d.cloud_fav_name || '已云端收藏')}</span>`
-              : `${icon('cloud', 15)}<span>云端收藏</span>`
-          }</button>
+          ${renderCloudButton(d)}
           ${d.total > 0 ? dlButton : ''}
           ${d.total > 0 ? `<button type="button" class="btn" data-action="open-archive-modal" title="通过 E-Hentai 官方归档直接下载整本原图压缩包">${icon('archive', 14)}<span>官方原包</span></button>` : ''}
         </div>
@@ -1885,6 +1924,7 @@ function renderDetailView(): string {
           ${resumePage > 1 ? `<button type="button" class="btn plain" data-read-page="1">从第 1 页读</button>` : ''}
           <button type="button" class="btn plain${entry?.favorite ? ' fav-active' : ''}" data-action="toggle-favorite" title="仅保存在本机，支持离线查看">${icon('bookmark', 13)}<span>${entry?.favorite ? '已本地收藏' : '本地收藏'}</span></button>
           ${dl && dl.completed > 0 ? `<button type="button" class="btn plain" data-action="export-zip" data-gid="${g.gid}">${icon('archive', 13)}<span>导出压缩包</span></button>` : ''}
+          <button type="button" class="btn plain" data-action="refresh-detail">${icon('refresh', 13)}<span>刷新详情</span></button>
           <button type="button" class="btn plain" data-action="share-detail">${icon('share', 13)}<span>分享</span></button>
           <button type="button" class="btn plain" data-open-external="${esc(g.url)}">${icon('globe', 13)}<span>在浏览器打开</span></button>
         </div>
@@ -1911,6 +1951,14 @@ function renderDetailView(): string {
           .join('')}
       </div>
     </section>` : ''}
+
+    ${d.comments.length ? `<details class="detail-section gallery-comments">
+      <summary>评论 · ${d.comments.length}</summary>
+      ${d.comments.map((comment) => `<article>
+        <strong>${esc(comment.author || '匿名')}</strong> <span>${esc(comment.posted)}</span>
+        <p>${esc(comment.body)}</p>
+      </article>`).join('')}
+    </details>` : ''}
 
     <section class="detail-section">
       <div class="detail-section-head">
@@ -2148,17 +2196,13 @@ function renderSettingsView(): string {
           <div class="inset-row">
             <div class="row-copy">
               <span class="row-title">列表浏览方式</span>
-              <span class="row-desc" id="continuous-scroll-desc">${
-                settings.continuous_scroll
-                  ? '触底自动无缝加载下一页，右下角浮窗可随时看页码与跳转'
-                  : '每页独立展示，底部显示经典页码栏与直达跳转'
-              }</span>
+              <span class="row-desc" id="continuous-scroll-desc">${catalogPagingHint()}</span>
             </div>
             ${renderSegmentedGroup('列表浏览方式', 'data-continuous-scroll', String(settings.continuous_scroll), [['true', '连续滚动'], ['false', '传统分页']])}
           </div>
           <div class="inset-row">
             <div class="row-copy">
-              <span class="row-title">图片画质与原图保护</span>
+              <span class="row-title">图片画质</span>
               <span class="row-desc" id="quality-desc">${esc(imageQualityDesc(settings.image_quality))}</span>
             </div>
             ${renderSegmentedGroup('图片画质', 'data-quality-choice', settings.image_quality, [['standard', '标准'], ['prefer_original', '优先原图'], ['strict_original', '严格原图']])}
@@ -2166,11 +2210,11 @@ function renderSettingsView(): string {
           <div class="inset-row">
             <div class="row-copy">
               <label class="row-title" for="s-reader-mode">默认阅读与缩放</label>
-              <span class="row-desc">阅读器顶部胶囊内也可随时切换</span>
+              <span class="row-desc">也可在阅读器顶部调整</span>
             </div>
             <div class="actions">
               <select id="s-reader-mode" name="reader_mode" class="ui-select w-md">${renderSelectOptions(READER_MODE_OPTIONS, settings.reader_mode)}</select>
-              <select id="s-fit-mode" name="fit_mode" class="ui-select w-sm">${renderSelectOptions(FIT_MODE_OPTIONS, settings.fit_mode)}</select>
+              <select id="s-fit-mode" aria-label="画面适配" name="fit_mode" class="ui-select w-sm">${renderSelectOptions(FIT_MODE_OPTIONS, settings.fit_mode)}</select>
             </div>
           </div>
           <div class="inset-row">
@@ -2196,24 +2240,26 @@ function renderSettingsView(): string {
           <div class="inset-row">
             <div class="row-copy">
               <label class="row-title" for="s-disk-cap">磁盘缓存上限</label>
-              <span class="row-desc">超限时自动 LRU 清理，不影响离线下载</span>
+              <span class="row-desc">超限时清理最久未使用的图片，保留离线下载</span>
             </div>
             <select id="s-disk-cap" name="cache_limit_mb" class="ui-select w-md">${renderSelectOptions(DISK_CAP_OPTIONS, settings.cache_limit_mb)}</select>
           </div>
           <div class="inset-row">
             <div class="row-copy">
               <label class="row-title" for="s-mem-cap">内存缓存上限</label>
-              <span class="row-desc">封面与阅读页热缓存，二次访问即开</span>
+              <span class="row-desc">用于加快再次打开封面和阅读页的速度</span>
             </div>
             <select id="s-mem-cap" name="mem_cache_mb" class="ui-select w-md">${renderSelectOptions(MEM_CAP_OPTIONS, settings.mem_cache_mb)}</select>
           </div>
           <div class="inset-row">
             <div class="row-copy">
-              <label class="row-title" for="s-preload">预加载页数 / 并发数</label>
-              <span class="row-desc">阅读翻页预热与离线下载并发拉取</span>
+              <span class="row-title">预读与下载</span>
+              <span class="row-desc">预读设为 0 可关闭。并发越高，占用带宽越多。</span>
             </div>
             <div class="actions">
+              <label for="s-preload">预读页数</label>
               <input id="s-preload" name="preload_count" class="field-control narrow" type="number" min="0" max="15" value="${settings.preload_count}" aria-label="预加载页数" title="预加载页数 (0-15)" />
+              <label for="s-conc">下载并发</label>
               <input id="s-conc" name="concurrency" class="field-control narrow" type="number" min="1" max="10" value="${settings.concurrency}" aria-label="并发线程数" title="并发线程数 (1-10)" />
             </div>
           </div>
@@ -2713,6 +2759,7 @@ async function openCloudFavModal(
     cloudFavSlotsCache = opts.slots;
     cloudFavDialog.loading = false;
     cloudFavDialog.options = opts;
+    updateCloudButton(galleryUrl, opts.current_slot, opts.slots.find((s) => s.slot === opts.current_slot)?.name ?? '');
     if (!cloudFavDialog.userPickedSlot) {
       cloudFavDialog.selectedSlot = opts.current_slot ?? opts.default_slot;
     }
@@ -2749,10 +2796,7 @@ async function submitCloudFavUpdate(remove: boolean) {
       note: remove ? '' : st.note,
       slotName: chosenName,
     });
-    if (detail && detail.gallery.url === targetUrl) {
-      detail.cloud_fav_slot = res.cloud_fav_slot;
-      detail.cloud_fav_name = res.cloud_fav_name;
-    }
+    updateCloudButton(targetUrl, res.cloud_fav_slot, res.cloud_fav_name);
     // Clear cached cloud_favorites tab states so counts and list stay fresh
     tabStates.delete(tabKey('public', 'cloud_favorites'));
     tabStates.delete(tabKey('private', 'cloud_favorites'));
@@ -2766,8 +2810,6 @@ async function submitCloudFavUpdate(remove: boolean) {
     );
     if (view === 'cloud_favorites') {
       void loadCatalog(cursor, true, currentPage);
-    } else if (view === 'detail') {
-      renderShell(false, false);
     }
   } catch (e) {
     if (seq === cloudFavSeq && cloudFavDialog) {
@@ -3110,7 +3152,7 @@ function renderShell(restoreScroll = false, animate = false) {
 
   const sidebarHtml = `<button type="button" class="account-header" data-action="open-settings"${view === 'settings' ? ' aria-current="page"' : ''} title="${esc(acctTooltip)}">
         <span class="account-avatar${session.logged_in ? '' : ' guest'}" aria-hidden="true">
-          <img class="account-avatar-img" src="${appLogoUrl}" alt="" draggable="false" />
+          ${icon('account', 18)}
           <span class="account-status-dot${dotClass ? ` ${dotClass}` : ''}"></span>
         </span>
         <span class="account-meta">
@@ -3944,7 +3986,7 @@ app.addEventListener('submit', async (event) => {
     }
     saveTabState();
     query = raw;
-    if (!isFeedSection(section) || section === 'popular') section = 'front';
+    if (!isFeedSection(section) || section === 'popular' || section === 'top') section = 'front';
     void loadCatalog(null, false, 1);
   } else if (form.id === 'page-jump-form' || form.id === 'floating-jump-form') {
     const num = Number(fd.get('page'));
@@ -4138,6 +4180,23 @@ app.addEventListener('click', async (event) => {
     reloadReaderPage(Number(button.dataset.reloadSpecific));
     return;
   }
+  if (button.dataset.rankingPeriod && section === 'top') {
+    const period = button.dataset.rankingPeriod;
+    if (period === rankingPeriod || !rankingPeriods.some(([id]) => id === period)) return;
+    saveTabState();
+    rankingPeriod = period;
+    if (restoreTabState(settings.site, section)) {
+      ++requestSeq;
+      clearSkeletonTimer();
+      loading = false;
+      errorText = '';
+      renderShell(true, false);
+    } else {
+      resetFeedState(section, true);
+      void loadCatalog();
+    }
+    return;
+  }
   if (button.dataset.favTab) {
     const chosen = button.dataset.favTab as 'cloud_favorites' | 'favorites';
     preferredFavSection = chosen;
@@ -4298,6 +4357,7 @@ app.addEventListener('click', async (event) => {
       void appendNextCatalogPage();
       break;
     case 'page-first-cat':
+      if (floatingJumpOpen) closeFloatingJumpInPlace();
       void goToCatalogPage(1);
       break;
     case 'page-prev-cat':
@@ -4315,6 +4375,9 @@ app.addEventListener('click', async (event) => {
       break;
     case 'back-list':
       returnFromDetail();
+      break;
+    case 'refresh-detail':
+      if (detail && !loading) void openDetail(detail.gallery.url, detail.current_overview_page, true);
       break;
     case 'retry-detail':
       void openDetail(detailUrl, 0, true);

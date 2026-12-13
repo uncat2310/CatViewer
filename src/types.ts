@@ -83,6 +83,7 @@ export interface Detail {
   total: number;
   page_size: number;
   tag_groups: TagGroup[];
+  comments: Array<{ author: string; posted: string; body: string }>;
   previews: Record<string, PreviewItem>;
   current_overview_page: number;
   total_overview_pages: number;
@@ -217,6 +218,7 @@ export interface CacheStats {
 export type Section =
   | 'front'
   | 'popular'
+  | 'top'
   | 'watched'
   | 'cloud_favorites'
   | 'favorites'

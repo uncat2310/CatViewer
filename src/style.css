@@ -315,19 +315,9 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   display: grid;
   place-items: center;
   flex: none;
-  transition: opacity 0.14s, filter 0.14s;
+  color: var(--accent);
 }
-.account-avatar-img {
-  width: 100%;
-  height: 100%;
-  border-radius: 9px;
-  object-fit: cover;
-  display: block;
-}
-.account-avatar.guest .account-avatar-img {
-  opacity: 0.72;
-  filter: saturate(0.45);
-}
+.account-avatar.guest { color: var(--secondary); }
 
 .account-status-dot {
   position: absolute;
@@ -1741,6 +1731,13 @@ body:has(.floating-pager-wrap) .status-toast {
   margin-bottom: 12px;
 }
 .detail-section-head h2 { font-size: 15.5px; font-weight: 600; letter-spacing: -0.015em; }
+
+.gallery-comments { padding-top: 8px; overflow-wrap: anywhere; }
+.gallery-comments summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.gallery-comments summary:hover { color: var(--accent); }
+.gallery-comments article { padding: 12px 0; border-top: 1px solid var(--sep); }
+.gallery-comments article span { margin-left: 6px; font-size: 12px; color: var(--secondary); }
+.gallery-comments p { margin-top: 6px; line-height: 1.6; user-select: text; }
 
 .tag-groups { display: grid; gap: 10px; }
 .tag-group-row { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; align-items: baseline; }

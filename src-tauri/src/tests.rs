@@ -5,6 +5,15 @@ use crate::gallery::{
 use url::Url;
 
 #[test]
+fn rankings_use_the_public_feed_without_forwarding_search_or_filters() {
+    for period in ["11", "12", "13", "15"] {
+        let feed = format!("top:{period}");
+        let url = crate::build_feed_base_url(crate::PRIVATE, Some(&feed), "query", Some(1), None);
+        assert_eq!(url.as_str(), format!("https://e-hentai.org/toplist.php?tl={period}"));
+    }
+}
+
+#[test]
 fn accepts_hath_and_direct_ip_image_urls() {
     assert!(image_url(
         &Url::parse("https://abc123.hath.network:12345/h/xyz/keystamp=1/test.jpg").unwrap()
@@ -527,6 +536,24 @@ fn updater_handles_android_only_draft_and_windows_releases() {
     assert_eq!(rel_only.tag_name, "v2.5.0");
     assert!(asset_only.is_none());
     assert!(!(asset_only.is_some() && is_newer_version("2.1.3", "2.5.0")));
+}
+
+#[test]
+fn detail_comments_are_plain_text_and_support_legacy_snapshots() {
+    let base = Url::parse("https://e-hentai.org/g/101/abcdef1234/").unwrap();
+    let source = r#"<h1 id="gn">Sample</h1><div id="gdd"><table><tr><td>Length:</td><td>12 pages</td></tr></table></div>
+        <div id="cdiv"><div class="c1"><div class="c3">Posted on 12 May by <a>Alice</a></div>
+        <div class="c6">A &amp; <b>B</b></div></div><div class="c6"></div><div class="c6">Second</div></div>"#;
+    let detail = parse_detail(&base, source, 0).unwrap();
+    assert_eq!(detail.comments.len(), 2);
+    assert_eq!(detail.comments[0].body, "A & B");
+    assert_eq!(detail.comments[0].author, "Alice");
+    assert_eq!(detail.comments[0].posted, "12 May");
+    assert_eq!(detail.comments[1].author, "");
+    let mut legacy = serde_json::to_value(detail).unwrap();
+    legacy.as_object_mut().unwrap().remove("comments");
+    let restored: crate::gallery::Detail = serde_json::from_value(legacy).unwrap();
+    assert!(restored.comments.is_empty());
 }
 
 #[test]

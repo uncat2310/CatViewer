@@ -91,6 +91,12 @@ struct GalleryDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button {
+                        Task { await loadDetail(overview: overviewPage, forceFresh: true) }
+                    } label: {
+                        Label("刷新详情", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(detailState.busy)
                     if savedProgress > 1 {
                         Button {
                             appState.openReader(gallery: gallery, page: 1)
@@ -538,6 +544,7 @@ struct GalleryDetailView: View {
                 fresh: forceFresh || shownCached != nil
             )
             guard !Task.isCancelled else { return }
+            if forceFresh { confirmedFavorite = nil }
             detailState = LoadState(value: freshDetail)
             if overview == 0 && shownCached == nil {
                 warmReadingStart(freshDetail.gallery)

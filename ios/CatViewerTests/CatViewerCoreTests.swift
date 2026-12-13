@@ -3,6 +3,23 @@ import XCTest
 
 final class CatViewerCoreTests: XCTestCase {
 
+    func testConcurrentCoverLoadsReuseDecodedImage() async throws {
+        let cache = ImageCache()
+        let url = "https://example.invalid/\(UUID().uuidString)"
+        let file = cache.coverDirectory.appendingPathComponent("\(sha256Hex(url)).img")
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        try XCTUnwrap(Data(base64Encoded: png)).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let network = NetworkClient()
+        let session = Session()
+        async let warm = cache.loadCover(urlString: url, network: network, session: session, priority: .utility)
+        async let visible = cache.loadCover(urlString: url, network: network, session: session)
+        let (first, second) = await (warm, visible)
+        XCTAssertNotNil(first)
+        XCTAssertTrue(first === second)
+        XCTAssertTrue(cache.cachedCover(urlString: url, maxPixelSize: 240) === first)
+    }
+
     func testHTMLDocumentEntitiesAndLineBreaks() {
         let html = #"""
         <div id="root">
@@ -15,6 +32,19 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(doc.first(class: "lead")?.text, "Cats & Dogs '2026' あ")
         XCTAssertEqual(doc.first(class: "c6")?.textWithLineBreaks, "Line 1\nLine 2\nLine 3")
         XCTAssertFalse(doc.text.contains("ignored"))
+    }
+
+    func testRankingKeepsPublicFeedButUsesSelectedGallerySite() {
+        let request = CatalogRequest(site: .private, channel: .top)
+        XCTAssertEqual(request.url().host, Site.public.host)
+        let item = Gallery(url: "https://e-hentai.org/g/123/abcdef1234/", title: "Sample", pages: 226)
+        let ranked = item.forRanking(on: request.site)
+        XCTAssertEqual(ranked.url, "https://exhentai.org/g/123/abcdef1234/")
+        XCTAssertEqual(ranked.key, "exhentai.org_123")
+        XCTAssertEqual(ranked.pages, 226)
+        XCTAssertEqual(ranked.forRanking(on: .public), item)
+        XCTAssertEqual(item.forRanking(on: nil), item)
+        XCTAssertEqual(favoriteEndpoint(for: ranked)?.host, Site.private.host)
     }
 
     func testGalleryAddressValidation() {

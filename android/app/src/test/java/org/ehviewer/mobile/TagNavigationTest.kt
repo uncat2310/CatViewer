@@ -5,6 +5,57 @@ import org.junit.Test
 
 class TagNavigationTest {
     @Test
+    fun lensFollowsFractionalMotionAndStaysWithinTheDock() {
+        assertEquals(0f, dockLensPosition(1f, 400, false), 0.001f)
+        assertEquals(0.5f, dockLensPosition(100f, 400, false), 0.001f)
+        assertEquals(0.75f, dockLensPosition(125f, 400, false), 0.001f)
+        assertEquals(1.5f, dockLensPosition(200f, 400, false), 0.001f)
+        assertEquals(2.5f, dockLensPosition(100f, 400, true), 0.001f)
+        assertEquals(3f, dockLensPosition(399f, 400, false), 0.001f)
+    }
+
+    @Test
+    fun dockDragUsesActualWidthAndCancelsOutside() {
+        assertEquals(Section.Browse, dockDestination(0f, 400, false))
+        assertEquals(Section.Library, dockDestination(100f, 400, false))
+        assertEquals(Section.Downloads, dockDestination(299f, 400, false))
+        assertEquals(Section.Settings, dockDestination(399f, 400, false))
+        assertEquals(Section.Settings, dockDestination(0f, 400, true))
+        assertEquals(null, dockDestination(-1f, 400, false))
+        assertEquals(null, dockDestination(400f, 400, false))
+    }
+
+    @Test
+    fun navigationFitsTheAvailableWindow() {
+        assertEquals(CatalogNavigation.Dock, catalogNavigation(599f, 960f))
+        assertEquals(CatalogNavigation.Bar, catalogNavigation(600f, 960f))
+        assertEquals(CatalogNavigation.Bar, catalogNavigation(839f, 900f))
+        assertEquals(CatalogNavigation.Rail, catalogNavigation(840f, 600f))
+        assertEquals(CatalogNavigation.Dock, catalogNavigation(920f, 380f))
+    }
+
+    @Test
+    fun loadedPageJumpsAccountForHeadersAndResumeCard() {
+        val pages = listOf(PageBoundary(0, 2), PageBoundary(25, 3))
+        assertEquals(26, loadedPageIndex(pages, 3, 1))
+        assertEquals(27, loadedPageIndex(pages, 3, 2))
+        assertEquals(null, loadedPageIndex(pages, 1, 1))
+    }
+
+    @Test
+    fun rankingRoutesGalleryWithoutChangingFeedOrToken() {
+        val request = CatalogRequest(Site.Private, Channel.Top)
+        assertEquals(Site.Public.host, request.url().host)
+        val item = Gallery("https://e-hentai.org/g/123/abcdef1234/", "Sample", pages = 226)
+        val ranked = item.forRanking(request.site)
+        assertEquals("https://exhentai.org/g/123/abcdef1234/", ranked.url)
+        assertEquals("exhentai.org_123", ranked.key)
+        assertEquals(226, ranked.pages)
+        assertEquals(item, ranked.forRanking(Site.Public))
+        assertEquals(item, item.forRanking(null))
+    }
+
+    @Test
     fun pushCappedPreservesLifoOrderAndEnforcesMaximumDepth() {
         var stack = emptyList<String>()
         stack = pushCapped(stack, "gallery-1", maxSize = 3)
@@ -20,10 +71,10 @@ class TagNavigationTest {
 
     @Test
     fun versionBumpIsRecognizedAsNewerForOtaUpgrade() {
-        assertEquals("2.1.13", CURRENT_APP_VERSION)
+        assertEquals("2.1.14", CURRENT_APP_VERSION)
         assertEquals(true, isNewerVersion("2.1.8", "v2.1.9"))
-        assertEquals(true, isNewerVersion("2.1.10", "v2.1.13"))
-        assertEquals(false, isNewerVersion("2.1.13", "2.1.13"))
+        assertEquals(true, isNewerVersion("2.1.13", "v2.1.14"))
+        assertEquals(false, isNewerVersion("2.1.14", "2.1.14"))
     }
 
     @Test

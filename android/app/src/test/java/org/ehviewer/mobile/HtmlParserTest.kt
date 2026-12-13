@@ -17,6 +17,15 @@ class HtmlParserTest {
     }
 
     private val base = "https://e-hentai.org/".toHttpUrl()
+    @Test
+    fun detailReadsPersonalCloudStatusIndependentlyOfTotalCount() {
+        val base = "<h1 id='gn'>Sample</h1><span id='favcount'>45 times</span>"
+        fun saved(label: String) = HtmlParser.detail(gallery, "$base<a id='favoritelink'>$label</a>").isCloudFavorite
+        assertEquals(false, saved(""))
+        assertEquals(false, saved(" Add to Favorites "))
+        assertEquals(true, saved("精选"))
+    }
+
     private val gallery = "https://e-hentai.org/g/1234/aa001122bb/".toHttpUrl()
 
     @Test fun rankingAlwaysUsesThePublicEndpoint() {
