@@ -44,7 +44,7 @@ struct SemVer: Equatable, Comparable, Sendable {
 
 enum AppUpdater {
     static let currentVersion: String = {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.9"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.10"
     }()
 
     static let releasesAPIURL = URL(string: "https://api.github.com/repos/uncat2310/CatViewer/releases/latest")!

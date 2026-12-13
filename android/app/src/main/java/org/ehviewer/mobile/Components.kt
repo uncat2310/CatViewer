@@ -710,6 +710,7 @@ fun ReaderToggleRows(
     InsetDivider()
     InsetRow(
         title = statusTitle,
+        subtitle = "隐藏控制栏后在右下角显示页码，轻点可跳页",
         trailing = {
             Switch(
                 checked = prefs.showReaderStatus,

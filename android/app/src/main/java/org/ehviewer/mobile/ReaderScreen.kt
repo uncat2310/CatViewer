@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -15,6 +16,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -97,7 +99,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -121,6 +122,7 @@ import coil.compose.AsyncImage
 import coil.imageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -302,36 +304,22 @@ fun ReaderScreen(
                         )
                     }
                 }
-            } else {
+            } else if (prefs.pageTurn == PageTurnStyle.Slide) {
                 val pageCount = readerSpreadCount(total, stride)
                 val pager = rememberPagerState(initialPage = readerSpreadIndex(initial, total, stride)) { pageCount }
-                val pageTurn = prefs.pageTurn
-                val curlShadowBrush = remember(rtl) {
-                    Brush.horizontalGradient(
-                        if (rtl) listOf(Color.Black.copy(alpha = 0.30f), Color.Black)
-                        else listOf(Color.Black, Color.Black.copy(alpha = 0.30f))
-                    )
-                }
-                val curlFoldBrush = remember(rtl) {
-                    Brush.horizontalGradient(
-                        if (rtl) listOf(Color.Black, Color.Transparent)
-                        else listOf(Color.Transparent, Color.Black)
-                    )
-                }
                 LaunchedEffect(target.sequence) {
                     val index = readerSpreadIndex(target.page, total, stride)
                     if (target.sequence != initialJumpSequence) {
                         images.present(target.page)
                         try {
                             if (pager.currentPage != index) {
-                                val animateSingle = pageTurn != PageTurnStyle.None &&
+                                val animateSingle =
                                     kotlin.math.abs(index - pager.currentPage) == 1 &&
-                                    android.animation.ValueAnimator.areAnimatorsEnabled()
+                                        android.animation.ValueAnimator.areAnimatorsEnabled()
                                 if (animateSingle) {
-                                    val durationMs = if (pageTurn == PageTurnStyle.Curl) 245 else 200
                                     pager.animateScrollToPage(
                                         index,
-                                        animationSpec = tween(durationMs, easing = FastOutSlowInEasing)
+                                        animationSpec = tween(200, easing = FastOutSlowInEasing)
                                     )
                                 } else {
                                     pager.scrollToPage(index)
@@ -357,88 +345,9 @@ fun ReaderScreen(
                     beyondViewportPageCount = 2
                 ) { index ->
                     val ordered = readerSpreadPages(index, total, stride, rtl)
-                    val transitionModifier = when (pageTurn) {
-                        PageTurnStyle.Curl -> Modifier
-                            .zIndex(-index.toFloat())
-                            .graphicsLayer {
-                                val rawOffset = pager.getOffsetDistanceInPages(index)
-                                cameraDistance = 16f * this.density
-                                when {
-                                    // Hide offscreen beyondViewport pages completely so page N+2 never bleeds onto screen!
-                                    rawOffset <= -1f || rawOffset >= 1f -> {
-                                        alpha = 0f
-                                        translationX = 0f
-                                        rotationY = 0f
-                                    }
-                                    rawOffset < 0f -> {
-                                        val progress = -rawOffset
-                                        translationX = if (rtl) -progress * size.width else progress * size.width
-                                        transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
-                                        rotationY = if (rtl) progress * 88f else -progress * 88f
-                                        alpha = if (progress > 0.86f) ((1f - progress) / 0.14f).coerceIn(0f, 1f) else 1f
-                                    }
-                                    rawOffset > 0f -> {
-                                        translationX = if (rtl) rawOffset * size.width else -rawOffset * size.width
-                                        rotationY = 0f
-                                        alpha = 1f
-                                    }
-                                    else -> {
-                                        translationX = 0f
-                                        rotationY = 0f
-                                        alpha = 1f
-                                    }
-                                }
-                            }
-                            .drawWithContent {
-                                drawContent()
-                                val rawOffset = pager.getOffsetDistanceInPages(index)
-                                if (rawOffset > 0.001f && rawOffset < 1f) {
-                                    drawRect(brush = curlShadowBrush, alpha = (rawOffset * 0.40f).coerceIn(0f, 0.40f))
-                                } else if (rawOffset < -0.001f && rawOffset > -1f) {
-                                    drawRect(brush = curlFoldBrush, alpha = (-rawOffset * 0.22f).coerceIn(0f, 0.22f))
-                                }
-                            }
-                        PageTurnStyle.Cover -> Modifier
-                            .zIndex(-index.toFloat())
-                            .graphicsLayer {
-                                val rawOffset = pager.getOffsetDistanceInPages(index)
-                                when {
-                                    // Hide offscreen beyondViewport pages so page N+2 never bleeds over page N+1!
-                                    rawOffset <= -1f || rawOffset >= 1f -> {
-                                        alpha = 0f
-                                        translationX = 0f
-                                        scaleX = 1f
-                                        scaleY = 1f
-                                    }
-                                    rawOffset > 0f -> {
-                                        translationX = if (rtl) rawOffset * size.width else -rawOffset * size.width
-                                        val scale = 1f - 0.03f * rawOffset
-                                        scaleX = scale
-                                        scaleY = scale
-                                        alpha = 1f
-                                    }
-                                    else -> {
-                                        translationX = 0f
-                                        scaleX = 1f
-                                        scaleY = 1f
-                                        alpha = 1f
-                                    }
-                                }
-                            }
-                            .drawWithContent {
-                                drawContent()
-                                val rawOffset = pager.getOffsetDistanceInPages(index)
-                                if (rawOffset > 0.001f && rawOffset < 1f) {
-                                    drawRect(color = Color.Black, alpha = (rawOffset * 0.22f).coerceIn(0f, 0.22f))
-                                }
-                            }
-                        PageTurnStyle.Slide, PageTurnStyle.None -> Modifier
-                    }
-                    // transitionModifier MUST precede .background(rc.canvas) so the canvas rotates/slides with the page!
                     Row(
                         Modifier
                             .fillMaxSize()
-                            .then(transitionModifier)
                             .background(rc.canvas),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
@@ -467,29 +376,56 @@ fun ReaderScreen(
                         }
                     }
                 }
+            } else {
+                DeterministicPageTurnCanvas(
+                    pageTurn = prefs.pageTurn,
+                    total = total,
+                    stride = stride,
+                    rtl = rtl,
+                    initialPage = initial,
+                    current = current,
+                    target = target,
+                    initialJumpSequence = initialJumpSequence,
+                    images = images,
+                    decode = decode,
+                    tapZoneEnabled = prefs.tapZoneFlip,
+                    canvasColor = rc.canvas,
+                    onVisible = onVisible,
+                    onToggleControls = { controls = !controls },
+                    onStepDelta = stepDelta,
+                    onDisplayed = { number, file ->
+                        if (current == number) {
+                            visibleFile = file
+                            vm.recordPage(gallery, number)
+                        }
+                    }
+                )
             }
         }
 
-        // Minimal ambient page indicator when HUD is hidden
+        // Interactive ambient page badge when HUD is hidden (tapping opens page jump dialog)
         AnimatedVisibility(
             visible = !controls && prefs.showReaderStatus,
             enter = fadeIn(tween(animMs)),
             exit = fadeOut(tween(animMs)),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .windowInsetsPadding(layerInsets)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             Surface(
+                onClick = { jumpDialog = true },
                 shape = RoundedCornerShape(999.dp),
                 color = rc.statusBg,
-                border = BorderStroke(0.5.dp, rc.controlBorder)
+                border = BorderStroke(0.5.dp, rc.controlBorder),
+                shadowElevation = 2.dp
             ) {
                 Text(
                     "$current / $total",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = colors.onSurface.copy(alpha = 0.88f),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = colors.onSurface.copy(alpha = 0.92f),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }
@@ -805,6 +741,363 @@ private fun clampZoomOffset(raw: Offset, zoom: Float, width: Float, height: Floa
     return Offset(raw.x.coerceIn(-maxX, maxX), raw.y.coerceIn(-maxY, maxY))
 }
 
+/**
+ * Deterministic 2-layer page-turn canvas for Curl, Cover, and None styles.
+ * Guarantees strict bottom-to-top z-order (unlike HorizontalPager, where later pages always draw on top)
+ * and prevents half-turned stuck states on rapid taps or interrupted drags.
+ */
+@Composable
+private fun DeterministicPageTurnCanvas(
+    pageTurn: PageTurnStyle,
+    total: Int,
+    stride: Int,
+    rtl: Boolean,
+    initialPage: Int,
+    current: Int,
+    target: Jump,
+    initialJumpSequence: Int,
+    images: ReaderPageWindow,
+    decode: PageDecodeSize,
+    tapZoneEnabled: Boolean,
+    canvasColor: Color,
+    onVisible: (Int) -> Unit,
+    onToggleControls: () -> Unit,
+    onStepDelta: (Int) -> Unit,
+    onDisplayed: (Int, File) -> Unit
+) {
+    val pageCount = readerSpreadCount(total, stride)
+    var settledIdx by remember(total, stride) {
+        mutableIntStateOf(readerSpreadIndex(initialPage, total, stride))
+    }
+    var dragDirection by remember(total, stride) { mutableIntStateOf(0) }
+    val progress = remember(total, stride) { Animatable(0f) }
+    val zoomedPages = remember { mutableSetOf<Int>() }
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+
+    val curlShadowBrush = remember(rtl) {
+        Brush.horizontalGradient(
+            if (rtl) listOf(Color.Black.copy(alpha = 0.28f), Color.Black)
+            else listOf(Color.Black, Color.Black.copy(alpha = 0.28f))
+        )
+    }
+    val curlFoldBrush = remember(rtl) {
+        Brush.horizontalGradient(
+            if (rtl) listOf(Color.Black, Color.Transparent)
+            else listOf(Color.Transparent, Color.Black)
+        )
+    }
+    val coverEdgeShadowBrush = remember(rtl) {
+        Brush.horizontalGradient(
+            if (rtl) listOf(Color.Black.copy(alpha = 0.32f), Color.Transparent)
+            else listOf(Color.Transparent, Color.Black.copy(alpha = 0.32f))
+        )
+    }
+
+    val latestOnVisible by rememberUpdatedState(onVisible)
+    val latestPageTurn by rememberUpdatedState(pageTurn)
+    val latestRtl by rememberUpdatedState(rtl)
+
+    fun commitSpread(destIdx: Int, explicitPage: Int? = null) {
+        val clamped = destIdx.coerceIn(0, pageCount - 1)
+        settledIdx = clamped
+        dragDirection = 0
+        zoomedPages.clear()
+        val destPage = explicitPage ?: readerSpreadPages(clamped, total, stride, rtl = false).first()
+        latestOnVisible(destPage)
+    }
+
+    LaunchedEffect(target.sequence) {
+        if (target.sequence == initialJumpSequence) return@LaunchedEffect
+        val destIdx = readerSpreadIndex(target.page, total, stride)
+        images.present(target.page)
+        settleJob?.cancel()
+        settleJob = null
+        val diff = destIdx - settledIdx
+        val animEnabled = android.animation.ValueAnimator.areAnimatorsEnabled()
+        if (diff == 0 || latestPageTurn == PageTurnStyle.None || kotlin.math.abs(diff) != 1 || !animEnabled) {
+            progress.snapTo(0f)
+            commitSpread(destIdx, target.page)
+        } else {
+            dragDirection = diff
+            try {
+                progress.snapTo(0f)
+                val durationMs = if (latestPageTurn == PageTurnStyle.Curl) 240 else 200
+                progress.animateTo(1f, tween(durationMs, easing = FastOutSlowInEasing))
+            } finally {
+                withContext(NonCancellable) {
+                    progress.snapTo(0f)
+                    commitSpread(destIdx, target.page)
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun SpreadLayer(spreadIdx: Int, modifier: Modifier) {
+        val ordered = readerSpreadPages(spreadIdx, total, stride, rtl)
+        Row(
+            modifier
+                .fillMaxSize()
+                .background(canvasColor),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ordered.forEachIndexed { slotIndex, number ->
+                PageImage(
+                    number = number,
+                    images = images,
+                    decode = decode,
+                    active = spreadIdx == settledIdx && current == number,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    scrolling = false,
+                    tapZoneEnabled = tapZoneEnabled,
+                    slotIndex = slotIndex,
+                    slotCount = ordered.size,
+                    onToggleControls = onToggleControls,
+                    onTapLeft = { onStepDelta(if (rtl) 1 else -1) },
+                    onTapRight = { onStepDelta(if (rtl) -1 else 1) },
+                    onZoomChanged = { zoomed ->
+                        if (zoomed) zoomedPages.add(number) else zoomedPages.remove(number)
+                    },
+                    onDisplayed = { file -> onDisplayed(number, file) }
+                )
+            }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { viewportWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(pageCount, rtl, pageTurn) {
+                var accumDx = 0f
+                var lastDelta = 0f
+                var activeDir = 0
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        if (zoomedPages.isNotEmpty()) {
+                            activeDir = 0
+                            return@detectHorizontalDragGestures
+                        }
+                        settleJob?.cancel()
+                        settleJob = null
+                        accumDx = 0f
+                        lastDelta = 0f
+                        activeDir = 0
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        if (zoomedPages.isNotEmpty() || viewportWidthPx <= 1f) return@detectHorizontalDragGestures
+                        accumDx += dragAmount
+                        lastDelta = dragAmount
+                        val dir = if (latestRtl) {
+                            if (accumDx > 0f) 1 else if (accumDx < 0f) -1 else 0
+                        } else {
+                            if (accumDx < 0f) 1 else if (accumDx > 0f) -1 else 0
+                        }
+                        val validDir = if (dir != 0 && (settledIdx + dir) in 0 until pageCount) dir else 0
+                        activeDir = validDir
+                        if (latestPageTurn == PageTurnStyle.None) {
+                            return@detectHorizontalDragGestures
+                        }
+                        if (validDir == 0) {
+                            dragDirection = 0
+                            scope.launch { progress.snapTo(0f) }
+                        } else {
+                            dragDirection = validDir
+                            val frac = (kotlin.math.abs(accumDx) / viewportWidthPx).coerceIn(0f, 1f)
+                            scope.launch { progress.snapTo(frac) }
+                        }
+                    },
+                    onDragCancel = {
+                        if (activeDir == 0 && dragDirection == 0) return@detectHorizontalDragGestures
+                        settleJob?.cancel()
+                        settleJob = scope.launch {
+                            try {
+                                progress.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
+                            } finally {
+                                withContext(NonCancellable) {
+                                    progress.snapTo(0f)
+                                    dragDirection = 0
+                                }
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val dir = activeDir
+                        if (dir == 0 || (settledIdx + dir) !in 0 until pageCount) {
+                            dragDirection = 0
+                            scope.launch { progress.snapTo(0f) }
+                            return@detectHorizontalDragGestures
+                        }
+                        val destIdx = settledIdx + dir
+                        val frac = (kotlin.math.abs(accumDx) / viewportWidthPx).coerceIn(0f, 1f)
+                        val flickForward = if (latestRtl) {
+                            (dir == 1 && lastDelta > 12f) || (dir == -1 && lastDelta < -12f)
+                        } else {
+                            (dir == 1 && lastDelta < -12f) || (dir == -1 && lastDelta > 12f)
+                        }
+                        val shouldCommit = frac > 0.16f || flickForward
+                        if (latestPageTurn == PageTurnStyle.None || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                            scope.launch {
+                                progress.snapTo(0f)
+                                if (shouldCommit) commitSpread(destIdx) else dragDirection = 0
+                            }
+                            return@detectHorizontalDragGestures
+                        }
+                        settleJob?.cancel()
+                        settleJob = scope.launch {
+                            if (shouldCommit) {
+                                try {
+                                    val remain = (1f - progress.value).coerceIn(0.05f, 1f)
+                                    val baseMs = if (latestPageTurn == PageTurnStyle.Curl) 230 else 190
+                                    progress.animateTo(
+                                        1f,
+                                        tween((baseMs * remain).toInt().coerceIn(70, baseMs), easing = FastOutSlowInEasing)
+                                    )
+                                } finally {
+                                    withContext(NonCancellable) {
+                                        progress.snapTo(0f)
+                                        commitSpread(destIdx)
+                                    }
+                                }
+                            } else {
+                                try {
+                                    progress.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
+                                } finally {
+                                    withContext(NonCancellable) {
+                                        progress.snapTo(0f)
+                                        dragDirection = 0
+                                    }
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+    ) {
+        val dir = dragDirection
+        val targetIdx = (settledIdx + dir).coerceIn(0, pageCount - 1)
+        val animating = dir != 0 && targetIdx != settledIdx && pageTurn != PageTurnStyle.None
+
+        if (!animating) {
+            key(settledIdx) {
+                SpreadLayer(settledIdx, Modifier)
+            }
+        } else if (dir > 0) {
+            // Forward turn: targetIdx is underneath (drawn FIRST), settledIdx leaves ON TOP (drawn SECOND).
+            key(targetIdx) {
+                SpreadLayer(
+                    targetIdx,
+                    Modifier
+                        .graphicsLayer {
+                            if (pageTurn == PageTurnStyle.Cover) {
+                                val s = 0.97f + 0.03f * progress.value
+                                scaleX = s
+                                scaleY = s
+                            }
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            val remain = (1f - progress.value).coerceIn(0f, 1f)
+                            if (remain > 0.001f) {
+                                if (pageTurn == PageTurnStyle.Curl) {
+                                    drawRect(brush = curlShadowBrush, alpha = remain * 0.36f)
+                                } else {
+                                    drawRect(color = Color.Black, alpha = remain * 0.24f)
+                                }
+                            }
+                        }
+                )
+            }
+            key(settledIdx) {
+                SpreadLayer(
+                    settledIdx,
+                    Modifier
+                        .graphicsLayer {
+                            val p = progress.value
+                            if (pageTurn == PageTurnStyle.Curl) {
+                                cameraDistance = 18f * density
+                                transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
+                                rotationY = if (rtl) p * 92f else -p * 92f
+                                alpha = if (p > 0.88f) ((1f - p) / 0.12f).coerceIn(0f, 1f) else 1f
+                            } else {
+                                translationX = (if (rtl) p else -p) * size.width
+                            }
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            val p = progress.value
+                            if (p > 0.001f && p < 0.999f) {
+                                if (pageTurn == PageTurnStyle.Curl) {
+                                    drawRect(brush = curlFoldBrush, alpha = p * 0.24f)
+                                } else {
+                                    drawRect(brush = coverEdgeShadowBrush, alpha = 0.28f)
+                                }
+                            }
+                        }
+                )
+            }
+        } else {
+            // Backward turn: settledIdx rests underneath (drawn FIRST), targetIdx arrives ON TOP (drawn SECOND).
+            key(settledIdx) {
+                SpreadLayer(
+                    settledIdx,
+                    Modifier
+                        .graphicsLayer {
+                            if (pageTurn == PageTurnStyle.Cover) {
+                                val s = 1f - 0.03f * progress.value
+                                scaleX = s
+                                scaleY = s
+                            }
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            val p = progress.value.coerceIn(0f, 1f)
+                            if (p > 0.001f) {
+                                if (pageTurn == PageTurnStyle.Curl) {
+                                    drawRect(brush = curlShadowBrush, alpha = p * 0.36f)
+                                } else {
+                                    drawRect(color = Color.Black, alpha = p * 0.24f)
+                                }
+                            }
+                        }
+                )
+            }
+            key(targetIdx) {
+                SpreadLayer(
+                    targetIdx,
+                    Modifier
+                        .graphicsLayer {
+                            val remain = (1f - progress.value).coerceIn(0f, 1f)
+                            if (pageTurn == PageTurnStyle.Curl) {
+                                cameraDistance = 18f * density
+                                transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
+                                rotationY = if (rtl) remain * 92f else -remain * 92f
+                                alpha = if (progress.value < 0.12f) (progress.value / 0.12f).coerceIn(0f, 1f) else 1f
+                            } else {
+                                translationX = (if (rtl) remain else -remain) * size.width
+                            }
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            val remain = (1f - progress.value).coerceIn(0f, 1f)
+                            if (remain > 0.001f && remain < 0.999f) {
+                                if (pageTurn == PageTurnStyle.Curl) {
+                                    drawRect(brush = curlFoldBrush, alpha = remain * 0.24f)
+                                } else {
+                                    drawRect(brush = coverEdgeShadowBrush, alpha = 0.28f)
+                                }
+                            }
+                        }
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun PageImage(
     number: Int,
@@ -819,6 +1112,7 @@ private fun PageImage(
     onToggleControls: () -> Unit,
     onTapLeft: () -> Unit = {},
     onTapRight: () -> Unit = {},
+    onZoomChanged: (Boolean) -> Unit = {},
     onDisplayed: (File) -> Unit
 ) {
     val context = LocalContext.current
@@ -903,6 +1197,10 @@ private fun PageImage(
             pendingCenterTapJob?.cancel()
             pendingCenterTapJob = null
         }
+    }
+    val currentZoomChanged by rememberUpdatedState(onZoomChanged)
+    LaunchedEffect(targetZoom > 1.02f) {
+        currentZoomChanged(targetZoom > 1.02f)
     }
     LaunchedEffect(active) {
         if (!active && (targetZoom > 1.01f || offset != Offset.Zero)) {
