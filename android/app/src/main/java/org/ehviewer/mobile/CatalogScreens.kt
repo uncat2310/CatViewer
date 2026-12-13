@@ -283,9 +283,10 @@ fun BrowseScreen(
                     item(key = "header-spacer", span = { GridItemSpan(maxLineSpan) }) {
                         Spacer(Modifier.height(topSafeInset + headerHeightDp + 2.dp))
                     }
-                    if (go != null && state.request.channel == Channel.Latest && state.request.query.isEmpty()) {
+                    val resumeEntry = go
+                    if (resumeEntry != null && state.request.channel == Channel.Latest && state.request.query.isEmpty()) {
                         full("resume") {
-                            CompactResumePill(go) { vm.openReader(go.gallery, go.page) }
+                            CompactResumePill(resumeEntry) { vm.openReader(resumeEntry.gallery, resumeEntry.page) }
                         }
                     }
                 },

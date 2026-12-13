@@ -29,15 +29,15 @@
 
 三端共用统一克制的视觉语言（[`DESIGN.md`](DESIGN.md) 清爽白瓷浅色 / 纯正 OLED 深色、统一猫猫品牌徽章与语义配色）、完整表/里站协议、高速预读缓存与 **GitHub Releases 自动检测更新**。
 
-### 下载使用（最新：`v2.1.4`）
+### 下载使用（三端最新：`v2.1.4`）
 
 前往 [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/latest) 直接下载对应平台成品：
 
 | 平台 | 文件名 | 说明 |
 | :--- | :--- | :--- |
 | **Windows (x64)** | `CatViewer-Desktop_2.1.4_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用；支持跨平台 Release 精准检测与设置内一键原地替换更新，本地收藏与历史升级为 60 条/页分页渲染，数据自动兼容保留于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
+| **Android (8.0+)** | `CatViewer-Android_2.1.4.apk` | **约 2.1 MB 轻量原生安装包** · 沿用同签名无损覆盖升级；书库迁移至独立原子 `library_v2.json`（自动无损迁移旧数据）+ `O(1)` 续读追踪与后台排序，彻底杜绝海量本地收藏导致 ANR/OOM，支持 6 线程后台离线下载与内置 GitHub 自动更新 |
 | **iOS / iPadOS (17.0+)** | `CatViewer-iOS_2.1.4.ipa` | **约 1.9 MB 纯 SwiftUI 通用安装包（iPhone & iPad）** · 零第三方依赖；支持 iPhone 底栏 / iPad 侧边栏自适应、四模式阅读器与外接键盘快捷键、Keychain 加密会话、HTTP/SOCKS5 代理、多线程离线下载、海量本地收藏增量分页与防限流 GitHub 更新检查（支持 Sideloadly / AltStore / SideStore / TrollStore 自签安装） |
-| **Android (8.0+)** | `CatViewer-Android_2.1.3.apk` | **约 2.1 MB 轻量原生安装包** · 位于 [`v2.1.3` Release](https://github.com/uncat2310/CatViewer/releases/tag/v2.1.3)；源码已同步完成 `library_v2.json` 迁移与后台排序优化（待本机签名环境出 `v2.1.4` APK） |
 
 > **系统要求**：Windows 端需 Windows 10 / 11 (x64) 及 WebView2 Runtime（Win11 自带）；Android 端需 Android 8.0 (API 26) 及以上；iOS / iPadOS 端需 iOS / iPadOS 17.0 及以上。
 
@@ -153,15 +153,15 @@ xcodebuild build -project CatViewer.xcodeproj -scheme CatViewer -configuration R
 
 All three clients share a restrained Apple-inspired design language ([`DESIGN.md`](DESIGN.md): Porcelain Light / pure OLED Black Dark, unified cat brand emblem, semantic tokens), high-speed prefetching and failover pipelines, full Cloud & Local Favorites, Official Archive downloads, and built-in **GitHub Releases update checks**.
 
-### Download (Latest: `v2.1.4`)
+### Download (Latest: `v2.1.4` for Windows, Android & iOS)
 
 Download from [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/latest):
 
 | Platform | Asset | Notes |
 | :--- | :--- | :--- |
 | **Windows (x64)** | `CatViewer-Desktop_2.1.4_x64_portable.exe` | **Portable single EXE** — zero install, double-click to run; platform-aware in-app auto-update with atomic swap and 60-item paginated Local Favorites / History. Preserves `%LOCALAPPDATA%\org.ehviewer.desktop\` data seamlessly. |
+| **Android (8.0+)** | `CatViewer-Android_2.1.4.apk` | **~2.1 MB native APK** — in-place upgrade compatible (identical signing cert); migrates `LibraryStore` from SharedPreferences XML to atomic `library_v2.json` with `O(1)` resume tracking and off-main-thread sorting for 10k+ local favorites, plus 6-thread pipeline downloads and built-in GitHub auto-update. |
 | **iOS / iPadOS (17.0+)** | `CatViewer-iOS_2.1.4.ipa` | **~1.9 MB pure SwiftUI universal IPA** — zero third-party dependencies; adaptive iPhone tab bar & iPad sidebar-adaptable navigation, 4-mode reader with iPad keyboard shortcuts, Keychain session storage, HTTP/SOCKS5 proxy, multi-threaded offline downloads, rate-limit-resilient GitHub update checks, and CBZ/ZIP export. |
-| **Android (8.0+)** | `CatViewer-Android_2.1.3.apk` | **~2.1 MB native APK** — available on [`v2.1.3` Release](https://github.com/uncat2310/CatViewer/releases/tag/v2.1.3); source on `main` already includes `library_v2.json` migration and background sorting for 10k+ local favorites. |
 
 ### Highlights
 

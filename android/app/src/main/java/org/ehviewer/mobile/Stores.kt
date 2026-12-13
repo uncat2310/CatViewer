@@ -369,31 +369,33 @@ class LibraryStore(context: Context) {
         }
     }.getOrDefault(emptyMap())
 
-    private fun writeJsonFile(file: File, map: Map<String, Entry>) = synchronized(diskWriteLock) {
-        val arr = org.json.JSONArray()
-        map.values.forEach { entry ->
-            arr.put(
-                JSONObject()
-                    .put("gallery", entry.gallery.toJson())
-                    .put("page", entry.page)
-                    .put("timestamp", entry.timestamp)
-                    .put("favorite", entry.favorite)
-            )
-        }
-        val parent = file.parentFile ?: return
-        parent.mkdirs()
-        val temp = File.createTempFile("library-", ".part", parent)
-        try {
-            temp.writeText(arr.toString())
-            java.nio.file.Files.move(
-                temp.toPath(),
-                file.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING
-            )
-        } catch (_: Exception) {
-            // Keep existing file intact on transient IO error.
-        } finally {
-            temp.delete()
+    private fun writeJsonFile(file: File, map: Map<String, Entry>) {
+        synchronized(diskWriteLock) {
+            val arr = org.json.JSONArray()
+            map.values.forEach { entry ->
+                arr.put(
+                    JSONObject()
+                        .put("gallery", entry.gallery.toJson())
+                        .put("page", entry.page)
+                        .put("timestamp", entry.timestamp)
+                        .put("favorite", entry.favorite)
+                )
+            }
+            val parent = file.parentFile ?: return
+            parent.mkdirs()
+            val temp = File.createTempFile("library-", ".part", parent)
+            try {
+                temp.writeText(arr.toString())
+                java.nio.file.Files.move(
+                    temp.toPath(),
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: Exception) {
+                // Keep existing file intact on transient IO error.
+            } finally {
+                temp.delete()
+            }
         }
     }
 
