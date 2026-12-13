@@ -72,10 +72,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("界面主题")
                         .font(.body)
-                    Picker("界面主题", selection: Binding(
-                        get: { prefs.appearance },
-                        set: { next in appState.updatePreferences { $0.appearance = next } }
-                    )) {
+                    Picker("界面主题", selection: appState.preferenceBinding(\.appearance)) {
                         ForEach(Appearance.allCases) { item in
                             Text(item.label).tag(item)
                         }
@@ -87,10 +84,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("画廊列表布局")
                         .font(.body)
-                    Picker("画廊列表布局", selection: Binding(
-                        get: { prefs.compactCatalog },
-                        set: { compact in appState.updatePreferences { $0.compactCatalog = compact } }
-                    )) {
+                    Picker("画廊列表布局", selection: appState.preferenceBinding(\.compactCatalog)) {
                         Text("封面网格").tag(false)
                         Text("详细列表").tag(true)
                     }
@@ -101,52 +95,33 @@ struct SettingsView: View {
 
             // 3. Reading & Quality
             Section("阅读与画质") {
-                Picker("默认阅读模式", selection: Binding(
-                    get: { prefs.mode },
-                    set: { m in appState.updatePreferences { $0.mode = m } }
-                )) {
+                Picker("默认阅读模式", selection: appState.preferenceBinding(\.mode)) {
                     ForEach(ReadingMode.allCases) { mode in
                         Text(mode == .single ? "\(mode.label)（推荐）" : mode.label).tag(mode)
                     }
                 }
 
-                Picker("图片画质策略", selection: Binding(
-                    get: { prefs.quality },
-                    set: { q in appState.updatePreferences { $0.quality = q } }
-                )) {
+                Picker("图片画质策略", selection: appState.preferenceBinding(\.quality)) {
                     ForEach(PictureQuality.allCases) { q in
                         Text(q == .standard ? "\(q.label)（推荐）" : q.label).tag(q)
                     }
                 }
 
-                Picker("画面适配方式", selection: Binding(
-                    get: { prefs.fit },
-                    set: { f in appState.updatePreferences { $0.fit = f } }
-                )) {
+                Picker("画面适配方式", selection: appState.preferenceBinding(\.fit)) {
                     ForEach(FitMode.allCases) { f in
                         Text(f == .screen ? "\(f.label)（推荐）" : f.label).tag(f)
                     }
                 }
 
-                Picker("智能预读页数", selection: Binding(
-                    get: { prefs.prefetch },
-                    set: { v in appState.updatePreferences { $0.prefetch = v } }
-                )) {
+                Picker("智能预读页数", selection: appState.preferenceBinding(\.prefetch)) {
                     ForEach([0, 4, 8, 12, 15], id: \.self) { count in
                         Text(count == 0 ? "关闭预读" : (count == 12 ? "预读 12 页（推荐）" : "预读 \(count) 页"))
                             .tag(count)
                     }
                 }
 
-                Toggle("点击屏幕左右边缘翻页", isOn: Binding(
-                    get: { prefs.tapZoneFlip },
-                    set: { on in appState.updatePreferences { $0.tapZoneFlip = on } }
-                ))
-
-                Toggle("沉浸模式显示角标页码", isOn: Binding(
-                    get: { prefs.showReaderStatus },
-                    set: { on in appState.updatePreferences { $0.showReaderStatus = on } }
-                ))
+                Toggle("点击屏幕左右边缘翻页", isOn: appState.preferenceBinding(\.tapZoneFlip))
+                Toggle("沉浸模式显示角标页码", isOn: appState.preferenceBinding(\.showReaderStatus))
             }
 
             // 4. Network & Storage
@@ -170,33 +145,21 @@ struct SettingsView: View {
                     }
                 }
 
-                Picker("离线下载并发数", selection: Binding(
-                    get: { prefs.downloadParallelism },
-                    set: { v in appState.updatePreferences { $0.downloadParallelism = v } }
-                )) {
+                Picker("离线下载并发数", selection: appState.preferenceBinding(\.downloadParallelism)) {
                     ForEach([2, 4, 6, 8], id: \.self) { n in
                         Text(n == 6 ? "6 线程（推荐）" : "\(n) 线程").tag(n)
                     }
                 }
 
-                Toggle("仅在 Wi-Fi 下离线下载", isOn: Binding(
-                    get: { prefs.wifiOnlyDownload },
-                    set: { on in appState.updatePreferences { $0.wifiOnlyDownload = on } }
-                ))
+                Toggle("仅在 Wi-Fi 下离线下载", isOn: appState.preferenceBinding(\.wifiOnlyDownload))
 
-                Picker("列表与详情缓存时长", selection: Binding(
-                    get: { prefs.metaMinutes },
-                    set: { v in appState.updatePreferences { $0.metaMinutes = v } }
-                )) {
+                Picker("列表与详情缓存时长", selection: appState.preferenceBinding(\.metaMinutes)) {
                     ForEach([0, 5, 15, 30, 60, 120], id: \.self) { m in
                         Text(m == 0 ? "不缓存" : (m == 15 ? "15 分钟（推荐）" : "\(m) 分钟")).tag(m)
                     }
                 }
 
-                Picker("图片缓存上限", selection: Binding(
-                    get: { prefs.cacheMb },
-                    set: { v in appState.updatePreferences { $0.cacheMb = v } }
-                )) {
+                Picker("图片缓存上限", selection: appState.preferenceBinding(\.cacheMb)) {
                     ForEach([128, 256, 512, 1024, 2048], id: \.self) { mb in
                         Text(mb == 1024 ? "1024 MB（推荐）" : "\(mb) MB").tag(mb)
                     }
@@ -207,10 +170,7 @@ struct SettingsView: View {
 
             // 5. Software Updates
             Section("软件更新") {
-                Toggle("启动时自动检测更新", isOn: Binding(
-                    get: { prefs.autoCheckUpdates },
-                    set: { on in appState.updatePreferences { $0.autoCheckUpdates = on } }
-                ))
+                Toggle("启动时自动检测更新", isOn: appState.preferenceBinding(\.autoCheckUpdates))
                 updateRow
             }
 

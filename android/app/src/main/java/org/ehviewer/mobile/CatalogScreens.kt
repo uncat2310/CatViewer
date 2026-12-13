@@ -62,7 +62,6 @@ import androidx.compose.material.icons.automirrored.outlined.NavigateBefore
 import androidx.compose.material.icons.automirrored.outlined.NavigateNext
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Clear
@@ -82,7 +81,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -91,7 +89,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -107,6 +104,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -124,7 +122,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -136,28 +133,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.imageLoader
-import coil.request.CachePolicy
-import coil.request.ImageRequest
-import coil.size.Precision
-import coil.size.Scale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 private val browseChannels = listOf(Channel.Latest, Channel.Popular, Channel.Watched, Channel.Top)
 private val toplistPeriods = listOf("15" to "昨日", "13" to "月榜", "12" to "年榜", "11" to "总榜")
 private val quickLanguages = listOf(null to "全部", "chinese" to "中文", "japanese" to "日语", "english" to "英语")
+private val quickLangSet = setOf("chinese", "japanese", "english")
 private val langTokenRegex = Regex("""(?i)\blanguage:(?:"[^"]+"|\S+)""")
+private val multiSpaceRx = Regex("""\s{2,}""")
+private val mangaPresetNames = setOf("Doujinshi", "Manga", "Artist CG")
 private val mangaPresetExcludeMask = categories
-    .filter { it.name !in setOf("Doujinshi", "Manga", "Artist CG") }
+    .filter { it.name !in mangaPresetNames }
     .fold(0) { acc, c -> acc or c.mask }
+private val allCategoryBits = categories.fold(0) { acc, c -> acc or c.mask }
 
 private fun extractLanguageToken(query: String): String? {
     val raw = langTokenRegex.find(query)?.value?.substringAfter(':')?.trim('"')?.lowercase()
-    return raw?.takeIf { it in setOf("chinese", "japanese", "english") }
+    return raw?.takeIf { it in quickLangSet }
 }
 
 private fun applyLanguageToken(query: String, lang: String?): String {
-    val stripped = langTokenRegex.replace(query, "").replace(Regex("""\s{2,}"""), " ").trim()
+    val stripped = langTokenRegex.replace(query, "").replace(multiSpaceRx, " ").trim()
     return when {
         lang == null -> stripped
         stripped.isBlank() -> "language:$lang"
@@ -184,7 +181,8 @@ fun BrowseScreen(
     var filters by rememberSaveable { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     var headerHeightPx by remember { mutableFloatStateOf(with(density) { 148.dp.toPx() }) }
-    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
+    // Keep scroll offset in a state holder read ONLY in graphicsLayer / drawBehind (0 recompositions at 120Hz).
+    val headerOffsetState = remember { mutableFloatStateOf(0f) }
     var dockAccumPx by remember { mutableFloatStateOf(0f) }
 
     val activeFilterCount = remember(state.request.exclude, state.request.query) {
@@ -195,6 +193,7 @@ fun BrowseScreen(
     val latestDockCb by rememberUpdatedState(onDockVisibilityChange)
     val hideThresholdPx = with(density) { 28.dp.toPx() }
     val revealThresholdPx = with(density) { 12.dp.toPx() }
+    val minIndicatorOffsetPx = with(density) { 4.dp.toPx() }
 
     val nestedScroll = remember(hideThresholdPx, revealThresholdPx) {
         object : NestedScrollConnection {
@@ -202,7 +201,7 @@ fun BrowseScreen(
                 val dy = available.y
                 if (dy != 0f) {
                     val maxHide = headerHeightPx.coerceAtLeast(1f)
-                    headerOffsetPx = (headerOffsetPx + dy).coerceIn(-maxHide, 0f)
+                    headerOffsetState.floatValue = (headerOffsetState.floatValue + dy).coerceIn(-maxHide, 0f)
                     if (dy < 0f) {
                         dockAccumPx = (dockAccumPx - dy).coerceAtLeast(0f)
                         if (dockAccumPx > hideThresholdPx && gridState.firstVisibleItemIndex >= 0 &&
@@ -227,28 +226,21 @@ fun BrowseScreen(
         snapshotFlow { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset < 24 }
             .collectLatest { atTop ->
                 if (atTop) {
-                    headerOffsetPx = 0f
+                    headerOffsetState.floatValue = 0f
                     latestDockCb(false)
                 }
             }
     }
 
-    // Smoothly reset scroll to top when switching feed/page without destroying the grid
-    val resultUrl = state.result.value?.url?.toString()
-    var lastUrl by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(resultUrl) {
-        if (resultUrl != null && lastUrl != null && resultUrl != lastUrl) {
-            gridState.scrollToItem(0)
-            headerOffsetPx = 0f
-            latestDockCb(false)
-        }
-        if (resultUrl != null) lastUrl = resultUrl
+    ResetScrollOnUrlChange(state.result.value?.url?.toString()) {
+        gridState.scrollToItem(0)
+        headerOffsetState.floatValue = 0f
+        latestDockCb(false)
     }
 
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
     val topSafeInset = WindowInsets.statusBars.union(WindowInsets.displayCutout)
         .only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
-    val collapseFraction = (-headerOffsetPx / headerHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
     val pullState = rememberPullToRefreshState()
 
     Box(
@@ -268,7 +260,10 @@ fun BrowseScreen(
                     isRefreshing = state.pullRefreshing,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = topSafeInset + (headerHeightDp + with(density) { headerOffsetPx.toDp() }).coerceAtLeast(4.dp))
+                        .padding(top = topSafeInset)
+                        .graphicsLayer {
+                            translationY = (headerHeightPx + headerOffsetState.floatValue).coerceAtLeast(minIndicatorOffsetPx)
+                        }
                 )
             },
             modifier = Modifier.fillMaxSize().clipToBounds()
@@ -321,12 +316,14 @@ fun BrowseScreen(
                 .onSizeChanged {
                     if (it.height > 0) {
                         headerHeightPx = it.height.toFloat()
-                        headerOffsetPx = headerOffsetPx.coerceIn(-headerHeightPx, 0f)
+                        headerOffsetState.floatValue = headerOffsetState.floatValue.coerceIn(-headerHeightPx, 0f)
                     }
                 }
                 .graphicsLayer {
-                    translationY = headerOffsetPx
-                    alpha = (1f - collapseFraction * 1.15f).coerceIn(0f, 1f)
+                    val offset = headerOffsetState.floatValue
+                    val collapse = (-offset / headerHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    translationY = offset
+                    alpha = (1f - collapse * 1.15f).coerceIn(0f, 1f)
                 }
                 .background(extra.glassSurface)
         ) {
@@ -339,30 +336,14 @@ fun BrowseScreen(
                 // Row 1: Mathematically centered Site Toggle aligned directly beneath the centered punch-hole
                 Box(Modifier.fillMaxWidth().height(48.dp)) {
                     if (jumpHistory.isNotEmpty()) {
-                        Box(
-                            Modifier
-                                .align(Alignment.CenterStart)
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(onClickLabel = "返回上一画廊") { vm.popTagJump() }
-                                .semantics { contentDescription = "返回上一画廊" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Outlined.ArrowBack,
-                                    contentDescription = null,
-                                    tint = colors.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
+                        CircleActionButton(
+                            icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "返回上一画廊",
+                            onClick = { vm.popTagJump() },
+                            containerColor = colors.surfaceContainerHigh,
+                            iconTint = colors.onSurface,
+                            modifier = Modifier.align(Alignment.CenterStart)
+                        )
                     } else {
                         Image(
                             painter = painterResource(R.drawable.ic_brand_cat),
@@ -378,7 +359,7 @@ fun BrowseScreen(
                         selected = prefs.site,
                         label = Site::label,
                         onSelect = { site ->
-                            headerOffsetPx = 0f
+                            headerOffsetState.floatValue = 0f
                             vm.setSite(site)
                         },
                         icon = { if (it == Site.Private) Icons.Outlined.Lock else null },
@@ -388,9 +369,15 @@ fun BrowseScreen(
                             .align(Alignment.Center)
                             .width(168.dp)
                     )
-                    FilterIconAction(
-                        activeCount = activeFilterCount,
+                    val filterActive = activeFilterCount > 0
+                    CircleActionButton(
+                        icon = Icons.Outlined.FilterList,
+                        contentDescription = if (filterActive) "分类筛选，已启用 $activeFilterCount 项条件" else "分类筛选",
                         onClick = { filters = true },
+                        iconSize = 21.dp,
+                        containerColor = if (filterActive) colors.primaryContainer else Color.Transparent,
+                        iconTint = if (filterActive) colors.primary else colors.onSurface,
+                        badgeDot = filterActive,
                         modifier = Modifier.align(Alignment.CenterEnd)
                     )
                 }
@@ -409,7 +396,7 @@ fun BrowseScreen(
                     selected = state.request.channel,
                     label = Channel::label,
                     onSelect = { ch ->
-                        headerOffsetPx = 0f
+                        headerOffsetState.floatValue = 0f
                         vm.channel(ch)
                     },
                     height = 34.dp,
@@ -447,11 +434,12 @@ fun BrowseScreen(
             }
         }
 
-        // Seamless Punch-Hole Status Bar Cap:
-        // Stays 100% opaque and matched to extra.glassSurface while the header is visible, then morphs to
-        // solid background + a soft 14dp gradient fade below the cutout so scrolled covers never ghost or clash.
-        val scrimProgress = ((collapseFraction - 0.60f) / 0.40f).coerceIn(0f, 1f)
-        val topCapColor = lerp(extra.glassSurface.copy(alpha = 1f), colors.background, scrimProgress)
+        // Seamless Punch-Hole Status Bar Cap: draw-phase only so scrolling causes 0 recompositions.
+        val glassOpaque = extra.glassSurface.copy(alpha = 1f)
+        val bgColor = colors.background
+        val fadeBrush = remember(bgColor) {
+            Brush.verticalGradient(colors = listOf(bgColor.copy(alpha = 0.92f), Color.Transparent))
+        }
         Column(
             Modifier
                 .align(Alignment.TopCenter)
@@ -462,23 +450,23 @@ fun BrowseScreen(
                 Modifier
                     .fillMaxWidth()
                     .height(topSafeInset)
-                    .background(topCapColor)
+                    .drawBehind {
+                        val collapse = (-headerOffsetState.floatValue / headerHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        val scrim = ((collapse - 0.60f) / 0.40f).coerceIn(0f, 1f)
+                        drawRect(lerp(glassOpaque, bgColor, scrim))
+                    }
             )
-            if (scrimProgress > 0.02f) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(14.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    colors.background.copy(alpha = 0.92f * scrimProgress),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                )
-            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .graphicsLayer {
+                        val collapse = (-headerOffsetState.floatValue / headerHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        val scrim = ((collapse - 0.60f) / 0.40f).coerceIn(0f, 1f)
+                        alpha = if (scrim > 0.02f) scrim else 0f
+                    }
+                    .background(fadeBrush)
+            )
         }
     }
 
@@ -486,7 +474,7 @@ fun BrowseScreen(
         BrowseFilterSheet(
             initialMask = state.request.exclude,
             initialQuery = state.request.query,
-            switchesToLatest = state.request.channel !in setOf(Channel.Latest, Channel.Watched),
+            switchesToLatest = !supportsFilter(state.request.channel),
             onDismiss = { filters = false },
             onApply = { mask, updatedQuery ->
                 filters = false
@@ -496,48 +484,6 @@ fun BrowseScreen(
     }
 }
 
-@Composable
-private fun FilterIconAction(activeCount: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val active = activeCount > 0
-    Box(
-        modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .semantics {
-                contentDescription = if (active) "分类筛选，已启用 $activeCount 项条件" else "分类筛选"
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(if (active) colors.primaryContainer else Color.Transparent),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Outlined.FilterList,
-                contentDescription = null,
-                tint = if (active) colors.primary else colors.onSurface,
-                modifier = Modifier.size(21.dp)
-            )
-            if (active) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 7.dp, end = 7.dp)
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(colors.primary)
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BrowseFilterSheet(
     initialMask: Int,
@@ -553,14 +499,8 @@ private fun BrowseFilterSheet(
 
     var mask by rememberSaveable(initialMask) { mutableIntStateOf(initialMask) }
     var lang by rememberSaveable(initialQuery) { mutableStateOf(extractLanguageToken(initialQuery)) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.surfaceContainerLow
-    ) {
-        SyncSheetSystemBars()
+    AppBottomSheet(onDismiss = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -585,10 +525,7 @@ private fun BrowseFilterSheet(
                 }
                 TextButton(onClick = { mask = 0; lang = null }) { Text("重置") }
                 TextButton(onClick = { mask = mangaPresetExcludeMask }) { Text("常用漫画") }
-                TextButton(onClick = {
-                    val allBits = categories.fold(0) { acc, c -> acc or c.mask }
-                    mask = mask xor allBits
-                }) { Text("反选") }
+                TextButton(onClick = { mask = mask xor allCategoryBits }) { Text("反选") }
             }
 
             if (switchesToLatest) {
@@ -731,14 +668,9 @@ fun ShelfScreen(
     LaunchedEffect(shelf, session.connected) {
         if (shelf == Shelf.Cloud && session.connected) vm.ensureCloudLoaded()
     }
-    val cloudUrl = state.result.value?.url?.toString()
-    var lastCloudUrl by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(cloudUrl) {
-        if (cloudUrl != null && lastCloudUrl != null && cloudUrl != lastCloudUrl) {
-            cloudGrid.scrollToItem(0)
-            latestDockCb(false)
-        }
-        if (cloudUrl != null) lastCloudUrl = cloudUrl
+    ResetScrollOnUrlChange(state.result.value?.url?.toString()) {
+        cloudGrid.scrollToItem(0)
+        latestDockCb(false)
     }
 
     Column(Modifier.fillMaxSize().topSafePadding()) {
@@ -819,6 +751,7 @@ fun ShelfScreen(
                     grid = cloudGrid,
                     items = state.result.value?.galleries.orEmpty(),
                     onOpen = vm::showDetail,
+                    onRemoveCloud = vm::removeCloudFavorite,
                     compact = prefs.compactCatalog,
                     topPad = 10.dp,
                     bottomPad = bottomPad,
@@ -865,16 +798,12 @@ fun ShelfScreen(
     }
 
     if (clearConfirm) {
-        AlertDialog(
-            onDismissRequest = { clearConfirm = false },
-            title = { Text("清空阅读历史？") },
-            text = { Text("将清除所有阅读进度记录，不会影响本地收藏和已下载画廊。") },
-            confirmButton = {
-                TextButton(onClick = { clearConfirm = false; vm.clearHistory() }) {
-                    Text("清空", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("取消") } }
+        ConfirmDialog(
+            title = "清空阅读历史？",
+            body = "将清除所有阅读进度记录，不会影响本地收藏和已下载画廊。",
+            confirmLabel = "清空",
+            onDismiss = { clearConfirm = false },
+            onConfirm = { clearConfirm = false; vm.clearHistory() }
         )
     }
 }
@@ -884,6 +813,7 @@ private fun GalleryGrid(
     grid: LazyGridState,
     items: List<Gallery>,
     onOpen: (Gallery) -> Unit,
+    onRemoveCloud: ((Gallery) -> Unit)? = null,
     top: LazyGridScope.() -> Unit = {},
     compact: Boolean = false,
     topPad: Dp = 10.dp,
@@ -906,31 +836,17 @@ private fun GalleryGrid(
     }
     LaunchedEffect(grid, items.size, compact, context) {
         snapshotFlow {
-            val layout = grid.layoutInfo
-            layout.visibleItemsInfo.lastOrNull { it.contentType == "gallery" }?.let { it.key to it.size }
-        }.collectLatest { anchor ->
+            grid.layoutInfo.visibleItemsInfo.lastOrNull { it.contentType == "gallery" }?.key
+        }.collectLatest { key ->
             delay(80)
-            val (key, size) = anchor ?: return@collectLatest
-            val width = if (compact) {
-                (80 * context.resources.displayMetrics.density).toInt()
-            } else size.width.coerceAtLeast(180)
+            if (key == null) return@collectLatest
             val list = currentItems
             val last = list.indexOfFirst { it.key == key }
             if (last < 0) return@collectLatest
             for (index in last + 1..minOf(list.lastIndex, last + 8)) {
                 val cover = list[index].cover
                 if (cover.isBlank()) continue
-                context.imageLoader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(cover)
-                        .size(width, (width / 0.73f).toInt())
-                        .scale(Scale.FILL)
-                        .precision(Precision.INEXACT)
-                        .allowRgb565(true)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .build()
-                )
+                context.imageLoader.enqueue(coverImageRequest(context, cover, compact))
             }
         }
     }
@@ -950,8 +866,9 @@ private fun GalleryGrid(
             }
         } else {
             items(items, key = Gallery::key, contentType = { "gallery" }) { gallery ->
-                if (compact) CompactGalleryCard(gallery, pageFor(gallery)) { onOpen(gallery) }
-                else GalleryCell(gallery, pageFor(gallery)) { onOpen(gallery) }
+                val removeAction = onRemoveCloud?.let { cb -> { cb(gallery) } }
+                if (compact) CompactGalleryCard(gallery, pageFor(gallery), removeAction) { onOpen(gallery) }
+                else GalleryCell(gallery, pageFor(gallery), removeAction) { onOpen(gallery) }
             }
         }
         footer()
@@ -1032,7 +949,12 @@ private fun LazyGridScope.full(key: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun CompactGalleryCard(gallery: Gallery, page: Int, open: () -> Unit) {
+private fun CompactGalleryCard(
+    gallery: Gallery,
+    page: Int,
+    onRemove: (() -> Unit)? = null,
+    open: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     val extra = LocalEhColors.current
     Surface(
@@ -1046,54 +968,49 @@ private fun CompactGalleryCard(gallery: Gallery, page: Int, open: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Cover(gallery.cover, Modifier.size(76.dp, 104.dp), radius = 10.dp) {
+            Cover(gallery.cover, Modifier.size(76.dp, 104.dp), radius = 10.dp, compact = true) {
                 if (gallery.pages > 0) {
                     CoverBadge("${gallery.pages}P", outerPadding = 4.dp, compact = true)
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    gallery.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
                 Row(
+                    Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.Top
                 ) {
-                    if (gallery.categoryLabel.isNotBlank()) {
-                        StatusPill(
-                            text = gallery.categoryLabel,
-                            containerColor = colors.surfaceContainer,
-                            contentColor = colors.onSurface,
-                            leadingDot = categoryColor(gallery.category)
-                        )
-                    }
-                    if (gallery.languageLabel.isNotBlank()) {
-                        StatusPill(
-                            text = gallery.languageLabel,
-                            containerColor = colors.surfaceContainer,
-                            contentColor = colors.onSurfaceVariant
-                        )
+                    Text(
+                        gallery.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onRemove != null) {
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceContainerHigh)
+                                .clickable(onClickLabel = "移出云端收藏", onClick = onRemove),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Outlined.Clear,
+                                contentDescription = "移出云端收藏",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
+                GalleryMetaPills(gallery)
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val ratingVal = gallery.rating.takeIf { it.isNotBlank() && it != "0.0" }
-                    if (ratingVal != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Icon(Icons.Filled.Star, contentDescription = null, tint = extra.star, modifier = Modifier.size(14.dp))
-                            Text(
-                                ratingVal,
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = colors.onSurface
-                            )
-                        }
-                    }
+                    RatingInline(gallery.rating, iconSize = 14.dp, textColor = colors.onSurface)
                     if (gallery.posted.isNotBlank()) {
                         Text(
                             gallery.posted.take(16),
@@ -1110,11 +1027,10 @@ private fun CompactGalleryCard(gallery: Gallery, page: Int, open: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LinearProgressIndicator(
-                            progress = { (page.toFloat() / gallery.pages).coerceIn(0f, 1f) },
-                            modifier = Modifier.weight(1f).height(3.5.dp).clip(RoundedCornerShape(99.dp)),
-                            trackColor = colors.surfaceContainerHigh,
-                            drawStopIndicator = {}
+                        SlimProgressBar(
+                            progress = page.toFloat() / gallery.pages,
+                            modifier = Modifier.weight(1f),
+                            height = 3.5.dp
                         )
                         Text(
                             "$page/${gallery.pages}",
@@ -1129,9 +1045,13 @@ private fun CompactGalleryCard(gallery: Gallery, page: Int, open: () -> Unit) {
 }
 
 @Composable
-private fun GalleryCell(gallery: Gallery, page: Int, open: () -> Unit) {
+private fun GalleryCell(
+    gallery: Gallery,
+    page: Int,
+    onRemove: (() -> Unit)? = null,
+    open: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
-    val extra = LocalEhColors.current
     Column(
         Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -1152,6 +1072,25 @@ private fun GalleryCell(gallery: Gallery, page: Int, open: () -> Unit) {
                         "$page/${gallery.pages}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.onPrimary
+                    )
+                }
+            }
+            if (onRemove != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(LocalEhColors.current.badgeBg)
+                        .clickable(onClickLabel = "移出云端收藏", onClick = onRemove),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.Clear,
+                        contentDescription = "移出云端收藏",
+                        tint = LocalEhColors.current.badgeInk,
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }
@@ -1191,15 +1130,7 @@ private fun GalleryCell(gallery: Gallery, page: Int, open: () -> Unit) {
             } else {
                 Spacer(Modifier.weight(1f))
             }
-            val ratingVal = gallery.rating.takeIf { it.isNotBlank() && it != "0.0" }
-            if (ratingVal != null) {
-                Icon(Icons.Filled.Star, contentDescription = null, tint = extra.star, modifier = Modifier.size(13.dp))
-                Text(
-                    ratingVal,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    color = colors.onSurfaceVariant
-                )
-            }
+            RatingInline(gallery.rating, iconSize = 13.dp, textColor = colors.onSurfaceVariant)
         }
     }
 }
@@ -1247,11 +1178,10 @@ private fun CompactResumePill(entry: Entry, open: () -> Unit) {
                         color = colors.onSurfaceVariant
                     )
                 }
-                LinearProgressIndicator(
-                    progress = { (entry.page.toFloat() / entry.gallery.pages.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(99.dp)),
-                    trackColor = colors.surfaceContainerHigh,
-                    drawStopIndicator = {}
+                SlimProgressBar(
+                    progress = entry.page.toFloat() / entry.gallery.pages.coerceAtLeast(1),
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 3.dp
                 )
             }
             Icon(
@@ -1469,34 +1399,20 @@ private fun PagerCircleButton(
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val visualSize = if (emphasized) 38.dp else 34.dp
-    val bg = when {
-        emphasized && enabled -> colors.surfaceContainer
-        else -> Color.Transparent
-    }
-    val tint = when {
-        !enabled -> colors.onSurface.copy(alpha = 0.26f)
-        emphasized -> colors.onSurface
-        else -> colors.onSurfaceVariant
-    }
-    Box(
-        Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, onClickLabel = label, onClick = onClick)
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            Modifier
-                .size(visualSize)
-                .clip(CircleShape)
-                .background(bg),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(if (emphasized) 21.dp else 18.dp))
+    CircleActionButton(
+        icon = icon,
+        contentDescription = label,
+        onClick = onClick,
+        enabled = enabled,
+        visualSize = if (emphasized) 38.dp else 34.dp,
+        iconSize = if (emphasized) 21.dp else 18.dp,
+        containerColor = if (emphasized && enabled) colors.surfaceContainer else Color.Transparent,
+        iconTint = when {
+            !enabled -> colors.onSurface.copy(alpha = 0.26f)
+            emphasized -> colors.onSurface
+            else -> colors.onSurfaceVariant
         }
-    }
+    )
 }
 
 @Composable

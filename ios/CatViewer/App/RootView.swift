@@ -51,21 +51,17 @@ struct RootView: View {
 
         return TabView(selection: $state.selectedSection) {
             Tab(AppSection.browse.label, systemImage: AppSection.browse.symbol, value: AppSection.browse) {
-                BrowseRootStack()
+                SectionNavStack(path: $state.browsePath) { BrowseView() }
             }
             Tab(AppSection.library.label, systemImage: AppSection.library.symbol, value: AppSection.library) {
-                LibraryRootStack()
+                SectionNavStack(path: $state.libraryPath) { LibraryView() }
             }
             Tab(AppSection.downloads.label, systemImage: AppSection.downloads.symbol, value: AppSection.downloads) {
-                NavigationStack {
-                    DownloadsView()
-                }
+                NavigationStack { DownloadsView() }
             }
             .badge(activeDownloads)
             Tab(AppSection.settings.label, systemImage: AppSection.settings.symbol, value: AppSection.settings) {
-                NavigationStack {
-                    SettingsView()
-                }
+                NavigationStack { SettingsView() }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
@@ -114,9 +110,9 @@ struct RootView: View {
         } detail: {
             switch appState.selectedSection {
             case .browse:
-                BrowseRootStack()
+                SectionNavStack(path: $state.browsePath) { BrowseView() }
             case .library:
-                LibraryRootStack()
+                SectionNavStack(path: $state.libraryPath) { LibraryView() }
             case .downloads:
                 NavigationStack { DownloadsView() }
             case .settings:
@@ -131,26 +127,22 @@ struct RootView: View {
         let activeDownloads = activeDownloadCount
 
         return TabView(selection: $state.selectedSection) {
-            BrowseRootStack()
+            SectionNavStack(path: $state.browsePath) { BrowseView() }
                 .tabItem { Label(AppSection.browse.label, systemImage: AppSection.browse.symbol) }
                 .tag(AppSection.browse)
 
-            LibraryRootStack()
+            SectionNavStack(path: $state.libraryPath) { LibraryView() }
                 .tabItem { Label(AppSection.library.label, systemImage: AppSection.library.symbol) }
                 .tag(AppSection.library)
 
-            NavigationStack {
-                DownloadsView()
-            }
-            .tabItem { Label(AppSection.downloads.label, systemImage: AppSection.downloads.symbol) }
-            .badge(activeDownloads)
-            .tag(AppSection.downloads)
+            NavigationStack { DownloadsView() }
+                .tabItem { Label(AppSection.downloads.label, systemImage: AppSection.downloads.symbol) }
+                .badge(activeDownloads)
+                .tag(AppSection.downloads)
 
-            NavigationStack {
-                SettingsView()
-            }
-            .tabItem { Label(AppSection.settings.label, systemImage: AppSection.settings.symbol) }
-            .tag(AppSection.settings)
+            NavigationStack { SettingsView() }
+                .tabItem { Label(AppSection.settings.label, systemImage: AppSection.settings.symbol) }
+                .tag(AppSection.settings)
         }
     }
 
@@ -159,40 +151,21 @@ struct RootView: View {
     }
 }
 
-private struct BrowseRootStack: View {
-    @Environment(AppState.self) private var appState
+private struct SectionNavStack<Root: View>: View {
+    @Binding var path: [NavRoute]
+    @ViewBuilder let root: () -> Root
 
     var body: some View {
-        @Bindable var state = appState
-        NavigationStack(path: $state.browsePath) {
-            BrowseView()
+        NavigationStack(path: $path) {
+            root()
                 .navigationDestination(for: NavRoute.self) { route in
-                    routeDestination(route)
+                    switch route {
+                    case let .detail(gallery, openArchive):
+                        GalleryDetailView(seed: gallery, openArchiveOnLoad: openArchive)
+                    case let .tagSearch(query, site):
+                        ScopedSearchView(query: query, site: site)
+                    }
                 }
         }
-    }
-}
-
-private struct LibraryRootStack: View {
-    @Environment(AppState.self) private var appState
-
-    var body: some View {
-        @Bindable var state = appState
-        NavigationStack(path: $state.libraryPath) {
-            LibraryView()
-                .navigationDestination(for: NavRoute.self) { route in
-                    routeDestination(route)
-                }
-        }
-    }
-}
-
-@ViewBuilder
-private func routeDestination(_ route: NavRoute) -> some View {
-    switch route {
-    case let .detail(gallery, openArchive):
-        GalleryDetailView(seed: gallery, openArchiveOnLoad: openArchive)
-    case let .tagSearch(query, site):
-        ScopedSearchView(query: query, site: site)
     }
 }

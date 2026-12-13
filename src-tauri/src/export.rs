@@ -4,6 +4,7 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -40,16 +41,54 @@ pub fn sanitize_filename(name: &str) -> String {
     out
 }
 
+static CRC32_TABLE: LazyLock<[u32; 256]> = LazyLock::new(|| {
+    let mut table = [0u32; 256];
+    for (i, slot) in table.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+        *slot = c;
+    }
+    table
+});
+
 fn crc32_ieee(data: &[u8]) -> u32 {
+    let table = &*CRC32_TABLE;
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
+        crc = table[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
     !crc
+}
+
+/// Scans `dir` in a single `read_dir` pass for non-empty `{page}.bin` files within `1..=total.max(1)`.
+pub fn scan_downloaded_pages(dir: &Path, total: usize) -> Vec<(usize, PathBuf)> {
+    let max_page = total.max(1);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(usize, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let stem = name.to_str()?.strip_suffix(".bin")?;
+            let page = stem.parse::<usize>().ok()?;
+            if page < 1 || page > max_page {
+                return None;
+            }
+            entry
+                .metadata()
+                .is_ok_and(|m| m.len() > 0)
+                .then(|| (page, entry.path()))
+        })
+        .collect();
+    found.sort_unstable_by_key(|(page, _)| *page);
+    found
 }
 
 struct CentralMeta {
@@ -209,15 +248,7 @@ pub fn export_downloaded_gallery_zip(
     }
 
     let pad_width = if total >= 1000 { 4 } else { 3 };
-    let max_scan = total.max(1);
-    let page_files: Vec<(usize, PathBuf)> = (1..=max_scan)
-        .filter_map(|page| {
-            let bin = dir.join(format!("{page}.bin"));
-            fs::metadata(&bin)
-                .is_ok_and(|m| m.len() > 0)
-                .then_some((page, bin))
-        })
-        .collect();
+    let page_files = scan_downloaded_pages(&dir, total);
 
     if page_files.is_empty() {
         return Err("离线目录中没有可导出的图片文件。".into());

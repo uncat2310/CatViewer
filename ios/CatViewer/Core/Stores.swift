@@ -92,15 +92,11 @@ final class LibraryStore: @unchecked Sendable {
     private var removedBeforeLoad = Set<String>()
     private var historyClearedBeforeLoad = false
 
-    init(directory: URL? = nil, preloadSynchronously: Bool = false) {
+    init(directory: URL? = nil) {
         let base = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("CatViewer", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         self.fileURL = base.appendingPathComponent("library.json")
-        if preloadSynchronously {
-            self.entries = Self.readFromDisk(url: fileURL)
-            self.loadedFromDisk = true
-        }
     }
 
     /// Loads library JSON off the Main Thread so even 20,000+ local favorites never stall cold startup.
@@ -148,10 +144,6 @@ final class LibraryStore: @unchecked Sendable {
                 continuation.resume(returning: merged)
             }
         }
-    }
-
-    func snapshot() -> [String: LibraryEntry] {
-        lock.withLock { entries }
     }
 
     func recordProgress(gallery: Gallery, page: Int) -> LibraryEntry? {

@@ -17,6 +17,11 @@ enum NavRoute: Hashable {
 @MainActor
 @Observable
 final class AppState {
+    private enum CatalogSlot: Hashable {
+        case browse
+        case cloud
+    }
+
     // Core Services
     let sessionStore = KeychainSessionStore()
     let preferencesStore = PreferencesStore()
@@ -55,11 +60,8 @@ final class AppState {
     var toastMessage: String? = nil
 
     // Internal coordination
-    private var catalogCache: [CatalogRequest: (Date, BrowseState)] = [:]
-    private var browseTask: Task<Void, Never>?
-    private var cloudTask: Task<Void, Never>?
-    private var browsePrefetchTask: Task<Void, Never>?
-    private var cloudPrefetchTask: Task<Void, Never>?
+    private var catalogTasks: [CatalogSlot: Task<Void, Never>] = [:]
+    private var catalogPrefetchTasks: [CatalogSlot: Task<Void, Never>] = [:]
     private var toastTask: Task<Void, Never>?
     private var started = false
 
@@ -87,7 +89,6 @@ final class AppState {
             sessionProvider: { [weak self] in self?.session ?? Session() },
             preferencesProvider: { [weak self] in self?.preferences ?? Preferences() }
         )
-        self.downloadManager.refreshInitialCounts(records: initialDownloads)
     }
 
     // MARK: - Startup
@@ -95,6 +96,7 @@ final class AppState {
     func onAppAppear() {
         guard !started else { return }
         started = true
+        downloadManager.refreshInitialCounts(records: downloads)
         Task {
             let loaded = await libraryStore.loadAsync()
             let derived = await Self.computeDerivedLibrary(loaded)
@@ -145,6 +147,13 @@ final class AppState {
         mutate(&next)
         preferences = next
         preferencesStore.save(next)
+    }
+
+    func preferenceBinding<T>(_ keyPath: WritableKeyPath<Preferences, T>) -> Binding<T> {
+        Binding(
+            get: { self.preferences[keyPath: keyPath] },
+            set: { next in self.updatePreferences { $0[keyPath: keyPath] = next } }
+        )
     }
 
     func resetRecommendedPreferences() {
@@ -225,11 +234,10 @@ final class AppState {
     func submitSearch(_ input: String, isCloud: Bool = false) {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = galleryAddress(trimmed) {
-            let seed = Gallery(url: url.absoluteString, title: "画廊")
-            openDetail(seed)
+            openDetail(Gallery(url: url.absoluteString, title: "画廊"))
             return
         }
-        var next = isCloud ? cloudState.request : browseState.request
+        var next = (isCloud ? cloudState : browseState).request
         next.query = trimmed
         if !isCloud && next.channel != .latest && next.channel != .watched {
             next.channel = .latest
@@ -238,20 +246,14 @@ final class AppState {
     }
 
     func openDetail(_ gallery: Gallery, openArchive: Bool = false) {
-        let route = NavRoute.detail(gallery, openArchive: openArchive)
-        switch selectedSection {
-        case .browse:
-            browsePath.append(route)
-        case .library:
-            libraryPath.append(route)
-        case .downloads, .settings:
-            selectedSection = .browse
-            browsePath.append(route)
-        }
+        push(.detail(gallery, openArchive: openArchive))
     }
 
     func openTagSearch(_ query: String) {
-        let route = NavRoute.tagSearch(query: query, site: preferences.site)
+        push(.tagSearch(query: query, site: preferences.site))
+    }
+
+    private func push(_ route: NavRoute) {
         switch selectedSection {
         case .browse:
             browsePath.append(route)
@@ -263,56 +265,53 @@ final class AppState {
         }
     }
 
-    // MARK: - Catalog Loading (Memory LRU + Disk SWR Snapshot + Network)
+    // MARK: - Unified Catalog Loading (Repository Memory LRU + Disk SWR Snapshot + Network)
 
-    func loadCatalog(_ request: CatalogRequest, fresh: Bool = false) {
-        let isCloud = request.channel == .cloud
-        if !fresh, let (savedAt, cached) = catalogCache[request] {
-            if cached.result.value != nil,
-               isSnapshotFresh(savedAt: savedAt.timeIntervalSince1970, metaMinutes: preferences.metaMinutes) {
-                if isCloud {
-                    cloudTask?.cancel()
-                    cloudState = cached
-                } else {
-                    browseTask?.cancel()
-                    browseState = cached
-                }
-                return
-            } else {
-                catalogCache.removeValue(forKey: request)
-            }
-        }
+    private func catalogState(for slot: CatalogSlot) -> BrowseState {
+        slot == .cloud ? cloudState : browseState
+    }
 
-        let current = isCloud ? cloudState : browseState
+    private func setCatalogState(_ value: BrowseState, for slot: CatalogSlot) {
+        if slot == .cloud { cloudState = value } else { browseState = value }
+    }
+
+    private func cancelSlotTasks(_ slot: CatalogSlot) {
+        catalogTasks[slot]?.cancel()
+        catalogPrefetchTasks[slot]?.cancel()
+        catalogPrefetchTasks[slot] = nil
+    }
+
+    @discardableResult
+    func loadCatalog(_ request: CatalogRequest, fresh: Bool = false) -> Task<Void, Never> {
+        let slot: CatalogSlot = request.channel == .cloud ? .cloud : .browse
+        let current = catalogState(for: slot)
         let sameRequest = current.request == request
         let base = sameRequest ? current : BrowseState(request: request)
         let retained = sameRequest ? current.result.value : nil
         let targetURL = sameRequest ? (base.result.value?.url ?? request.url()) : request.url()
-        fetchCatalog(isCloud: isCloud, base: base, url: targetURL, pageIndex: base.pageIndex, fresh: fresh, retained: retained)
+        return fetchCatalog(slot: slot, base: base, url: targetURL, pageIndex: base.pageIndex, fresh: fresh, retained: retained)
+    }
+
+    func refreshCatalog(_ request: CatalogRequest) async {
+        await loadCatalog(request, fresh: true).value
     }
 
     func moveCatalog(isCloud: Bool, direction: String) {
-        let current = isCloud ? cloudState : browseState
+        let slot: CatalogSlot = isCloud ? .cloud : .browse
+        let current = catalogState(for: slot)
         guard let catalog = current.result.value else { return }
-        let target: (URL?, Int) = {
-            switch direction {
-            case "first": return (catalog.first ?? current.request.url(), 1)
-            case "previous": return (catalog.previous, current.pageIndex > 1 ? current.pageIndex - 1 : 0)
-            case "next": return (catalog.next, current.pageIndex > 0 ? current.pageIndex + 1 : 0)
-            case "last": return (catalog.last, 0)
-            default: return (nil, current.pageIndex)
-            }
-        }()
+        let target = catalog.navigationTarget(direction: direction, baseURL: current.request.url(), currentPage: current.pageIndex)
         guard let url = target.0 else { return }
-        fetchCatalog(isCloud: isCloud, base: current, url: url, pageIndex: target.1, fresh: false, retained: catalog)
+        fetchCatalog(slot: slot, base: current, url: url, pageIndex: target.1, fresh: false, retained: catalog)
     }
 
     func jumpCatalog(isCloud: Bool, targetPage: Int) {
         guard targetPage >= 1 else { return }
-        let current = isCloud ? cloudState : browseState
+        let slot: CatalogSlot = isCloud ? .cloud : .browse
+        let current = catalogState(for: slot)
         if targetPage == 1 || current.pages[targetPage] != nil {
             let dest = current.pages[targetPage] ?? current.request.url()
-            fetchCatalog(isCloud: isCloud, base: current, url: dest, pageIndex: targetPage, fresh: false, retained: current.result.value)
+            fetchCatalog(slot: slot, base: current, url: dest, pageIndex: targetPage, fresh: false, retained: current.result.value)
             return
         }
         let knownStart = current.pages.keys.filter { $0 > 0 && $0 < targetPage }.max() ?? 1
@@ -322,22 +321,18 @@ final class AppState {
             return
         }
 
-        if isCloud {
-            cloudTask?.cancel()
-            cloudPrefetchTask?.cancel()
-        } else {
-            browseTask?.cancel()
-            browsePrefetchTask?.cancel()
-        }
-        let loadingState = BrowseState(
-            request: current.request,
-            result: LoadState(value: current.result.value, busy: true),
-            pageIndex: current.pageIndex,
-            pages: current.pages
+        cancelSlotTasks(slot)
+        setCatalogState(
+            BrowseState(
+                request: current.request,
+                result: LoadState(value: current.result.value, busy: true),
+                pageIndex: current.pageIndex,
+                pages: current.pages
+            ),
+            for: slot
         )
-        if isCloud { cloudState = loadingState } else { browseState = loadingState }
 
-        let task = Task {
+        catalogTasks[slot] = Task {
             do {
                 var cursor = try await repository.catalog(
                     url: current.pages[knownStart] ?? current.request.url(),
@@ -353,60 +348,64 @@ final class AppState {
                     cursor = try await repository.catalog(url: nextURL, session: session, metaMinutes: preferences.metaMinutes)
                     foundPages[idx] = cursor.url
                 }
-                let committed = BrowseState(request: current.request, result: LoadState(value: cursor), pageIndex: targetPage, pages: foundPages)
-                commitCatalog(isCloud: isCloud, value: committed)
-                scheduleNextPagePrefetch(isCloud: isCloud, nextURL: cursor.next)
+                imageCache.prewarmCovers(cursor.galleries, network: network, session: session, maxPixelSize: 520)
+                setCatalogState(
+                    BrowseState(request: current.request, result: LoadState(value: cursor), pageIndex: targetPage, pages: foundPages),
+                    for: slot
+                )
+                scheduleNextPagePrefetch(slot: slot, nextURL: cursor.next)
             } catch {
                 if Task.isCancelled || error.isCancellationError { return }
-                let failed = BrowseState(
-                    request: current.request,
-                    result: LoadState(value: current.result.value, error: error.userMessage),
-                    pageIndex: current.pageIndex,
-                    pages: current.pages
+                setCatalogState(
+                    BrowseState(
+                        request: current.request,
+                        result: LoadState(value: current.result.value, error: error.userMessage),
+                        pageIndex: current.pageIndex,
+                        pages: current.pages
+                    ),
+                    for: slot
                 )
-                if isCloud { cloudState = failed } else { browseState = failed }
             }
         }
-        if isCloud { cloudTask = task } else { browseTask = task }
     }
 
+    @discardableResult
     private func fetchCatalog(
-        isCloud: Bool,
+        slot: CatalogSlot,
         base: BrowseState,
         url: URL,
         pageIndex: Int,
         fresh: Bool,
         retained: Catalog?
-    ) {
-        if isCloud {
-            cloudTask?.cancel()
-            cloudPrefetchTask?.cancel()
-        } else {
-            browseTask?.cancel()
-            browsePrefetchTask?.cancel()
-        }
-
-        let busyState = BrowseState(
-            request: base.request,
-            result: LoadState(value: retained, busy: true),
-            pageIndex: base.pageIndex,
-            pages: base.pages
+    ) -> Task<Void, Never> {
+        cancelSlotTasks(slot)
+        setCatalogState(
+            BrowseState(
+                request: base.request,
+                result: LoadState(value: retained, busy: true),
+                pageIndex: base.pageIndex,
+                pages: base.pages
+            ),
+            for: slot
         )
-        if isCloud { cloudState = busyState } else { browseState = busyState }
 
         let task = Task {
             if base.request.channel == .watched && !session.connected {
-                let errState = BrowseState(request: base.request, result: LoadState(error: "登录账号后即可查看关注列表。"))
-                if isCloud { cloudState = errState } else { browseState = errState }
+                setCatalogState(
+                    BrowseState(request: base.request, result: LoadState(error: "登录账号后即可查看关注列表。")),
+                    for: slot
+                )
                 return
             }
 
-            // Tier 2: Instant disk JSON snapshot (Stale-While-Revalidate)
+            // Tier 1 & 2: Instant memory LRU hit or disk JSON snapshot (Stale-While-Revalidate)
             var shownSnapshot: Catalog?
-            if !fresh && pageIndex == 1 && url == base.request.url() {
+            if !fresh {
                 if let snap = await repository.catalogSnapshot(url: url, session: session, metaMinutes: preferences.metaMinutes) {
+                    try? Task.checkCancellation()
+                    if Task.isCancelled { return }
                     shownSnapshot = snap.catalog
-                    imageCache.prewarmCovers(snap.catalog.galleries, network: network, session: session)
+                    imageCache.prewarmCovers(snap.catalog.galleries, network: network, session: session, maxPixelSize: 520)
                     var nextPages = base.pages
                     if pageIndex > 0 { nextPages[pageIndex] = snap.catalog.url }
                     let hydrated = BrowseState(
@@ -415,18 +414,15 @@ final class AppState {
                         pageIndex: pageIndex,
                         pages: nextPages
                     )
+                    setCatalogState(hydrated, for: slot)
                     if snap.fresh {
-                        commitCatalog(isCloud: isCloud, value: hydrated)
-                        scheduleNextPagePrefetch(isCloud: isCloud, nextURL: snap.catalog.next)
+                        scheduleNextPagePrefetch(slot: slot, nextURL: snap.catalog.next)
                         return
-                    } else {
-                        if isCloud { cloudState = hydrated } else { browseState = hydrated }
                     }
                 }
             }
 
             do {
-                // Auto-fetch ExHentai igneous pass once when switching to ExHentai while logged in
                 if base.request.site == .private && base.request.channel != .top && session.connected && !session.privateReady {
                     if let upgraded = try? await network.refreshPass(auth: session) {
                         sessionStore.save(upgraded)
@@ -440,66 +436,48 @@ final class AppState {
                     fresh: fresh || shownSnapshot != nil
                 )
                 try Task.checkCancellation()
-                imageCache.prewarmCovers(result.galleries, network: network, session: session)
+                imageCache.prewarmCovers(result.galleries, network: network, session: session, maxPixelSize: 520)
                 var nextPages = base.pages
                 if pageIndex > 0 { nextPages[pageIndex] = result.url }
-                let committed = BrowseState(
-                    request: base.request,
-                    result: LoadState(value: result),
-                    pageIndex: pageIndex,
-                    pages: nextPages
+                setCatalogState(
+                    BrowseState(request: base.request, result: LoadState(value: result), pageIndex: pageIndex, pages: nextPages),
+                    for: slot
                 )
-                commitCatalog(isCloud: isCloud, value: committed)
-                scheduleNextPagePrefetch(isCloud: isCloud, nextURL: result.next)
+                scheduleNextPagePrefetch(slot: slot, nextURL: result.next)
             } catch {
                 if Task.isCancelled || error.isCancellationError { return }
                 if let snap = shownSnapshot {
                     var nextPages = base.pages
                     if pageIndex > 0 { nextPages[pageIndex] = snap.url }
-                    let fallback = BrowseState(
-                        request: base.request,
-                        result: LoadState(value: snap),
-                        pageIndex: pageIndex,
-                        pages: nextPages
+                    setCatalogState(
+                        BrowseState(request: base.request, result: LoadState(value: snap), pageIndex: pageIndex, pages: nextPages),
+                        for: slot
                     )
-                    if isCloud { cloudState = fallback } else { browseState = fallback }
                     showToast("当前显示缓存内容，\(error.userMessage)")
                 } else {
-                    let failed = BrowseState(
-                        request: base.request,
-                        result: LoadState(value: base.result.value, error: error.userMessage),
-                        pageIndex: base.pageIndex,
-                        pages: base.pages
+                    setCatalogState(
+                        BrowseState(
+                            request: base.request,
+                            result: LoadState(value: base.result.value, error: error.userMessage),
+                            pageIndex: base.pageIndex,
+                            pages: base.pages
+                        ),
+                        for: slot
                     )
-                    if isCloud { cloudState = failed } else { browseState = failed }
                 }
             }
         }
-        if isCloud { cloudTask = task } else { browseTask = task }
+        catalogTasks[slot] = task
+        return task
     }
 
-    private func commitCatalog(isCloud: Bool, value: BrowseState) {
-        catalogCache[value.request] = (Date(), value)
-        if catalogCache.count > 18 {
-            if let oldest = catalogCache.min(by: { $0.value.0 < $1.value.0 })?.key {
-                catalogCache.removeValue(forKey: oldest)
-            }
-        }
-        if isCloud { cloudState = value } else { browseState = value }
-    }
-
-    private func scheduleNextPagePrefetch(isCloud: Bool, nextURL: URL?) {
-        if isCloud {
-            cloudPrefetchTask?.cancel()
-            cloudPrefetchTask = nil
-        } else {
-            browsePrefetchTask?.cancel()
-            browsePrefetchTask = nil
-        }
+    private func scheduleNextPagePrefetch(slot: CatalogSlot, nextURL: URL?) {
+        catalogPrefetchTasks[slot]?.cancel()
+        catalogPrefetchTasks[slot] = nil
         guard let nextURL else { return }
         let activeSession = session
         let metaMinutes = preferences.metaMinutes
-        let task = Task { [weak self] in
+        catalogPrefetchTasks[slot] = Task { [weak self] in
             // Let current page's covers finish first so prefetch never competes for bandwidth
             try? await Task.sleep(for: .milliseconds(320))
             guard let self, !Task.isCancelled else { return }
@@ -517,13 +495,11 @@ final class AppState {
                 )
             }
         }
-        if isCloud { cloudPrefetchTask = task } else { browsePrefetchTask = task }
     }
 
     func invalidateCatalogs() {
-        browsePrefetchTask?.cancel()
-        cloudPrefetchTask?.cancel()
-        catalogCache.removeAll()
+        cancelSlotTasks(.browse)
+        cancelSlotTasks(.cloud)
         loadCatalog(browseState.request, fresh: true)
         if selectedShelf == .cloud && session.connected {
             loadCatalog(cloudState.request, fresh: true)
@@ -531,9 +507,50 @@ final class AppState {
     }
 
     func invalidateCloudCatalog() {
-        catalogCache = catalogCache.filter { $0.key.channel != .cloud }
+        cancelSlotTasks(.cloud)
         if selectedShelf == .cloud || cloudState.result.value != nil {
             loadCatalog(cloudState.request, fresh: true)
+        }
+    }
+
+    func removeCloudFavorite(_ gallery: Gallery) {
+        guard session.connected else {
+            showToast("请先登录账号")
+            return
+        }
+        let previousState = cloudState
+        catalogPrefetchTasks[.cloud]?.cancel()
+        catalogPrefetchTasks[.cloud] = nil
+        if let cat = cloudState.result.value {
+            let remaining = cat.galleries.filter { $0.key != gallery.key }
+            if remaining.count != cat.galleries.count {
+                let updated = Catalog(
+                    galleries: remaining,
+                    url: cat.url,
+                    first: cat.first,
+                    previous: cat.previous,
+                    next: cat.next,
+                    last: cat.last,
+                    folders: cat.folders,
+                    resultCount: cat.resultCount
+                )
+                cloudState = BrowseState(
+                    request: cloudState.request,
+                    result: LoadState(value: updated, busy: cloudState.result.busy),
+                    pageIndex: cloudState.pageIndex,
+                    pages: cloudState.pages
+                )
+            }
+        }
+        let activeSession = session
+        Task {
+            do {
+                try await repository.updateFavorite(gallery: gallery, slot: nil, note: "", session: activeSession)
+                showToast("已移出云端收藏")
+            } catch {
+                cloudState = previousState
+                showToast(error.userMessage)
+            }
         }
     }
 
@@ -612,13 +629,20 @@ final class AppState {
 
     // MARK: - Account, Quota, Proxy & Cache
 
-    func importSession(_ rawCookies: String) async {
+    private func runAccountAction(_ operation: () async throws -> Void) async {
         guard !accountBusy else { return }
         accountBusy = true
         accountError = nil
         defer { accountBusy = false }
-
         do {
+            try await operation()
+        } catch {
+            accountError = error.userMessage
+        }
+    }
+
+    func importSession(_ rawCookies: String) async {
+        await runAccountAction {
             let incoming = try Session.fromCookies(rawCookies)
             sessionStore.save(incoming)
             session = incoming
@@ -631,67 +655,47 @@ final class AppState {
                 accountError = "Cookie 已保存，站点暂时无法验证会话，请重试。"
             }
             invalidateCatalogs()
-        } catch {
-            accountError = error.userMessage
         }
     }
 
     func probeSession() async {
-        guard !accountBusy else { return }
-        accountBusy = true
-        accountError = nil
-        defer { accountBusy = false }
-
-        do {
+        await runAccountAction {
             guard session.connected else { throw CatError("请先登录或导入 Cookie。") }
             try await network.probe(site: preferences.site, auth: session)
             showToast("\(preferences.site.label)会话已验证")
-        } catch {
-            accountError = error.userMessage
         }
     }
 
     func refreshPrivatePass() async {
-        guard !accountBusy else { return }
-        accountBusy = true
-        accountError = nil
-        defer { accountBusy = false }
-
-        do {
+        await runAccountAction {
             let upgraded = try await network.refreshPass(auth: session)
             try await network.probe(site: .private, auth: upgraded)
             sessionStore.save(upgraded)
             session = upgraded
             showToast("里站通行证已刷新")
             invalidateCatalogs()
-        } catch {
-            accountError = error.userMessage
         }
     }
 
     func signOut() async {
-        guard !accountBusy else { return }
-        accountBusy = true
-        accountError = nil
-        defer { accountBusy = false }
-
-        sessionStore.save(Session())
-        session = Session()
-        await repository.clearAllCache()
-        cloudTask?.cancel()
-        cloudState = BrowseState(request: CatalogRequest(site: preferences.site, channel: .cloud))
-        quotaState = LoadState()
-        invalidateCatalogs()
-        await refreshCacheSize()
-        showToast("已退出登录")
+        await runAccountAction {
+            sessionStore.save(Session())
+            session = Session()
+            await repository.clearAllCache()
+            cancelSlotTasks(.cloud)
+            cloudState = BrowseState(request: CatalogRequest(site: preferences.site, channel: .cloud))
+            quotaState = LoadState()
+            invalidateCatalogs()
+            await refreshCacheSize()
+            showToast("已退出登录")
+        }
     }
 
     func fetchImageQuota() async {
         guard !quotaState.busy else { return }
         quotaState = LoadState(value: quotaState.value, busy: true)
         do {
-            let q = try await repository.quota(session: session)
-            quotaState = LoadState(value: q)
+            quotaState = LoadState(value: try await repository.quota(session: session))
         } catch {
             quotaState = LoadState(value: quotaState.value, error: error.userMessage)
         }
@@ -701,8 +705,7 @@ final class AppState {
         guard !quotaState.busy else { return }
         quotaState = LoadState(value: quotaState.value, busy: true)
         do {
-            let q = try await repository.resetQuota(session: session)
-            quotaState = LoadState(value: q)
+            quotaState = LoadState(value: try await repository.resetQuota(session: session))
             showToast("图片配额已重置")
         } catch {
             quotaState = LoadState(value: quotaState.value, error: error.userMessage)
@@ -728,7 +731,6 @@ final class AppState {
     }
 
     func clearCache() async {
-        catalogCache.removeAll()
         await repository.clearAllCache()
         await refreshCacheSize()
         showToast("已清理缓存")

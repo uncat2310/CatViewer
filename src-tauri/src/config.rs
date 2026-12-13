@@ -5,9 +5,27 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
+
+pub struct AtomicBusyGuard {
+    flag: &'static AtomicBool,
+}
+
+impl AtomicBusyGuard {
+    pub fn try_acquire(flag: &'static AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self { flag })
+    }
+}
+
+impl Drop for AtomicBusyGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -16,8 +34,6 @@ pub struct SessionData {
     pub ipb_pass_hash: String,
     pub igneous: String,
     pub sk: String,
-    pub uconfig: String,
-    pub display_name: String,
     /// "unlocked" | "mystery" | "none" | "error"
     pub ex_status: String,
     pub ex_message: String,
@@ -65,7 +81,6 @@ impl SessionData {
             } else {
                 "***".to_string()
             },
-            display_name: self.display_name.clone(),
             ex_status: if self.ex_status.is_empty() {
                 if self.has_valid_igneous() {
                     "unlocked".to_string()
@@ -87,7 +102,6 @@ pub struct SessionSummary {
     pub has_pass_hash: bool,
     pub has_igneous: bool,
     pub igneous_preview: String,
-    pub display_name: String,
     pub ex_status: String,
     pub ex_message: String,
 }
@@ -227,16 +241,17 @@ impl ConfigStore {
 }
 
 pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("序列化失败：{e}"))?;
+    atomic_write_json_bytes(path, &bytes)
+}
+
+pub fn atomic_write_json_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("无效的配置路径")?;
     fs::create_dir_all(dir).map_err(|e| format!("无法创建目录：{e}"))?;
-    let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("序列化失败：{e}"))?;
     let mut temp =
         tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("无法创建临时文件：{e}"))?;
-    temp.write_all(&bytes)
+    temp.write_all(bytes)
         .map_err(|e| format!("写入失败：{e}"))?;
-    temp.as_file()
-        .sync_all()
-        .map_err(|e| format!("同步磁盘失败：{e}"))?;
     temp.persist(path)
         .map_err(|e| format!("保存文件失败：{e}"))?;
     Ok(())

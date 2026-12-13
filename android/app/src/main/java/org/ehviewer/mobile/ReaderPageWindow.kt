@@ -3,10 +3,12 @@ package org.ehviewer.mobile
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.os.SystemClock
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import coil.ImageLoader
+import coil.request.ErrorResult
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
@@ -20,8 +22,10 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
+@Immutable
 internal data class PageFile(val file: File, val aspect: Float, val revision: Long)
 
+@Immutable
 internal data class PageDecodeSize(val width: Int, val height: Int, val fit: Fit) {
     fun request(context: Context, image: PageFile): ImageRequest = ImageRequest.Builder(context)
         .data(image.file)
@@ -61,19 +65,24 @@ internal fun readerSpreadPages(index: Int, total: Int, stride: Int, rtl: Boolean
     return (first..last).let { if (rtl) it.reversed() else it }.toList()
 }
 
+internal fun readerSpreadStart(page: Int, total: Int, stride: Int): Int {
+    val safeTotal = total.coerceAtLeast(1)
+    val safeStride = stride.coerceAtLeast(1)
+    val clamped = page.coerceIn(1, safeTotal)
+    return ((clamped - 1) / safeStride) * safeStride + 1
+}
+
 internal fun readerStepDestination(current: Int, delta: Int, total: Int, stride: Int): Int? {
     val safeTotal = total.coerceAtLeast(1)
     val safeStride = stride.coerceAtLeast(1)
-    val clamped = current.coerceIn(1, safeTotal)
-    val groupStart = ((clamped - 1) / safeStride) * safeStride + 1
-    val dest = groupStart + delta * safeStride
+    val dest = readerSpreadStart(current, safeTotal, safeStride) + delta * safeStride
     return if (dest in 1..safeTotal) dest else null
 }
 
 internal fun readerPageOrder(page: Int, total: Int, stride: Int, ahead: Int, backwards: Boolean): List<Int> {
     if (total <= 0 || stride <= 0) return emptyList()
     val clamped = page.coerceIn(1, total)
-    val first = ((clamped - 1) / stride) * stride + 1
+    val first = readerSpreadStart(clamped, total, stride)
     val end = minOf(total, maxOf(first, first + stride - 1))
     val forward = (end + 1)..minOf(total, end + ahead)
     val back = (first - 1) downTo maxOf(1, first - ahead)
@@ -135,6 +144,7 @@ internal class ReaderPageWindow(
     private var retained = (maxOf(1, request.start - 2)..minOf(request.gallery.pages, request.start + 6)).toSet()
     private var near = emptySet<Int>()
     private var size: PageDecodeSize? = null
+    private var scrollingMode: Boolean = false
     private var indexWarmJob: Job? = null
     private var retryPumpJob: Job? = null
 
@@ -162,7 +172,14 @@ internal class ReaderPageWindow(
         if (item.state.value.error == null) load(number)
     }
 
-    fun update(number: Int, stride: Int, distance: Int, backwards: Boolean, spec: PageDecodeSize) {
+    fun update(
+        number: Int,
+        stride: Int,
+        distance: Int,
+        backwards: Boolean,
+        spec: PageDecodeSize,
+        scrolling: Boolean = false
+    ) {
         val total = request.gallery.pages.coerceAtLeast(1)
         val safeStride = stride.coerceAtLeast(1)
         val clamped = number.coerceIn(1, total)
@@ -172,9 +189,11 @@ internal class ReaderPageWindow(
             else -> minOf(distance, 2)
         }
         val next = readerPageOrder(clamped, total, safeStride, prefetch, backwards)
-        val groupStart = ((clamped - 1) / safeStride) * safeStride + 1
+        val groupStart = readerSpreadStart(clamped, total, safeStride)
         val visibleCount = minOf(safeStride, next.size, (total - groupStart + 1).coerceAtLeast(0))
         val nextVisible = next.take(visibleCount).toSet()
+        val enteredScroll = scrolling && !scrollingMode
+        scrollingMode = scrolling
         if (size != spec) pages.values.forEach { it.decode?.cancel(); it.decode = null }
         val newlyVisible = nextVisible - visible
         visible = nextVisible
@@ -190,6 +209,19 @@ internal class ReaderPageWindow(
             } else if (id !in near && id !in visible && slot.decode != null) {
                 slot.decode?.cancel()
                 slot.decode = null
+            }
+        }
+        if (enteredScroll) {
+            pages.forEach { (_, slot) ->
+                val page = slot.state.value.value
+                if (page != null && page.aspect <= 0f) {
+                    scope.launch {
+                        val measured = measureAspect(page.file)
+                        if (slot.state.value.value == page) {
+                            slot.state.value = slot.state.value.copy(value = page.copy(aspect = measured))
+                        }
+                    }
+                }
             }
         }
         visible.forEach {
@@ -262,13 +294,11 @@ internal class ReaderPageWindow(
             quality == PictureQuality.Preferred -> 2
             else -> 1
         }
-        // While the currently visible page is still priming on cold open, keep background concurrency gentle
-        // so E-Hentai never drops page 2/3 to burst throttling; once visible finishes, fan out to full speed.
-        val limit = if (visibleStillLoading) minOf(baseLimit, 2) else baseLimit
         val activeBackground = pages.count { (number, slot) ->
             number !in visible && slot.transfer?.isActive == true
         }
-        var available = (limit - activeBackground).coerceAtLeast(0)
+        // Prioritize the visible page completely before launching new background prefetch transfers.
+        var available = if (visibleStillLoading) 0 else (baseLimit - activeBackground).coerceAtLeast(0)
         val now = SystemClock.elapsedRealtime()
         val immediateNext = ordered.filterNot(visible::contains).take(2).toSet()
         var earliestRetryDelay = Long.MAX_VALUE
@@ -313,13 +343,7 @@ internal class ReaderPageWindow(
         item.transfer = scope.launch {
             val outcome = readerResult {
                 val file = repository.page(request.gallery, number, quality, request.offline, reload)
-                val aspect = withContext(Dispatchers.IO) {
-                    val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(file.path, dimensions)
-                    if (dimensions.outWidth > 0 && dimensions.outHeight > 0) {
-                        dimensions.outWidth.toFloat() / dimensions.outHeight
-                    } else 0.72f
-                }
+                val aspect = if (scrollingMode) measureAspect(file) else 0f
                 PageFile(file, aspect, item.revision)
             }
             item.state.value = outcome.fold(
@@ -348,8 +372,22 @@ internal class ReaderPageWindow(
         val page = slot.state.value.value ?: return
         if (slot.decode != null) return
         slot.decode = scope.launch {
-            decodeSlots.withPermit { loader.execute(spec.request(context, page)) }
+            try {
+                val result = decodeSlots.withPermit { loader.execute(spec.request(context, page)) }
+                if (result is ErrorResult) slot.decode = null
+            } catch (t: Throwable) {
+                slot.decode = null
+                throw t
+            }
         }
+    }
+
+    private suspend fun measureAspect(file: File): Float = withContext(Dispatchers.IO) {
+        val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, dimensions)
+        if (dimensions.outWidth > 0 && dimensions.outHeight > 0) {
+            dimensions.outWidth.toFloat() / dimensions.outHeight
+        } else 0.72f
     }
 
     private fun slot(number: Int) = pages.getOrPut(number, ::Slot)

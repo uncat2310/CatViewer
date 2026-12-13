@@ -2,6 +2,7 @@ package org.ehviewer.mobile
 
 import android.Manifest
 import android.animation.ValueAnimator
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -46,22 +48,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -84,8 +94,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -201,6 +213,30 @@ fun GlyphButton(
     }
 }
 
+fun coverTargetSizePx(context: Context, compact: Boolean = false): Pair<Int, Int> {
+    val dm = context.resources.displayMetrics
+    val width = if (compact) {
+        (80 * dm.density).toInt().coerceAtLeast(120)
+    } else {
+        ((dm.widthPixels - (39 * dm.density).toInt()) / 2).coerceIn(220, 560)
+    }
+    return width to (width / 0.73f).toInt()
+}
+
+fun coverImageRequest(context: Context, model: Any, compact: Boolean = false): ImageRequest {
+    val (width, height) = coverTargetSizePx(context, compact)
+    return ImageRequest.Builder(context)
+        .data(model)
+        .size(width, height)
+        .precision(Precision.INEXACT)
+        .scale(Scale.FILL)
+        .allowRgb565(true)
+        .memoryCachePolicy(CachePolicy.ENABLED)
+        .diskCachePolicy(CachePolicy.ENABLED)
+        .crossfade(false)
+        .build()
+}
+
 @Composable
 fun Cover(
     model: Any?,
@@ -208,6 +244,7 @@ fun Cover(
     radius: Dp = 12.dp,
     description: String? = null,
     showPlaceholderIcon: Boolean = true,
+    compact: Boolean = false,
     overlay: @Composable BoxScope.() -> Unit = {}
 ) {
     val shape = RoundedCornerShape(radius)
@@ -230,17 +267,20 @@ fun Cover(
             val context = LocalContext.current
             var attempt by remember(model) { mutableIntStateOf(0) }
             var failed by remember(model, attempt) { mutableStateOf(false) }
-            val request = remember(model, attempt, context) {
-                if (model is ImageRequest) model
-                else ImageRequest.Builder(context)
-                    .data(model)
-                    .precision(Precision.INEXACT)
-                    .scale(Scale.FILL)
-                    .allowRgb565(true)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .crossfade(false)
-                    .build()
+            val request = remember(model, attempt, compact, context) {
+                when (model) {
+                    is ImageRequest -> model
+                    is String -> coverImageRequest(context, model, compact)
+                    else -> ImageRequest.Builder(context)
+                        .data(model)
+                        .precision(Precision.INEXACT)
+                        .scale(Scale.FILL)
+                        .allowRgb565(true)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
+                        .build()
+                }
             }
             key(model, attempt) {
                 AsyncImage(
@@ -596,6 +636,251 @@ fun StatePanel(
 
 @Composable
 fun Gap(size: Dp = 8.dp) = Spacer(Modifier.width(size))
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppBottomSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        SyncSheetSystemBars()
+        content()
+    }
+}
+
+@Composable
+fun ConfirmDialog(
+    title: String,
+    body: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    destructive: Boolean = true
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(body) },
+        confirmButton = {
+            if (destructive) {
+                TextButton(onClick = onConfirm) {
+                    Text(confirmLabel, color = MaterialTheme.colorScheme.error)
+                }
+            } else {
+                Button(onClick = onConfirm) { Text(confirmLabel) }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+@Composable
+fun ReaderToggleRows(
+    prefs: Preferences,
+    store: PreferencesStore,
+    tapSubtitle: String = "轻点中央区域呼出或隐藏控制栏",
+    statusTitle: String = "隐藏控制栏时显示角标页码"
+) {
+    InsetRow(
+        title = "点击屏幕左右边缘翻页",
+        subtitle = tapSubtitle,
+        trailing = {
+            Switch(
+                checked = prefs.tapZoneFlip,
+                onCheckedChange = { on -> store.update { it.copy(tapZoneFlip = on) } }
+            )
+        }
+    )
+    InsetDivider()
+    InsetRow(
+        title = "音量键翻页",
+        trailing = {
+            Switch(
+                checked = prefs.volumeKeyFlip,
+                onCheckedChange = { on -> store.update { it.copy(volumeKeyFlip = on) } }
+            )
+        }
+    )
+    InsetDivider()
+    InsetRow(
+        title = statusTitle,
+        trailing = {
+            Switch(
+                checked = prefs.showReaderStatus,
+                onCheckedChange = { on -> store.update { it.copy(showReaderStatus = on) } }
+            )
+        }
+    )
+}
+
+@Composable
+fun <T> SegmentedSetting(
+    title: String,
+    items: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    titleStyle: TextStyle = MaterialTheme.typography.labelLarge,
+    titleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    spacing: Dp = 6.dp
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(spacing)) {
+        Text(title, style = titleStyle, color = titleColor)
+        SegmentedControl(items = items, selected = selected, label = label, onSelect = onSelect)
+        if (!subtitle.isNullOrBlank()) {
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+fun CircleActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    visualSize: Dp = 38.dp,
+    iconSize: Dp = 20.dp,
+    containerColor: Color = Color.Transparent,
+    iconTint: Color = Color.Unspecified,
+    badgeDot: Boolean = false
+) {
+    val colors = MaterialTheme.colorScheme
+    val resolvedTint = if (iconTint != Color.Unspecified) iconTint
+    else if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.26f)
+    Box(
+        modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClickLabel = contentDescription, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier
+                .size(visualSize)
+                .clip(CircleShape)
+                .background(containerColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = resolvedTint, modifier = Modifier.size(iconSize))
+            if (badgeDot) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 7.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SlimProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    height: Dp = 4.dp,
+    color: Color = Color.Unspecified
+) {
+    val colors = MaterialTheme.colorScheme
+    LinearProgressIndicator(
+        progress = { progress.coerceIn(0f, 1f) },
+        modifier = modifier.height(height).clip(RoundedCornerShape(99.dp)),
+        color = if (color != Color.Unspecified) color else colors.primary,
+        trackColor = colors.surfaceContainerHigh,
+        drawStopIndicator = {}
+    )
+}
+
+@Composable
+fun RatingInline(
+    rating: String,
+    suffix: String? = null,
+    iconSize: Dp = 14.dp,
+    textColor: Color = Color.Unspecified
+) {
+    val ratingVal = rating.takeIf { it.isNotBlank() && it != "0.0" } ?: return
+    val resolvedColor = if (textColor != Color.Unspecified) textColor else MaterialTheme.colorScheme.onSurface
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(Icons.Filled.Star, contentDescription = null, tint = LocalEhColors.current.star, modifier = Modifier.size(iconSize))
+        Text(
+            if (!suffix.isNullOrBlank()) "$ratingVal ($suffix)" else ratingVal,
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            color = resolvedColor
+        )
+    }
+}
+
+@Composable
+fun GalleryMetaPills(gallery: Gallery, extraPill: String? = null) {
+    val colors = MaterialTheme.colorScheme
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (gallery.categoryLabel.isNotBlank()) {
+            StatusPill(
+                text = gallery.categoryLabel,
+                containerColor = colors.surfaceContainer,
+                contentColor = colors.onSurface,
+                leadingDot = categoryColor(gallery.category)
+            )
+        }
+        if (gallery.languageLabel.isNotBlank()) {
+            StatusPill(
+                text = gallery.languageLabel,
+                containerColor = colors.surfaceContainer,
+                contentColor = colors.onSurfaceVariant
+            )
+        }
+        if (!extraPill.isNullOrBlank()) {
+            StatusPill(
+                text = extraPill,
+                containerColor = colors.surfaceContainer,
+                contentColor = colors.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+fun ResetScrollOnUrlChange(url: String?, onReset: suspend () -> Unit) {
+    var lastUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(url) {
+        if (url != null && lastUrl != null && url != lastUrl) {
+            onReset()
+        }
+        if (url != null) lastUrl = url
+    }
+}
+
+@Composable
+fun SheetLoadingRow(text: String, verticalPadding: Dp = 18.dp) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = verticalPadding),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+        Gap(10.dp)
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+    }
+}
 
 /** Unified top safe-area padding covering both the system status bar and display punch-hole cutout. */
 @Composable

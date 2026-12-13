@@ -1,35 +1,57 @@
 import Foundation
 import UIKit
 
-/// Async semaphore for pacing E-Hentai `showpage` JSON API calls so bursts never trip flood limits.
+/// Cancellation-aware async semaphore for pacing E-Hentai `showpage` JSON API calls.
 actor AsyncGate {
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
     private var permits: Int
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [Waiter] = []
 
     init(permits: Int) {
         self.permits = max(1, permits)
     }
 
     func withPermit<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
-        await acquire()
+        try await acquire()
         defer { release() }
         return try await operation()
     }
 
-    private func acquire() async {
+    private func acquire() async throws {
+        try Task.checkCancellation()
         if permits > 0 {
             permits -= 1
             return
         }
-        await withCheckedContinuation { cont in
-            waiters.append(cont)
+        let waiterId = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                waiters.append(Waiter(id: waiterId, continuation: cont))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterId) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        if let idx = waiters.firstIndex(where: { $0.id == id }) {
+            let removed = waiters.remove(at: idx)
+            removed.continuation.resume(throwing: CancellationError())
         }
     }
 
     private func release() {
         if !waiters.isEmpty {
             let next = waiters.removeFirst()
-            next.resume()
+            next.continuation.resume()
         } else {
             permits += 1
         }
@@ -47,19 +69,22 @@ actor GalleryRepository {
     private struct TimedDetail {
         let value: GalleryDetail
         let expires: Date
+        var lastUsed: Date
     }
     private struct TimedPage {
         let value: ImagePage
         let expires: Date
+        var lastUsed: Date
     }
     private struct RouteKey {
         let showKey: String?
         let retryAt: Date
+        var lastUsed: Date
     }
-
     private struct TimedCatalog {
         let value: Catalog
         let expires: Date
+        var lastUsed: Date
     }
 
     private var catalogMemoryCache: [String: TimedCatalog] = [:]
@@ -73,7 +98,8 @@ actor GalleryRepository {
     private var inflightDetails: [String: Task<GalleryDetail, Error>] = [:]
     private var inflightSheets: [String: Task<URL, Error>] = [:]
     private var lastTrim = Date.distantPast
-    private let showPageGate = AsyncGate(permits: 2)
+    private var isTrimming = false
+    private let showPageGate = AsyncGate(permits: 6)
 
     init(network: NetworkClient, downloads: DownloadStore, imageCache: ImageCache) {
         self.network = network
@@ -90,22 +116,51 @@ actor GalleryRepository {
         try? fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
     }
 
+    private func offActor<T: Sendable>(priority: TaskPriority = .userInitiated, _ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached(priority: priority, operation: work).value
+    }
+
+    private func offActorValue<T: Sendable>(priority: TaskPriority = .userInitiated, _ work: @escaping @Sendable () -> T) async -> T {
+        await Task.detached(priority: priority, operation: work).value
+    }
+
     // MARK: - Catalog & SWR Snapshots
 
-    func catalogSnapshot(url: URL, session: Session, metaMinutes: Int) -> (catalog: Catalog, fresh: Bool)? {
-        let key = sha256Hex("\(session.cacheKey)|\(url.absoluteString)")
-        let file = snapshotsDir.appendingPathComponent("\(key).json")
-        guard let data = try? Data(contentsOf: file),
-              let snap = try? JSONDecoder().decode(CatalogSnapshot.self, from: data)
-        else { return nil }
-        let fresh = isSnapshotFresh(savedAt: snap.savedAt, metaMinutes: metaMinutes)
-        return (snap.catalog, fresh)
+    func cachedCatalog(url: URL, session: Session) -> Catalog? {
+        let key = "\(session.cacheKey)|\(url.absoluteString)"
+        let now = Date()
+        if var mem = catalogMemoryCache[key], mem.expires > now {
+            mem.lastUsed = now
+            catalogMemoryCache[key] = mem
+            return mem.value
+        }
+        return nil
+    }
+
+    func catalogSnapshot(url: URL, session: Session, metaMinutes: Int) async -> (catalog: Catalog, fresh: Bool)? {
+        let key = "\(session.cacheKey)|\(url.absoluteString)"
+        let now = Date()
+        if var mem = catalogMemoryCache[key] {
+            mem.lastUsed = now
+            catalogMemoryCache[key] = mem
+            return (mem.value, mem.expires > now)
+        }
+        let file = snapshotsDir.appendingPathComponent("\(sha256Hex(key)).json")
+        return await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: file),
+                  let snap = try? JSONDecoder().decode(CatalogSnapshot.self, from: data)
+            else { return nil }
+            let fresh = isSnapshotFresh(savedAt: snap.savedAt, metaMinutes: metaMinutes)
+            return (snap.catalog, fresh)
+        }.value
     }
 
     func catalog(url: URL, session: Session, metaMinutes: Int, fresh: Bool = false) async throws -> Catalog {
         let key = "\(session.cacheKey)|\(url.absoluteString)"
         let now = Date()
-        if !fresh, let mem = catalogMemoryCache[key], mem.expires > now {
+        if !fresh, var mem = catalogMemoryCache[key], mem.expires > now {
+            mem.lastUsed = now
+            catalogMemoryCache[key] = mem
             return mem.value
         }
         if !fresh, let existing = inflightCatalogs[key] {
@@ -122,53 +177,59 @@ actor GalleryRepository {
         defer { inflightCatalogs.removeValue(forKey: key) }
         let result = try await task.value
         let ttl = TimeInterval(max(metaMinutes, 1) * 60)
-        catalogMemoryCache[key] = TimedCatalog(value: result, expires: Date().addingTimeInterval(ttl))
-        if catalogMemoryCache.count > 36 {
-            if let oldest = catalogMemoryCache.min(by: { $0.value.expires < $1.value.expires })?.key {
-                catalogMemoryCache.removeValue(forKey: oldest)
-            }
-        }
+        let stamp = Date()
+        catalogMemoryCache[key] = TimedCatalog(value: result, expires: stamp.addingTimeInterval(ttl), lastUsed: stamp)
+        trimDictionary(&catalogMemoryCache, maxCount: 36, sortKey: \.lastUsed)
         return result
     }
 
     /// Quietly prefetches a catalog URL into memory/disk cache if not already fresh or in-flight.
     func prefetchCatalog(url: URL, session: Session, metaMinutes: Int) async -> Catalog? {
-        let key = "\(session.cacheKey)|\(url.absoluteString)"
-        if let mem = catalogMemoryCache[key], mem.expires > Date() {
-            return mem.value
+        if let hit = cachedCatalog(url: url, session: session) {
+            return hit
         }
         return try? await catalog(url: url, session: session, metaMinutes: metaMinutes, fresh: false)
     }
 
     private func writeSnapshot(scopeKey: String, url: URL, catalog: Catalog) {
-        let key = sha256Hex("\(scopeKey)|\(url.absoluteString)")
-        let file = snapshotsDir.appendingPathComponent("\(key).json")
-        let snap = CatalogSnapshot(savedAt: Date().timeIntervalSince1970, catalog: catalog)
-        if let data = try? JSONEncoder().encode(snap) {
-            try? data.write(to: file, options: .atomic)
+        let file = snapshotsDir.appendingPathComponent("\(sha256Hex("\(scopeKey)|\(url.absoluteString)")).json")
+        Task.detached(priority: .utility) {
+            let snap = CatalogSnapshot(savedAt: Date().timeIntervalSince1970, catalog: catalog)
+            if let data = try? JSONEncoder().encode(snap) {
+                try? data.write(to: file, options: .atomic)
+            }
         }
     }
 
     // MARK: - Detail & Overview Index
 
-    func cachedDetail(gallery: Gallery, overview: Int = 0, session: Session, metaMinutes: Int) -> (detail: GalleryDetail, fresh: Bool)? {
+    func cachedDetail(gallery: Gallery, overview: Int = 0, session: Session, metaMinutes: Int) async -> (detail: GalleryDetail, fresh: Bool)? {
         guard let root = galleryAddress(gallery.url) else { return nil }
         let key = "\(session.cacheKey)|\(root.absoluteString)|\(overview)"
         let now = Date()
-        if let mem = detailsCache[key] {
+        if var mem = detailsCache[key] {
+            mem.lastUsed = now
+            detailsCache[key] = mem
             return (mem.value, mem.expires > now)
         }
         let url = overview > 0 ? root.appendingQueryItem(name: "p", value: String(overview)) : root
         let file = metadataDir.appendingPathComponent("\(sha256Hex("\(session.cacheKey)|\(url.absoluteString)")).html")
-        guard FileManager.default.fileExists(atPath: file.path),
-              let html = try? String(contentsOf: file, encoding: .utf8),
-              let parsed = try? HTMLParser.detail(base: url, html: html)
-        else { return nil }
-        let mtime = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
         let ttl = TimeInterval(metaMinutes * 60)
-        let isFresh = ttl > 0 && now.timeIntervalSince(mtime) >= 0 && now.timeIntervalSince(mtime) < ttl
+        let loaded: (GalleryDetail, Bool)? = await Task.detached(priority: .userInitiated) {
+            guard FileManager.default.fileExists(atPath: file.path),
+                  let html = try? String(contentsOf: file, encoding: .utf8),
+                  let parsed = try? HTMLParser.detail(base: url, html: html)
+            else { return nil }
+            let mtime = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let age = Date().timeIntervalSince(mtime)
+            let isFresh = ttl > 0 && age >= 0 && age < ttl
+            return (parsed, isFresh)
+        }.value
+        guard let (parsed, isFresh) = loaded else { return nil }
         if isFresh {
-            detailsCache[key] = TimedDetail(value: parsed, expires: now.addingTimeInterval(max(ttl, 30)))
+            let stamp = Date()
+            detailsCache[key] = TimedDetail(value: parsed, expires: stamp.addingTimeInterval(max(ttl, 30)), lastUsed: stamp)
+            trimDictionary(&detailsCache, maxCount: 48, sortKey: \.lastUsed)
         }
         return (parsed, isFresh)
     }
@@ -184,7 +245,10 @@ actor GalleryRepository {
             throw CatError("画廊链接无效。")
         }
         let key = "\(session.cacheKey)|\(root.absoluteString)|\(overview)"
-        if !fresh, let cached = detailsCache[key], cached.expires > Date() {
+        let now = Date()
+        if !fresh, var cached = detailsCache[key], cached.expires > now {
+            cached.lastUsed = now
+            detailsCache[key] = cached
             return cached.value
         }
         if !fresh, let existing = inflightDetails[key] {
@@ -200,8 +264,9 @@ actor GalleryRepository {
         defer { inflightDetails.removeValue(forKey: key) }
         let value = try await task.value
         let ttl = TimeInterval(metaMinutes * 60)
-        if detailsCache.count > 48 { detailsCache.removeAll() }
-        detailsCache[key] = TimedDetail(value: value, expires: Date().addingTimeInterval(max(ttl, 30)))
+        let stamp = Date()
+        detailsCache[key] = TimedDetail(value: value, expires: stamp.addingTimeInterval(max(ttl, 30)), lastUsed: stamp)
+        trimDictionary(&detailsCache, maxCount: 48, sortKey: \.lastUsed)
         return value
     }
 
@@ -217,35 +282,51 @@ actor GalleryRepository {
         }
     }
 
-    private func fetchMetadata<T>(
+    private func fetchMetadata<T: Sendable>(
         url: URL,
         session: Session,
         metaMinutes: Int,
         fresh: Bool,
-        parse: (URL, String) throws -> T
+        parse: @escaping @Sendable (URL, String) throws -> T
     ) async throws -> T {
-        let key = sha256Hex("\(session.cacheKey)|\(url.absoluteString)")
-        let file = metadataDir.appendingPathComponent("\(key).html")
+        let file = metadataDir.appendingPathComponent("\(sha256Hex("\(session.cacheKey)|\(url.absoluteString)")).html")
         let ttl = TimeInterval(metaMinutes * 60)
-        if !fresh, FileManager.default.fileExists(atPath: file.path) {
-            let mtime = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let age = Date().timeIntervalSince(mtime)
-            if ttl > 0 && age >= 0 && age < ttl, let html = try? String(contentsOf: file, encoding: .utf8) {
+        if !fresh && ttl > 0 {
+            let diskHit: T? = await Task.detached(priority: .userInitiated) {
+                let fm = FileManager.default
+                guard fm.fileExists(atPath: file.path) else { return nil }
+                let mtime = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let age = Date().timeIntervalSince(mtime)
+                guard age >= 0 && age < ttl, let html = try? String(contentsOf: file, encoding: .utf8) else {
+                    return nil
+                }
                 if let parsed = try? parse(url, html) {
                     return parsed
                 }
-                try? FileManager.default.removeItem(at: file)
-            }
+                try? fm.removeItem(at: file)
+                return nil
+            }.value
+            if let diskHit { return diskHit }
         }
+
         let html = try await network.fetchHTML(url, session: session)
-        let parsed = try parse(url, html)
+        let parsed: T = try await Task.detached(priority: .userInitiated) {
+            try parse(url, html)
+        }.value
         if ttl > 0 {
-            try? Data(html.utf8).write(to: file, options: .atomic)
+            Task.detached(priority: .utility) {
+                try? Data(html.utf8).write(to: file, options: .atomic)
+            }
         }
         return parsed
     }
 
     // MARK: - Page Image Resolution & H@H Failover
+
+    private func pageDiskKey(gallery: Gallery, number: Int, quality: PictureQuality, session: Session) -> String {
+        // Excludes `session.pass` (igneous) so refreshing ExHentai pass never orphans cached page images.
+        sha256Hex("\(session.member)|\(session.hash)|\(gallery.key)|\(gallery.url)|\(number)|\(quality.rawValue)")
+    }
 
     func page(
         gallery: Gallery,
@@ -267,7 +348,7 @@ actor GalleryRepository {
             throw CatError("这一页尚未下载。联网后可继续下载。")
         }
 
-        let key = sha256Hex("\(session.member)|\(session.hash)|\(session.pass)|\(gallery.key)|\(gallery.url)|\(number)|\(quality.rawValue)")
+        let key = pageDiskKey(gallery: gallery, number: number, quality: quality, session: session)
         let target = imagesDir.appendingPathComponent("\(key).image")
 
         if !reload && FileManager.default.fileExists(atPath: target.path) {
@@ -280,22 +361,17 @@ actor GalleryRepository {
         }
 
         let task = Task<URL, Error> {
-            let initialURL = try await self.pageAddress(gallery: gallery, number: number, session: session, metaMinutes: metaMinutes)
-            let imagePage = try await self.resolveImage(pageURL: initialURL, gallery: gallery, number: number, session: session, reload: reload)
-            let data: Data
-            do {
-                data = try await self.fetchWithFailover(
-                    pageURL: initialURL,
-                    initial: imagePage,
-                    quality: quality,
-                    session: session,
-                    forceSwitch: reload
-                )
-            } catch {
-                self.evictPageMeta(gallery: gallery, number: number, session: session)
-                throw error
-            }
-            try data.write(to: target, options: .atomic)
+            let data = try await self.fetchPageData(
+                gallery: gallery,
+                number: number,
+                quality: quality,
+                session: session,
+                metaMinutes: metaMinutes,
+                reload: reload
+            )
+            try await Task.detached(priority: .userInitiated) {
+                try data.write(to: target, options: .atomic)
+            }.value
             self.recentReads[target.path] = Date()
             self.trimCacheIfNeeded(cacheMb: cacheMb)
             return target
@@ -314,37 +390,66 @@ actor GalleryRepository {
         session: Session,
         metaMinutes: Int
     ) async throws -> Int64 {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: target.path) {
-            let size = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if size > 0 { return 0 }
-        }
-        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-
-        let key = sha256Hex("\(session.member)|\(session.hash)|\(session.pass)|\(gallery.key)|\(gallery.url)|\(number)|\(quality.rawValue)")
+        let key = pageDiskKey(gallery: gallery, number: number, quality: quality, session: session)
         let cached = imagesDir.appendingPathComponent("\(key).image")
-        if fm.fileExists(atPath: cached.path), let data = try? Data(contentsOf: cached), !data.isEmpty {
-            try data.write(to: target, options: .atomic)
-            return Int64(data.count)
+
+        let existingOrCopied: Int64? = try await Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: target.path) {
+                let size = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                if size > 0 { return 0 }
+            }
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: cached.path), let data = try? Data(contentsOf: cached), !data.isEmpty {
+                try data.write(to: target, options: .atomic)
+                return Int64(data.count)
+            }
+            return nil
+        }.value
+        if let bytes = existingOrCopied {
+            return bytes
         }
 
+        let data = try await fetchPageData(
+            gallery: gallery,
+            number: number,
+            quality: quality,
+            session: session,
+            metaMinutes: metaMinutes,
+            reload: false
+        )
+        try await Task.detached(priority: .utility) {
+            try data.write(to: target, options: .atomic)
+        }.value
+        return Int64(data.count)
+    }
+
+    private func fetchPageData(
+        gallery: Gallery,
+        number: Int,
+        quality: PictureQuality,
+        session: Session,
+        metaMinutes: Int,
+        reload: Bool
+    ) async throws -> Data {
         let initialURL = try await pageAddress(gallery: gallery, number: number, session: session, metaMinutes: metaMinutes)
-        let imagePage = try await resolveImage(pageURL: initialURL, gallery: gallery, number: number, session: session, reload: false)
-        let data: Data
+        let imagePage = try await resolveImage(pageURL: initialURL, gallery: gallery, number: number, session: session, reload: reload)
         do {
-            data = try await fetchWithFailover(
+            return try await fetchWithFailover(
                 pageURL: initialURL,
                 initial: imagePage,
                 quality: quality,
                 session: session,
-                forceSwitch: false
+                forceSwitch: reload
             )
         } catch {
             evictPageMeta(gallery: gallery, number: number, session: session)
             throw error
         }
-        try data.write(to: target, options: .atomic)
-        return Int64(data.count)
+    }
+
+    private func parseImageOffActor(base: URL, html: String) async throws -> ImagePage {
+        try await offActor { try HTMLParser.image(base: base, html: html) }
     }
 
     private func fetchWithFailover(
@@ -360,7 +465,7 @@ actor GalleryRepository {
         if (forceSwitch || isHostSlow(host)), let nl = current.retryKey {
             currentURL = currentURL.appendingQueryItem(name: "nl", value: nl)
             let html = try await network.fetchHTML(currentURL, session: session)
-            current = try HTMLParser.image(base: currentURL, html: html)
+            current = try await parseImageOffActor(base: currentURL, html: html)
         }
 
         var lastError: Error?
@@ -379,7 +484,7 @@ actor GalleryRepository {
                 guard let nextNl = current.retryKey else { throw error }
                 currentURL = currentURL.appendingQueryItem(name: "nl", value: nextNl)
                 let html = try await network.fetchHTML(currentURL, session: session)
-                current = try HTMLParser.image(base: currentURL, html: html)
+                current = try await parseImageOffActor(base: currentURL, html: html)
             }
         }
         throw lastError ?? CatError("本页图片加载失败，请重试。")
@@ -413,7 +518,9 @@ actor GalleryRepository {
         let route = "\(session.cacheKey)|\(gallery.url)"
         let metaKey = "\(route)|\(number)"
         let now = Date()
-        if !reload, let cached = pageMetaCache[metaKey], cached.expires > now {
+        if !reload, var cached = pageMetaCache[metaKey], cached.expires > now {
+            cached.lastUsed = now
+            pageMetaCache[metaKey] = cached
             return cached.value
         }
         if reload {
@@ -436,8 +543,8 @@ actor GalleryRepository {
                 storePageMeta(metaKey, resolved)
                 return resolved
             } catch {
-                if error.userMessage.contains("配额") { throw error }
-                routesCache[route] = RouteKey(showKey: key, retryAt: Date().addingTimeInterval(30))
+                if error.isCancellationError || error.userMessage.contains("配额") { throw error }
+                routesCache[route] = RouteKey(showKey: key, retryAt: Date().addingTimeInterval(30), lastUsed: Date())
             }
         }
         let htmlPage = try await readImageHTML(url: pageURL, session: session, route: route)
@@ -447,17 +554,18 @@ actor GalleryRepository {
 
     private func readImageHTML(url: URL, session: Session, route: String) async throws -> ImagePage {
         let html = try await network.fetchHTML(url, session: session)
-        let page = try HTMLParser.image(base: url, html: html)
+        let page = try await parseImageOffActor(base: url, html: html)
         if routesCache[route] == nil || (page.showKey != nil && routesCache[route]?.showKey != page.showKey) {
-            if routesCache.count > 32 { routesCache.removeAll() }
-            routesCache[route] = RouteKey(showKey: page.showKey, retryAt: .distantPast)
+            routesCache[route] = RouteKey(showKey: page.showKey, retryAt: .distantPast, lastUsed: Date())
+            trimDictionary(&routesCache, maxCount: 32, sortKey: \.lastUsed)
         }
         return page
     }
 
     private func storePageMeta(_ key: String, _ value: ImagePage) {
-        if pageMetaCache.count > 200 { pageMetaCache.removeAll() }
-        pageMetaCache[key] = TimedPage(value: value, expires: Date().addingTimeInterval(480))
+        let now = Date()
+        pageMetaCache[key] = TimedPage(value: value, expires: now.addingTimeInterval(480), lastUsed: now)
+        trimDictionary(&pageMetaCache, maxCount: 240, sortKey: \.lastUsed)
     }
 
     private func evictPageMeta(gallery: Gallery, number: Int, session: Session) {
@@ -493,8 +601,18 @@ actor GalleryRepository {
     }
 
     private func shouldAbortFailover(_ error: Error) -> Bool {
+        if error.isCancellationError { return true }
         let msg = error.userMessage
         return msg.contains("配额") || msg.contains("原图链接")
+    }
+
+    private func trimDictionary<K, V>(_ dict: inout [K: V], maxCount: Int, sortKey: (V) -> Date) {
+        guard dict.count > maxCount else { return }
+        let toRemove = dict.count - (maxCount / 2)
+        let victims = dict.sorted { sortKey($0.value) < sortKey($1.value) }.prefix(toRemove)
+        for (k, _) in victims {
+            dict.removeValue(forKey: k)
+        }
     }
 
     // MARK: - Preview Sprite Thumbnail
@@ -521,8 +639,10 @@ actor GalleryRepository {
                 readySheet = try await existing.value
             } else {
                 let task = Task<URL, Error> {
-                    let data = try await self.network.fetchImageData(url, auth: session)
-                    try data.write(to: sheetURL, options: .atomic)
+                    let data = try await self.network.fetchCoverData(url, auth: session)
+                    try await Task.detached(priority: .userInitiated) {
+                        try data.write(to: sheetURL, options: .atomic)
+                    }.value
                     return sheetURL
                 }
                 inflightSheets[sheetKey] = task
@@ -530,7 +650,11 @@ actor GalleryRepository {
                 readySheet = try await task.value
             }
             recentReads[readySheet.path] = Date()
-            if let cropped = ImageCache.cropSprite(sheetURL: readySheet, sprite: sprite) {
+            let cache = imageCache
+            let cropped = await Task.detached(priority: .userInitiated) {
+                cache.cropSprite(sheetURL: readySheet, sheetKey: sheetKey, sprite: sprite)
+            }.value
+            if let cropped {
                 imageCache.storeMemory(cropped, for: memKey)
                 return cropped
             }
@@ -543,138 +667,134 @@ actor GalleryRepository {
     // MARK: - Cloud Favorites, Quota, Official Archive & Export
 
     func favoriteOptions(gallery: Gallery, session: Session) async throws -> FavoriteOptions {
-        guard let endpoint = favoriteEndpoint(for: gallery) else {
-            throw CatError("画廊链接无效。")
-        }
+        guard let endpoint = favoriteEndpoint(for: gallery) else { throw CatError("画廊链接无效。") }
         let html = try await network.fetchHTML(endpoint, session: session)
-        return try HTMLParser.favoriteOptions(html: html)
+        return try await offActor { try HTMLParser.favoriteOptions(html: html) }
     }
 
     func updateFavorite(gallery: Gallery, slot: Int?, note: String, session: Session) async throws {
-        guard let endpoint = favoriteEndpoint(for: gallery) else {
-            throw CatError("画廊链接无效。")
-        }
+        guard let endpoint = favoriteEndpoint(for: gallery) else { throw CatError("画廊链接无效。") }
         let form: [(String, String)] = [
             ("favcat", slot.map(String.init) ?? "favdel"),
-            ("favnote", String(note.prefix(200))),
+            ("favnote", slot != nil ? String(note.prefix(200)) : ""),
             ("apply", slot != nil ? "Add to Favorites" : "Apply Changes"),
             ("update", "1")
         ]
         let html = try await network.fetchHTML(endpoint, form: form, session: session)
         let lower = html.lowercased()
         if html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            lower.contains("log on") || lower.contains("logged in") || lower.contains("invalid gallery") {
+            lower.contains("log on") || lower.contains("logged in") ||
+            lower.contains("invalid gallery") || lower.contains("not found") {
             throw CatError("云端收藏更新失败，请检查会话。")
         }
-        let saved = try await favoriteOptions(gallery: gallery, session: session)
-        if saved.selected != slot {
-            throw CatError("站点未确认收藏更新，请重试。")
+        // If E-Hentai rejected the POST and re-rendered the popup form, verify actual state.
+        if lower.contains("<form") {
+            let confirmed = try await offActor { try HTMLParser.favoriteOptions(html: html) }
+            if confirmed.selected != slot {
+                throw CatError("站点未确认收藏更新，请重试。")
+            }
+        }
+        await invalidateCloudFavoriteCaches(for: gallery, session: session)
+    }
+
+    func invalidateCloudFavoriteCaches(for gallery: Gallery, session: Session) async {
+        catalogMemoryCache = catalogMemoryCache.filter { !$0.key.contains("favorites.php") }
+        detailsCache = detailsCache.filter { !$0.key.hasPrefix(gallery.key + "|") }
+        let snapDir = snapshotsDir
+        let metaDir = metadataDir
+        let scope = session.cacheKey
+        let favBases = [
+            "https://e-hentai.org/favorites.php",
+            "https://exhentai.org/favorites.php"
+        ]
+        var keysToRemove: [String] = []
+        for base in favBases {
+            keysToRemove.append("\(scope)|\(base)")
+            for slot in 0...9 {
+                keysToRemove.append("\(scope)|\(base)?favcat=\(slot)")
+            }
+        }
+        let hashedKeys = keysToRemove.map(sha256Hex)
+        await offActorValue(priority: .utility) {
+            let fm = FileManager.default
+            for hash in hashedKeys {
+                try? fm.removeItem(at: snapDir.appendingPathComponent("\(hash).json"))
+                try? fm.removeItem(at: metaDir.appendingPathComponent("\(hash).html"))
+            }
         }
     }
 
     func quota(session: Session) async throws -> ImageQuota {
         let html = try await network.fetchHTML(URL(string: "https://e-hentai.org/home.php")!, session: session)
-        return try HTMLParser.parseImageQuota(html: html)
+        return try await offActor { try HTMLParser.parseImageQuota(html: html) }
     }
 
     func resetQuota(session: Session) async throws -> ImageQuota {
-        let html = try await network.fetchHTML(
-            URL(string: "https://e-hentai.org/home.php")!,
-            form: [("reset_imagelimit", "Reset Limit")],
-            session: session
-        )
-        return try HTMLParser.parseImageQuota(html: html)
+        let html = try await network.fetchHTML(URL(string: "https://e-hentai.org/home.php")!, form: [("reset_imagelimit", "Reset Limit")], session: session)
+        return try await offActor { try HTMLParser.parseImageQuota(html: html) }
     }
 
     func archiveOptions(url: URL, session: Session) async throws -> ArchiveOptions {
         let html = try await network.fetchHTML(url, session: session)
-        return try HTMLParser.archiveOptions(base: url, html: html)
+        return try await offActor { try HTMLParser.archiveOptions(base: url, html: html) }
     }
 
-    func resolveArchiveDownloadURL(
-        optionsURL: URL,
-        option: ArchiveOption,
-        session: Session
-    ) async throws -> URL {
-        let html = try await network.fetchHTML(
-            optionsURL,
-            form: [("dltype", option.type), ("dlcheck", option.description)],
-            session: session
-        )
-        return try HTMLParser.archiveDownloadURL(base: optionsURL, html: html)
+    func resolveArchiveDownloadURL(optionsURL: URL, option: ArchiveOption, session: Session) async throws -> URL {
+        let html = try await network.fetchHTML(optionsURL, form: [("dltype", option.type), ("dlcheck", option.description)], session: session)
+        return try await offActor { try HTMLParser.archiveDownloadURL(base: optionsURL, html: html) }
     }
 
-    func downloadArchiveToTemp(
-        optionsURL: URL,
-        option: ArchiveOption,
-        galleryTitle: String,
-        session: Session
-    ) async throws -> URL {
-        let downloadURL = try await resolveArchiveDownloadURL(optionsURL: optionsURL, option: option, session: session)
-        let data = try await network.fetchBinary(downloadURL, auth: session, timeout: 300)
-        guard data.count >= 4, [UInt8](data.prefix(4)) == [0x50, 0x4B, 0x03, 0x04] else {
-            throw CatError("服务器未返回有效的 ZIP 文件。")
-        }
-        let suffix = option.type == "org" ? "Original" : "Resample"
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(safeFileName(galleryTitle)) - \(suffix).zip")
-        try data.write(to: dest, options: .atomic)
-        return dest
-    }
-
-    func exportOfflineArchive(record: DownloadRecord, fileExtension ext: String) throws -> URL {
-        let gallery = record.gallery
-        guard gallery.pages > 0, downloads.downloadedCount(for: record) >= gallery.pages else {
-            throw CatError("下载完成后才可导出。")
-        }
-        var entries: [ZipWriter.EntryInput] = []
-        for idx in 1...gallery.pages {
-            let fileURL = downloads.pageFileURL(gallery: gallery, page: idx, quality: record.quality)
-            guard let imgExt = imageExtension(at: fileURL) else {
-                throw CatError("第 \(idx) 页损坏，请重新下载。")
+    func exportOfflineArchive(record: DownloadRecord, fileExtension ext: String) async throws -> URL {
+        let store = downloads
+        return try await offActor {
+            let gallery = record.gallery
+            guard gallery.pages > 0, store.downloadedCount(for: record) >= gallery.pages else {
+                throw CatError("下载完成后才可导出。")
             }
-            entries.append(ZipWriter.EntryInput(filename: String(format: "%05d.%@", idx, imgExt), fileURL: fileURL))
+            var entries: [ZipWriter.EntryInput] = []
+            entries.reserveCapacity(gallery.pages)
+            for idx in 1...gallery.pages {
+                let fileURL = store.pageFileURL(gallery: gallery, page: idx, quality: record.quality)
+                guard let imgExt = imageExtension(at: fileURL) else { throw CatError("第 \(idx) 页损坏，请重新下载。") }
+                entries.append(ZipWriter.EntryInput(filename: String(format: "%05d.%@", idx, imgExt), fileURL: fileURL))
+            }
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeFileName(gallery.title)).\(ext)")
+            try ZipWriter.write(entries: entries, to: dest)
+            return dest
         }
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(safeFileName(gallery.title)).\(ext)")
-        try ZipWriter.write(entries: entries, to: dest)
-        return dest
     }
 
     // MARK: - Cache Size & Cleanup
 
-    func cacheBytes() -> Int64 {
-        let dirs = [metadataDir, snapshotsDir, imagesDir]
-        let repoBytes = dirs.reduce(Int64(0)) { total, dir in
-            guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
-                return total
-            }
-            return total + files.reduce(Int64(0)) { sub, url in
-                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                return sub + Int64(size)
-            }
-        }
-        return repoBytes + imageCache.coverBytes()
+    func cacheBytes() async -> Int64 {
+        let dirs = [metadataDir, snapshotsDir, imagesDir, imageCache.coverDirectory]
+        return await offActorValue(priority: .utility) { dirs.reduce(Int64(0)) { $0 + directoryBytes($1) } }
     }
 
-    func clearCatalogCache() {
+    func clearCatalogCache() async {
         catalogMemoryCache.removeAll()
         detailsCache.removeAll()
         routesCache.removeAll()
         pageMetaCache.removeAll()
         slowHosts.removeAll()
-        removeFiles(in: metadataDir, ext: "html")
-        removeFiles(in: snapshotsDir, ext: "json")
+        let mDir = metadataDir, sDir = snapshotsDir
+        await offActorValue(priority: .utility) {
+            Self.removeFiles(in: mDir, ext: "html")
+            Self.removeFiles(in: sDir, ext: "json")
+        }
     }
 
-    func clearAllCache() {
-        clearCatalogCache()
+    func clearAllCache() async {
+        await clearCatalogCache()
         recentReads.removeAll()
-        removeFiles(in: imagesDir, ext: "image")
-        imageCache.clearCovers()
+        let iDir = imagesDir, cache = imageCache
+        await offActorValue(priority: .utility) {
+            Self.removeFiles(in: iDir, ext: "image")
+            cache.clearCovers()
+        }
     }
 
-    private func removeFiles(in dir: URL, ext: String) {
+    private nonisolated static func removeFiles(in dir: URL, ext: String) {
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
         for f in files where f.pathExtension == ext {
             try? FileManager.default.removeItem(at: f)
@@ -683,30 +803,45 @@ actor GalleryRepository {
 
     private func trimCacheIfNeeded(cacheMb: Int) {
         let now = Date()
-        guard now.timeIntervalSince(lastTrim) >= 4.0 else { return }
+        guard !isTrimming, now.timeIntervalSince(lastTrim) >= 4.0 else { return }
         lastTrim = now
+        isTrimming = true
         let ceiling = Int64(max(64, cacheMb)) * 1024 * 1024
-        let fm = FileManager.default
-        var items: [(url: URL, size: Int64, touched: Date)] = []
-        var total: Int64 = 0
-        for dir in [metadataDir, snapshotsDir, imagesDir] {
-            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) else { continue }
-            for url in files {
-                let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                let size = Int64(vals?.fileSize ?? 0)
-                let touched = recentReads[url.path] ?? vals?.contentModificationDate ?? .distantPast
-                items.append((url, size, touched))
-                total += size
+        let dirs = [metadataDir, snapshotsDir, imagesDir, imageCache.coverDirectory]
+        let readsSnapshot = recentReads
+        Task.detached(priority: .utility) { [weak self] in
+            let fm = FileManager.default
+            var items: [(url: URL, size: Int64, touched: Date)] = []
+            var total: Int64 = 0
+            for dir in dirs {
+                guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) else { continue }
+                for url in files {
+                    let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                    let size = Int64(vals?.fileSize ?? 0)
+                    let touched = readsSnapshot[url.path] ?? vals?.contentModificationDate ?? .distantPast
+                    items.append((url, size, touched))
+                    total += size
+                }
             }
-        }
-        guard total > ceiling else { return }
-        items.sort { $0.touched < $1.touched }
-        for item in items {
-            guard total > ceiling else { break }
-            if (try? fm.removeItem(at: item.url)) != nil {
-                total -= item.size
-                recentReads.removeValue(forKey: item.url.path)
+            var removedPaths: [String] = []
+            if total > ceiling {
+                items.sort { $0.touched < $1.touched }
+                for item in items {
+                    guard total > ceiling else { break }
+                    if (try? fm.removeItem(at: item.url)) != nil {
+                        total -= item.size
+                        removedPaths.append(item.url.path)
+                    }
+                }
             }
+            await self?.finishTrim(removedPaths: removedPaths)
         }
+    }
+
+    private func finishTrim(removedPaths: [String]) {
+        for path in removedPaths {
+            recentReads.removeValue(forKey: path)
+        }
+        isTrimming = false
     }
 }

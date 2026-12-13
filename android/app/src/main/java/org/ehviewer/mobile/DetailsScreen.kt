@@ -38,7 +38,6 @@ import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.NavigateBefore
 import androidx.compose.material.icons.automirrored.outlined.NavigateNext
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
@@ -49,31 +48,24 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,11 +82,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val unsafeFileCharsRx = Regex("[\\p{Cntrl}\\\\/:*?\"<>|]")
+
 @Composable
 fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -109,8 +101,12 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     val progress = entry?.page ?: 0
     val downloadRecord = downloads[gallery.key]
     val downloadedPages = counts[gallery.key] ?: 0
-    val scope = rememberCoroutineScope()
     val startDownload = rememberDownloadStarter(vm)
+
+    val previews = remember(latest?.previews) { latest?.previews?.values.orEmpty().sortedBy(Preview::page) }
+    val previewsBySheet = remember(previews) {
+        previews.filter { it.sprite != null && it.image.isNotBlank() }.groupBy(Preview::image)
+    }
 
     var more by rememberSaveable(gallery.key) { mutableStateOf(false) }
     var commentsExpanded by rememberSaveable(gallery.key) { mutableStateOf(false) }
@@ -132,7 +128,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                     size = json.optString("size"),
                     cost = json.optString("cost")
                 )
-                ArchiveOptions(url, emptyList(), "") to option
+                url to option
             }.getOrNull()
             if (restored != null) {
                 modal = ""
@@ -142,17 +138,12 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     }
 
     fun showArchive() {
-        val address = latest?.archive
-        if (address == null) {
+        if (latest?.archive == null) {
             vm.message.value = "当前画廊未提供官方归档入口"
             return
         }
+        archive = Load()
         modal = "archive"
-        archive = Load(busy = true)
-        scope.launch {
-            archive = readerResult { vm.app.repository.archiveOptions(address) }
-                .fold({ Load(it) }, { Load(error = it.userMessage()) })
-        }
     }
 
     fun showCloud() {
@@ -160,12 +151,8 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
             vm.message.value = "请先在设置中登录账号以使用云端收藏"
             return
         }
+        folderOptions = Load()
         modal = "cloud"
-        folderOptions = Load(busy = true)
-        scope.launch {
-            folderOptions = readerResult { vm.app.repository.favoriteOptions(gallery) }
-                .fold({ Load(it) }, { Load(error = it.userMessage()) })
-        }
     }
 
     LaunchedEffect(state.openArchiveOnLoad, latest?.archive) {
@@ -254,54 +241,17 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (gallery.categoryLabel.isNotBlank()) {
-                                    StatusPill(
-                                        text = gallery.categoryLabel,
-                                        containerColor = colors.surfaceContainer,
-                                        contentColor = colors.onSurface,
-                                        leadingDot = categoryColor(gallery.category)
-                                    )
-                                }
-                                if (gallery.languageLabel.isNotBlank()) {
-                                    StatusPill(
-                                        text = gallery.languageLabel,
-                                        containerColor = colors.surfaceContainer,
-                                        contentColor = colors.onSurfaceVariant
-                                    )
-                                }
-                                if (latest?.size?.isNotBlank() == true) {
-                                    StatusPill(
-                                        text = latest.size,
-                                        containerColor = colors.surfaceContainer,
-                                        contentColor = colors.onSurfaceVariant
-                                    )
-                                }
-                            }
+                            GalleryMetaPills(gallery, extraPill = latest?.size)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                val ratingVal = gallery.rating.takeIf { it.isNotBlank() && it != "0.0" }
-                                if (ratingVal != null) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Icon(Icons.Filled.Star, contentDescription = null, tint = extra.star, modifier = Modifier.size(15.dp))
-                                        Text(
-                                            buildString {
-                                                append(ratingVal)
-                                                if (latest?.ratingCount?.isNotBlank() == true) append(" (${latest.ratingCount})")
-                                            },
-                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                            color = colors.onSurface
-                                        )
-                                    }
-                                }
+                                RatingInline(
+                                    rating = gallery.rating,
+                                    suffix = latest?.ratingCount,
+                                    iconSize = 15.dp,
+                                    textColor = colors.onSurface
+                                )
                                 if (latest?.favoritedCount?.isNotBlank() == true) {
                                     Text(
                                         "收藏 ${latest.favoritedCount}",
@@ -529,7 +479,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                             }
                         }
 
-                        if (latest.previews.isNotEmpty()) {
+                        if (previews.isNotEmpty()) {
                             Row(
                                 Modifier.fillMaxWidth().padding(top = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -540,27 +490,25 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                     style = MaterialTheme.typography.titleMedium,
                                     modifier = Modifier.semantics { heading() }
                                 )
-                                val pList = latest.previews.keys.sorted()
-                                if (pList.isNotEmpty()) {
-                                    Text(
-                                        "第 ${pList.first()}–${pList.last()} / ${gallery.pages} 页",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                        color = colors.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    "第 ${previews.first().page}–${previews.last().page} / ${gallery.pages} 页",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
             }
 
-            val previews = latest?.previews?.values.orEmpty().sortedBy(Preview::page)
             items(previews, key = { it.page }, contentType = { "preview" }) { preview ->
                 var attempt by remember(preview) { mutableIntStateOf(0) }
                 var image by remember(preview) { mutableStateOf<Any?>(null) }
                 var thumbFailed by remember(preview, attempt) { mutableStateOf(false) }
                 LaunchedEffect(preview, attempt) {
-                    val resolved = readerResult { vm.app.repository.thumbnail(preview) }.getOrNull()
+                    val resolved = readerResult {
+                        vm.app.repository.thumbnail(preview, previewsBySheet[preview.image].orEmpty())
+                    }.getOrNull()
                     image = resolved
                     thumbFailed = resolved == null
                 }
@@ -641,13 +589,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     when (modal) {
         "archive" -> {
             val value = archive.value
-            val archiveSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = { modal = "" },
-                sheetState = archiveSheetState,
-                containerColor = colors.surfaceContainerLow
-            ) {
-                SyncSheetSystemBars()
+            AppBottomSheet(onDismiss = { modal = "" }) {
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -676,17 +618,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (archive.busy) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                            Gap(10.dp)
-                            Text("正在查询归档费用与大小…", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
+                    if (archive.busy) SheetLoadingRow("正在查询归档费用与大小…")
                     if (archive.error != null) {
                         Text(archive.error.orEmpty(), color = colors.error, style = MaterialTheme.typography.bodyMedium)
                     }
@@ -765,13 +697,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
             var slot by rememberSaveable(options?.selected) { mutableIntStateOf(options?.selected ?: 0) }
             var note by rememberSaveable(options?.note) { mutableStateOf(options?.note.orEmpty()) }
             var showNote by rememberSaveable(options?.note) { mutableStateOf(options?.note?.isNotBlank() == true) }
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = { modal = "" },
-                sheetState = sheetState,
-                containerColor = colors.surfaceContainerLow
-            ) {
-                SyncSheetSystemBars()
+            AppBottomSheet(onDismiss = { modal = "" }) {
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -804,17 +730,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                             .padding(horizontal = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (folderOptions.busy) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 22.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                                Gap(10.dp)
-                                Text("正在加载云端收藏夹…", style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
+                        if (folderOptions.busy) SheetLoadingRow("正在加载云端收藏夹…", verticalPadding = 22.dp)
                         if (folderOptions.error != null) {
                             Text(
                                 folderOptions.error.orEmpty(),
@@ -962,16 +878,12 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
             }
         }
 
-        "clear" -> AlertDialog(
-            onDismissRequest = { modal = "" },
-            title = { Text("清除阅读进度？") },
-            text = { Text("此画廊下次打开将从第 1 页开始阅读。") },
-            confirmButton = {
-                TextButton(onClick = { vm.app.library.removeProgress(gallery); modal = "" }) {
-                    Text("清除", color = colors.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { modal = "" }) { Text("取消") } }
+        "clear" -> ConfirmDialog(
+            title = "清除阅读进度？",
+            body = "此画廊下次打开将从第 1 页开始阅读。",
+            confirmLabel = "清除",
+            onDismiss = { modal = "" },
+            onConfirm = { vm.app.library.removeProgress(gallery); modal = "" }
         )
     }
 }
@@ -1013,7 +925,7 @@ private fun QuickActionCell(
 }
 
 fun safeName(title: String): String = title.trim()
-    .replace(Regex("[\\p{Cntrl}\\\\/:*?\"<>|]"), "_").trim('.', ' ')
+    .replace(unsafeFileCharsRx, "_").trim('.', ' ')
     .take(92).ifBlank { "CatViewer" }
 
 private fun namespaceLabel(namespace: String): String = when (namespace.lowercase()) {

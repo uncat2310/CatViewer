@@ -1,6 +1,11 @@
 package org.ehviewer.mobile
 
 import android.os.SystemClock
+import android.webkit.CookieManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -30,6 +35,28 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
 private const val browserAgent = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
+private val PRIVATE_ORIGIN_URL = "https://exhentai.org/".toHttpUrl()
+private val PUBLIC_API_URL = "https://api.e-hentai.org/api.php".toHttpUrl()
+private val PRIVATE_API_URL = "https://exhentai.org/api.php".toHttpUrl()
+private val JSON_MEDIA_TYPE = "application/json".toMediaType()
+
+internal fun isPublicAddress(ip: InetAddress): Boolean =
+    !ip.isAnyLocalAddress && !ip.isLoopbackAddress && !ip.isSiteLocalAddress &&
+        !ip.isLinkLocalAddress && !ip.isMulticastAddress &&
+        (ip.address.size != 16 || ip.address[0].toInt() and 0xFE != 0xFC) &&
+        (ip.address.size != 4 || (ip.address[0].toInt() and 0xFF) in 1..223)
+
+internal fun isPublicIpLiteral(host: String): Boolean {
+    val v4 = host.split('.')
+    val numeric4 = v4.size == 4 && v4.all { it.toIntOrNull() in 0..255 }
+    val numeric6 = host.contains(':') && host.all { it in "0123456789abcdefABCDEF:." }
+    return (numeric4 || numeric6) && runCatching { isPublicAddress(InetAddress.getByName(host)) }.getOrDefault(false)
+}
+
+internal fun clearWebCookies(scope: CoroutineScope) {
+    CookieManager.getInstance().removeAllCookies(null)
+    scope.launch(Dispatchers.IO) { runCatching { CookieManager.getInstance().flush() } }
+}
 
 internal fun thumbnailOrigin(url: HttpUrl): String? = when {
     url.scheme != "https" -> null
@@ -40,6 +67,7 @@ internal fun thumbnailOrigin(url: HttpUrl): String? = when {
 
 class Network(private val preferences: PreferencesStore, private val sessions: SessionStore) {
     private val dnsCache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
+    private val dnsLocks = ConcurrentHashMap<String, Any>()
     private val pool = ConnectionPool(28, 5, TimeUnit.MINUTES)
     private val core = OkHttpClient.Builder()
         .connectionPool(pool)
@@ -48,12 +76,16 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         .dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
                 val now = SystemClock.elapsedRealtime()
-                val hit = dnsCache[hostname]
-                if (hit != null && hit.first > now) return hit.second
-                val resolved = Dns.SYSTEM.lookup(hostname).filter(::isPublicAddress)
-                    .ifEmpty { throw UnknownHostException(hostname) }
-                dnsCache[hostname] = (now + 300_000L) to resolved
-                return resolved
+                dnsCache[hostname]?.let { if (it.first > now) return it.second }
+                val lock = dnsLocks.computeIfAbsent(hostname) { Any() }
+                synchronized(lock) {
+                    val afterLockNow = SystemClock.elapsedRealtime()
+                    dnsCache[hostname]?.let { if (it.first > afterLockNow) return it.second }
+                    val resolved = Dns.SYSTEM.lookup(hostname).filter(::isPublicAddress)
+                        .ifEmpty { throw UnknownHostException(hostname) }
+                    dnsCache[hostname] = (afterLockNow + 300_000L) to resolved
+                    return resolved
+                }
             }
         })
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -61,13 +93,16 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
     @Volatile private var configured: Pair<String, OkHttpClient> = "" to core
+    @Volatile private var quickClientCache: Pair<OkHttpClient, OkHttpClient>? = null
 
-    fun prewarm(site: Site) {
+    suspend fun prewarm(site: Site) {
         val active = client()
         covers()
         if (preferences.state.value.proxy.isNotBlank()) return
-        val hosts = listOf(site.host, if (site == Site.Private) "s.exhentai.org" else "ehgt.org")
-        hosts.forEach { host -> runCatching { active.dns.lookup(host) } }
+        val hosts = listOf(site.host, if (site == Site.Private) "s.exhentai.org" else "ehgt.org", "api.e-hentai.org")
+        coroutineScope {
+            hosts.forEach { host -> launch(Dispatchers.IO) { runCatching { active.dns.lookup(host) } } }
+        }
     }
 
     @Synchronized
@@ -77,6 +112,18 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         dnsCache.clear()
         configured = input to (proxy(input)?.let { core.newBuilder().proxy(it).dns(Dns.SYSTEM).build() } ?: core)
         return configured.second
+    }
+
+    @Synchronized
+    private fun quickClient(base: OkHttpClient): OkHttpClient {
+        val current = quickClientCache
+        if (current?.first === base) return current.second
+        val built = base.newBuilder()
+            .connectTimeout(4_000, TimeUnit.MILLISECONDS)
+            .readTimeout(6_000, TimeUnit.MILLISECONDS)
+            .build()
+        quickClientCache = base to built
+        return built
     }
 
     private val coverDispatcher = Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 12 }
@@ -94,7 +141,7 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
                 thumbnailOrigin(original.url)?.let { origin ->
                     request.header("Referer", origin)
                     if (original.url.host == "s.exhentai.org") {
-                        sessions.value.header(origin.toHttpUrl())?.let { request.header("Cookie", it) }
+                        sessions.value.header(PRIVATE_ORIGIN_URL)?.let { request.header("Cookie", it) }
                     }
                 }
                 chain.proceed(request.build())
@@ -107,13 +154,11 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         response(url, session, form, allowImages = false) { it.body?.string().orEmpty() }
 
     suspend fun showPage(pageUrl: HttpUrl, gallery: Gallery, number: Int, key: String, session: Session): ImagePage {
-        val endpoint = if (pageUrl.host == Site.Private.host) {
-            "https://exhentai.org/api.php".toHttpUrl()
-        } else "https://api.e-hentai.org/api.php".toHttpUrl()
+        val endpoint = if (pageUrl.host == Site.Private.host) PRIVATE_API_URL else PUBLIC_API_URL
         val imageKey = pageUrl.pathSegments.getOrNull(1) ?: throw ReaderFailure("页图链接无效。")
         val data = JSONObject().put("method", "showpage").put("gid", gallery.id.toLong())
             .put("page", number).put("imgkey", imageKey).put("showkey", key)
-        val payload = data.toString().toRequestBody("application/json".toMediaType())
+        val payload = data.toString().toRequestBody(JSON_MEDIA_TYPE)
         return response(endpoint, session, payload, allowImages = false, pageApiReferer = pageUrl,
             callTimeoutMs = 5000) { reply ->
             HtmlParser.showPage(pageUrl, JSONObject(reply.body?.string().orEmpty()))
@@ -122,8 +167,7 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
 
     suspend fun refreshPass(session: Session = sessions.value): Session {
         if (!session.connected) throw ReaderFailure("请先登录或导入 Cookie。")
-        val url = "https://exhentai.org/".toHttpUrl()
-        return response(url, session.copy(pass = ""), allowImages = false) { answer ->
+        return response(PRIVATE_ORIGIN_URL, session.copy(pass = ""), allowImages = false) { answer ->
             val pass = Cookie.parseAll(answer.request.url, answer.headers).firstOrNull { it.name == "igneous" }?.value
                 ?: throw ReaderFailure("站点未签发里站通行证。请检查网络和账号权限。")
             if (pass.equals("mystery", true) || pass.equals("expired", true) || pass.isBlank()) {
@@ -145,20 +189,14 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         form: RequestBody? = null,
         allowImages: Boolean = true,
         pageApiReferer: HttpUrl? = null,
-        connectTimeoutMs: Long = 0,
-        readTimeoutMs: Long = 0,
+        quickTimeout: Boolean = false,
         callTimeoutMs: Long = 0,
         consume: (Response) -> T
     ): T {
         var url = start
         var post = form
         val baseClient = client()
-        val effectiveClient = if (connectTimeoutMs > 0 || readTimeoutMs > 0) {
-            baseClient.newBuilder().apply {
-                if (connectTimeoutMs > 0) connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
-                if (readTimeoutMs > 0) readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
-            }.build()
-        } else baseClient
+        val effectiveClient = if (quickTimeout) quickClient(baseClient) else baseClient
         repeat(6) {
             val apiRequest = pageApiReferer != null && url == start && url.encodedPath == "/api.php" && post != null
             if (!apiRequest && !url.isSite() && (!allowImages || !isMediaUrl(url))) throw ReaderFailure("站点返回了无法使用的链接。")

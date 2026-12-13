@@ -78,11 +78,7 @@ struct CloudFavoritesSheet: View {
                                 TextField("输入收藏备注…", text: $note, axis: .vertical)
                                     .lineLimit(2...4)
                                     .padding(10)
-                                    .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-                                    )
+                                    .catCard(cornerRadius: 10)
                                     .onChange(of: note) { _, next in
                                         if next.count > 200 { note = String(next.prefix(200)) }
                                     }

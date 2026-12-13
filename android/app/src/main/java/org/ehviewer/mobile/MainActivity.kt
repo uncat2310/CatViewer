@@ -96,11 +96,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.work.WorkInfo
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 internal const val EXTRA_OPEN_SECTION = "open_section"
+private val dockShape = RoundedCornerShape(28.dp)
+private val pillShape = RoundedCornerShape(22.dp)
 
 class MainActivity : ComponentActivity() {
     private val readerModel: ReaderViewModel by viewModels()
@@ -129,6 +130,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         route(intent)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        readerModel.app.library.flushNow()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -206,16 +212,12 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
     val reader by vm.reader.collectAsStateWithLifecycle()
     val login by vm.login.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
-    val work by vm.work.collectAsStateWithLifecycle()
+    val activeDownloads by vm.activeDownloadCount.collectAsStateWithLifecycle()
     val updateState by vm.updateInfo.collectAsStateWithLifecycle()
     val hasUpdate = updateState.value?.hasUpdate == true
     val snackbars = remember { SnackbarHostState() }
     val holder = rememberSaveableStateHolder()
     var dockHidden by remember { mutableStateOf(false) }
-
-    val activeDownloads = remember(work) {
-        work.values.count { it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED) }
-    }
 
     LaunchedEffect(section) {
         dockHidden = false
@@ -416,9 +418,6 @@ private fun FloatingGlassTabDock(
         animationSpec = if (animEnabled) spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMedium) else snap(),
         label = "dock-pill"
     )
-
-    val dockShape = RoundedCornerShape(28.dp)
-    val pillShape = RoundedCornerShape(22.dp)
 
     BoxWithConstraints(
         modifier

@@ -398,6 +398,16 @@ struct Catalog: Codable, Hashable, Sendable {
     let last: URL?
     let folders: [FavoriteFolder]
     let resultCount: String
+
+    func navigationTarget(direction: String, baseURL: URL, currentPage: Int) -> (URL?, Int) {
+        switch direction {
+        case "first": return (first ?? baseURL, 1)
+        case "previous": return (previous, currentPage > 1 ? currentPage - 1 : 0)
+        case "next": return (next, currentPage > 0 ? currentPage + 1 : 0)
+        case "last": return (last, 0)
+        default: return (nil, currentPage)
+        }
+    }
 }
 
 struct CatalogSnapshot: Codable, Sendable {
@@ -545,10 +555,31 @@ struct LoadState<T: Equatable>: Equatable {
 // MARK: - Session Model
 
 struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
-    var member: String = ""
-    var hash: String = ""
-    var pass: String = ""
+    var member: String = "" { didSet { cacheKey = sha256Hex("\(member)|\(hash)|\(pass)") } }
+    var hash: String = "" { didSet { cacheKey = sha256Hex("\(member)|\(hash)|\(pass)") } }
+    var pass: String = "" { didSet { cacheKey = sha256Hex("\(member)|\(hash)|\(pass)") } }
     var accessKey: String = ""
+    private(set) var cacheKey: String
+
+    private enum CodingKeys: String, CodingKey { case member, hash, pass, accessKey }
+
+    init(member: String = "", hash: String = "", pass: String = "", accessKey: String = "") {
+        self.member = member
+        self.hash = hash
+        self.pass = pass
+        self.accessKey = accessKey
+        self.cacheKey = sha256Hex("\(member)|\(hash)|\(pass)")
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            member: try c.decodeIfPresent(String.self, forKey: .member) ?? "",
+            hash: try c.decodeIfPresent(String.self, forKey: .hash) ?? "",
+            pass: try c.decodeIfPresent(String.self, forKey: .pass) ?? "",
+            accessKey: try c.decodeIfPresent(String.self, forKey: .accessKey) ?? ""
+        )
+    }
 
     var connected: Bool {
         !member.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -560,10 +591,6 @@ struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
         return connected && !p.isEmpty &&
             p.caseInsensitiveCompare("mystery") != .orderedSame &&
             p.caseInsensitiveCompare("expired") != .orderedSame
-    }
-
-    var cacheKey: String {
-        sha256Hex("\(member)|\(hash)|\(pass)")
     }
 
     func cookieHeader(for url: URL) -> String? {
@@ -682,6 +709,17 @@ extension URL {
     }
 }
 
+@inline(__always)
+private func isTenHexASCII(_ value: String) -> Bool {
+    let utf8 = value.utf8
+    guard utf8.count == 10 else { return false }
+    for b in utf8 {
+        let isHex = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+        if !isHex { return false }
+    }
+    return true
+}
+
 func galleryAddress(_ raw: String) -> URL? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let url = URL(string: trimmed), url.isCatSite else { return nil }
@@ -689,14 +727,10 @@ func galleryAddress(_ raw: String) -> URL? {
     guard parts.count == 3,
           parts[0] == "g",
           let gid = Int64(parts[1]), gid > 0,
-          parts[2].range(of: #"^[0-9a-fA-F]{10}$"#, options: .regularExpression) != nil,
+          isTenHexASCII(parts[2]),
           let host = url.host?.lowercased()
     else { return nil }
-    var components = URLComponents()
-    components.scheme = "https"
-    components.host = host
-    components.path = "/g/\(parts[1])/\(parts[2])/"
-    return components.url
+    return URL(string: "https://\(host)/g/\(parts[1])/\(parts[2])/")
 }
 
 func favoriteEndpoint(for gallery: Gallery) -> URL? {
@@ -741,9 +775,17 @@ func isPublicIPLiteral(_ host: String) -> Bool {
     return false
 }
 
+private let hexASCIIBytes: [UInt8] = Array("0123456789abcdef".utf8)
+
 func sha256Hex(_ value: String) -> String {
     let digest = SHA256.hash(data: Data(value.utf8))
-    return digest.map { String(format: "%02x", $0) }.joined()
+    var out = [UInt8]()
+    out.reserveCapacity(64)
+    for byte in digest {
+        out.append(hexASCIIBytes[Int(byte >> 4)])
+        out.append(hexASCIIBytes[Int(byte & 0x0F)])
+    }
+    return String(decoding: out, as: UTF8.self)
 }
 
 func imageExtension(from bytes: Data) -> String? {

@@ -91,6 +91,39 @@ val categories = listOf(
 
 private val categoryLabelByLower: Map<String, String> = categories.associate { it.name.lowercase() to it.label }
 private val galleryTokenRegex = Regex("[0-9a-fA-F]{10}")
+private const val PUBLIC_GALLERY_PREFIX = "https://e-hentai.org/g/"
+private const val PRIVATE_GALLERY_PREFIX = "https://exhentai.org/g/"
+
+private fun fastGalleryHostAndId(url: String): Pair<String, String> {
+    val host: String
+    val idStart: Int
+    when {
+        url.startsWith(PUBLIC_GALLERY_PREFIX) -> {
+            host = Site.Public.host
+            idStart = PUBLIC_GALLERY_PREFIX.length
+        }
+        url.startsWith(PRIVATE_GALLERY_PREFIX) -> {
+            host = Site.Private.host
+            idStart = PRIVATE_GALLERY_PREFIX.length
+        }
+        else -> {
+            val addr = requireNotNull(galleryAddress(url))
+            return addr.host to addr.pathSegments[1]
+        }
+    }
+    val idEnd = url.indexOf('/', idStart)
+    if (idEnd > idStart) {
+        val id = url.substring(idStart, idEnd)
+        if (id.all(Char::isDigit) && id.toLongOrNull()?.let { it > 0 } == true) {
+            return host to id
+        }
+    }
+    val addr = requireNotNull(galleryAddress(url))
+    return addr.host to addr.pathSegments[1]
+}
+
+internal fun supportsFilter(channel: Channel): Boolean =
+    channel == Channel.Latest || channel == Channel.Watched
 
 @Immutable
 data class Gallery(
@@ -102,10 +135,10 @@ data class Gallery(
     val language: String = "",
     val rating: String = "",
     val posted: String = "",
-    val id: String = requireNotNull(galleryAddress(url)).pathSegments[1]
+    val id: String = fastGalleryHostAndId(url).second
 ) {
     // Computed once per instance to avoid repeated HttpUrl/Regex allocations during 120fps scrolling.
-    val key: String = requireNotNull(galleryAddress(url)).host + "_" + id
+    val key: String = fastGalleryHostAndId(url).first + "_" + id
     val categoryLabel: String = categoryLabelByLower[category.lowercase()] ?: category
     val languageLabel: String = when (language.trim().lowercase()) {
         "chinese" -> "中文"
@@ -236,7 +269,95 @@ data class Detail(
     val previews: Map<Int, Preview> = emptyMap(),
     val comments: List<GalleryComment> = emptyList(),
     val archive: HttpUrl? = null
-)
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("gallery", gallery.toJson())
+        .put("originalTitle", originalTitle)
+        .put("uploader", uploader)
+        .put("size", size)
+        .put("favoritedCount", favoritedCount)
+        .put("ratingCount", ratingCount)
+        .put("archive", archive?.toString().orEmpty())
+        .put("tags", JSONObject().apply {
+            tags.forEach { (ns, list) -> put(ns, JSONArray(list)) }
+        })
+        .put("previews", JSONArray().apply {
+            previews.values.forEach { p ->
+                val obj = JSONObject()
+                    .put("page", p.page)
+                    .put("url", p.url.toString())
+                    .put("image", p.image)
+                p.sprite?.let { s ->
+                    obj.put("sx", s.x).put("sy", s.y).put("sw", s.width).put("sh", s.height)
+                }
+                put(obj)
+            }
+        })
+        .put("comments", JSONArray().apply {
+            comments.forEach { c ->
+                put(JSONObject().put("author", c.author).put("posted", c.posted).put("text", c.text))
+            }
+        })
+
+    companion object {
+        fun fromJson(data: JSONObject): Detail? = runCatching {
+            val gallery = Gallery.fromJson(data.getJSONObject("gallery"))
+            val tagsObj = data.optJSONObject("tags")
+            val parsedTags = linkedMapOf<String, List<String>>()
+            if (tagsObj != null) {
+                val keys = tagsObj.keys()
+                while (keys.hasNext()) {
+                    val ns = keys.next()
+                    val arr = tagsObj.optJSONArray(ns) ?: continue
+                    val list = buildList(arr.length()) {
+                        for (i in 0 until arr.length()) add(arr.optString(i))
+                    }
+                    if (list.isNotEmpty()) parsedTags[ns] = list
+                }
+            }
+            val previewsArr = data.optJSONArray("previews")
+            val parsedPreviews = linkedMapOf<Int, Preview>()
+            if (previewsArr != null) {
+                for (i in 0 until previewsArr.length()) {
+                    val obj = previewsArr.optJSONObject(i) ?: continue
+                    val page = obj.optInt("page", 0)
+                    val url = obj.optString("url").toHttpUrlOrNull() ?: continue
+                    if (page <= 0) continue
+                    val sw = obj.optInt("sw", 0)
+                    val sh = obj.optInt("sh", 0)
+                    val sprite = if (sw > 0 && sh > 0) {
+                        Sprite(obj.optInt("sx", 0), obj.optInt("sy", 0), sw, sh)
+                    } else null
+                    parsedPreviews[page] = Preview(page, url, obj.optString("image"), sprite)
+                }
+            }
+            val commentsArr = data.optJSONArray("comments")
+            val parsedComments = buildList {
+                if (commentsArr != null) {
+                    for (i in 0 until commentsArr.length()) {
+                        val obj = commentsArr.optJSONObject(i) ?: continue
+                        val text = obj.optString("text")
+                        if (text.isNotBlank()) {
+                            add(GalleryComment(obj.optString("author"), obj.optString("posted"), text))
+                        }
+                    }
+                }
+            }
+            Detail(
+                gallery = gallery,
+                originalTitle = data.optString("originalTitle"),
+                uploader = data.optString("uploader"),
+                size = data.optString("size"),
+                favoritedCount = data.optString("favoritedCount"),
+                ratingCount = data.optString("ratingCount"),
+                tags = parsedTags,
+                previews = parsedPreviews,
+                comments = parsedComments,
+                archive = data.optString("archive").takeIf(String::isNotBlank)?.toHttpUrlOrNull()
+            )
+        }.getOrNull()
+    }
+}
 
 @Immutable
 data class ImagePage(val image: HttpUrl, val original: HttpUrl?, val retryKey: String?, val showKey: String? = null)
@@ -279,7 +400,7 @@ data class CatalogRequest(
         .addPathSegment(channel.path)
         .apply {
             if (query.isNotBlank()) addQueryParameter("f_search", query.trim())
-            if (exclude != 0 && channel in setOf(Channel.Latest, Channel.Watched)) {
+            if (exclude != 0 && supportsFilter(channel)) {
                 addQueryParameter("f_cats", exclude.toString())
             }
             folder?.let { addQueryParameter("favcat", it.toString()) }

@@ -34,7 +34,6 @@ export function pageSrc(
   index: number,
   total: number,
   reloadNonce?: number,
-  prefetch = false,
 ): string {
   const params = new URLSearchParams({
     url: galleryUrl,
@@ -44,9 +43,6 @@ export function pageSrc(
   if (reloadNonce) {
     params.set('reload', '1');
     params.set('t', String(reloadNonce));
-  }
-  if (prefetch) {
-    params.set('prefetch', '1');
   }
   return `${EHIMG_BASE}/page?${params.toString()}`;
 }

@@ -152,11 +152,7 @@ struct ArchiveSheet: View {
                                 }
                             }
                         }
-                        .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-                        )
+                        .catCard()
 
                         Text("支持系统级后台静默下载：发起后可直接关闭本页、切换应用或锁屏。完成后自动保存至「文件」App → 我的 iPhone → CatViewer → Archives，并可在「下载」页随时分享。")
                             .font(.caption)
@@ -185,14 +181,7 @@ struct ArchiveSheet: View {
                 state = LoadState(error: error.userMessage)
             }
         }
-        .sheet(isPresented: Binding(
-            get: { shareFileURL != nil },
-            set: { if !$0 { shareFileURL = nil } }
-        )) {
-            if let fileURL = shareFileURL {
-                ShareSheet(items: [fileURL])
-            }
-        }
+        .shareFileSheet(url: $shareFileURL)
     }
 
     private func startBackgroundDownload(options: ArchiveOptions, option: ArchiveOption) {

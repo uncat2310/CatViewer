@@ -2,15 +2,12 @@ package org.ehviewer.mobile
 
 import android.app.Application
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import coil.imageLoader
-import coil.request.CachePolicy
-import coil.request.ImageRequest
-import coil.size.Precision
-import coil.size.Scale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -18,14 +15,21 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import java.io.File
+
+internal fun isActiveDownload(state: WorkInfo.State?): Boolean =
+    state == WorkInfo.State.ENQUEUED || state == WorkInfo.State.RUNNING || state == WorkInfo.State.BLOCKED
 
 enum class Section(val label: String) {
     Browse("浏览"), Library("书库"), Downloads("下载"), Settings("设置")
@@ -35,8 +39,10 @@ enum class Shelf(val label: String) {
     Cloud("云端收藏"), Local("本地收藏"), History("阅读历史")
 }
 
+@Immutable
 data class Load<T>(val value: T? = null, val busy: Boolean = false, val error: String? = null)
 
+@Immutable
 data class BrowseState(
     val request: CatalogRequest,
     val result: Load<Catalog> = Load(),
@@ -45,6 +51,7 @@ data class BrowseState(
     val pullRefreshing: Boolean = false
 )
 
+@Immutable
 data class DetailState(
     val seed: Gallery,
     val detail: Load<Detail>,
@@ -52,6 +59,7 @@ data class DetailState(
     val openArchiveOnLoad: Boolean = false
 )
 
+@Immutable
 data class TagJumpOrigin(
     val detail: DetailState,
     val previousSection: Section,
@@ -70,6 +78,10 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     val latestResume = app.library.latestResume
     val downloads = app.downloads.records
     val work = MutableStateFlow<Map<String, WorkInfo>>(emptyMap())
+    val activeDownloadCount: StateFlow<Int> = work
+        .map { map -> map.values.count { isActiveDownload(it.state) } }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
     val counts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val session = MutableStateFlow(app.sessions.value)
     val accountBusy = MutableStateFlow(false)
@@ -204,7 +216,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         updateCatalog(
             request.copy(
                 query = trimmed,
-                channel = if (!ofCloud && request.channel !in setOf(Channel.Latest, Channel.Watched)) Channel.Latest else request.channel
+                channel = if (!ofCloud && !supportsFilter(request.channel)) Channel.Latest else request.channel
             )
         )
     }
@@ -229,7 +241,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         if (stack.isEmpty()) return false
         val origin = stack.last()
         _jumpHistory.value = stack.dropLast(1)
-        browseJob?.cancel()
+        cancelCatalogJobs(cloud = false)
         val restoredBrowse = origin.previousBrowse.copy(
             result = origin.previousBrowse.result.copy(busy = false),
             pullRefreshing = false
@@ -252,13 +264,13 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         val current = _browse.value.request
         if (current.channel == channel && _browse.value.result.error == null) return
         _jumpHistory.value = emptyList()
-        val nextQuery = if (channel in setOf(Channel.Latest, Channel.Watched)) current.query else ""
+        val nextQuery = if (supportsFilter(channel)) current.query else ""
         updateCatalog(current.copy(channel = channel, query = nextQuery))
     }
 
     fun filter(mask: Int, updatedQuery: String? = null) {
         val current = _browse.value.request
-        val targetChannel = if (current.channel in setOf(Channel.Latest, Channel.Watched)) current.channel else Channel.Latest
+        val targetChannel = if (supportsFilter(current.channel)) current.channel else Channel.Latest
         updateCatalog(
             current.copy(
                 channel = targetChannel,
@@ -270,6 +282,18 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     fun toplist(period: String) = updateCatalog(_browse.value.request.copy(toplist = period))
     fun cloudFolder(slot: Int?) = updateCatalog(_cloud.value.request.copy(folder = slot))
+
+    private fun cancelCatalogJobs(cloud: Boolean, includeMain: Boolean = true) {
+        if (cloud) {
+            if (includeMain) cloudJob?.cancel()
+            cloudPrefetchJob?.cancel()
+            cloudPrefetchJob = null
+        } else {
+            if (includeMain) browseJob?.cancel()
+            browsePrefetchJob?.cancel()
+            browsePrefetchJob = null
+        }
+    }
 
     fun updateCatalog(request: CatalogRequest, fresh: Boolean = false, fromPull: Boolean = false) {
         val isCloud = request.channel == Channel.Cloud
@@ -285,7 +309,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             if (cached.result.value != null &&
                 isSnapshotFresh(savedAt, System.currentTimeMillis(), preferences.value.metaMinutes)
             ) {
-                if (isCloud) cloudJob?.cancel() else browseJob?.cancel()
+                cancelCatalogJobs(isCloud)
                 state.value = cached.copy(pullRefreshing = false)
                 return
             } else {
@@ -327,13 +351,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             message.value = "离已访问页太远，请先通过下一页接近目标。"
             return
         }
-        if (cloud) {
-            cloudJob?.cancel()
-            cloudPrefetchJob?.cancel()
-        } else {
-            browseJob?.cancel()
-            browsePrefetchJob?.cancel()
-        }
+        cancelCatalogJobs(cloud)
         val job = viewModelScope.launch {
             state.value = current.copy(result = Load(current.result.value, busy = true))
             readerResult {
@@ -365,47 +383,46 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         fromPull: Boolean = false
     ) {
         val cloud = current.request.channel == Channel.Cloud
-        if (cloud) {
-            cloudJob?.cancel()
-            cloudPrefetchJob?.cancel()
-        } else {
-            browseJob?.cancel()
-            browsePrefetchJob?.cancel()
-        }
+        cancelCatalogJobs(cloud)
         state.value = current.copy(
             result = Load(retainedValue, busy = true),
             pullRefreshing = fromPull && retainedValue != null
         )
         val job = viewModelScope.launch {
-            val activeSession = app.sessions.awaitReady()
-            session.value = activeSession
-            if (current.request.channel == Channel.Watched && !activeSession.connected) {
-                state.value = BrowseState(current.request, Load(error = "登录账号后即可查看关注列表。"))
-                return@launch
+            var shownSnapshot: Catalog? = null
+            suspend fun tryHydrateSnapshot(useStartup: Boolean): Boolean {
+                if (fresh || index != 1 || url != current.request.url()) return false
+                val snap = (if (useStartup) app.consumeStartupSnapshot(current.request) else null)
+                    ?: readerResult { app.repository.catalogSnapshot(url) }.getOrNull()
+                    ?: return false
+                shownSnapshot = snap.catalog
+                prewarmCovers(snap.catalog.galleries)
+                val hydrated = current.copy(
+                    result = Load(snap.catalog, busy = !snap.fresh),
+                    index = index,
+                    pages = if (index > 0) current.pages + (index to snap.catalog.url) else current.pages,
+                    pullRefreshing = false
+                )
+                if (snap.fresh) {
+                    commitCatalog(state, hydrated)
+                    scheduleNextCatalogPrefetch(cloud, snap.catalog.next)
+                    return true
+                }
+                state.value = hydrated
+                return false
             }
 
-            // Tier 2: Instant disk JSON snapshot (Stale-While-Revalidate) so opening or switching tabs never waits.
-            var shownSnapshot: Catalog? = null
-            if (!fresh && index == 1 && url == current.request.url()) {
-                val snap = app.consumeStartupSnapshot(current.request)
-                    ?: readerResult { app.repository.catalogSnapshot(url) }.getOrNull()
-                if (snap != null) {
-                    shownSnapshot = snap.catalog
-                    prewarmCovers(snap.catalog.galleries)
-                    val hydrated = current.copy(
-                        result = Load(snap.catalog, busy = !snap.fresh),
-                        index = index,
-                        pages = if (index > 0) current.pages + (index to snap.catalog.url) else current.pages,
-                        pullRefreshing = false
-                    )
-                    if (snap.fresh) {
-                        commitCatalog(state, hydrated)
-                        scheduleNextCatalogPrefetch(cloud, snap.catalog.next)
-                        return@launch
-                    } else {
-                        state.value = hydrated
-                    }
+            // Tier 2: Instant disk JSON snapshot (Stale-While-Revalidate) before awaiting KeyStore decryption.
+            if (current.request.channel != Channel.Watched && tryHydrateSnapshot(useStartup = true)) return@launch
+
+            val activeSession = app.sessions.awaitReady()
+            session.value = activeSession
+            if (current.request.channel == Channel.Watched) {
+                if (!activeSession.connected) {
+                    state.value = BrowseState(current.request, Load(error = "登录账号后即可查看关注列表。"))
+                    return@launch
                 }
+                if (tryHydrateSnapshot(useStartup = false)) return@launch
             }
 
             readerResult {
@@ -465,43 +482,25 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     }
 
     private fun scheduleNextCatalogPrefetch(cloud: Boolean, nextUrl: HttpUrl?) {
-        if (cloud) {
-            cloudPrefetchJob?.cancel()
-            cloudPrefetchJob = null
-        } else {
-            browsePrefetchJob?.cancel()
-            browsePrefetchJob = null
-        }
+        cancelCatalogJobs(cloud, includeMain = false)
         if (nextUrl == null) return
         val job = viewModelScope.launch {
             // Let current page's covers finish first so prefetch never competes for bandwidth.
             delay(320L)
             val nextCatalog = app.repository.prefetchCatalog(nextUrl) ?: return@launch
-            prewarmCovers(nextCatalog.galleries, limit = 16)
+            prewarmCovers(nextCatalog.galleries, limit = 12)
         }
         if (cloud) cloudPrefetchJob = job else browsePrefetchJob = job
     }
 
-    private fun prewarmCovers(galleries: List<Gallery>, limit: Int = 25) {
+    private fun prewarmCovers(galleries: List<Gallery>, limit: Int = 10) {
         if (galleries.isEmpty()) return
         val loader = app.imageLoader
-        val width = ((app.resources.displayMetrics.widthPixels - (39 * app.resources.displayMetrics.density).toInt()) / 2)
-            .coerceIn(220, 560)
-        val height = (width / 0.73f).toInt()
+        val compact = preferences.value.compactCatalog
         galleries.take(limit).forEach { gallery ->
             val cover = gallery.cover
             if (cover.isBlank()) return@forEach
-            loader.enqueue(
-                ImageRequest.Builder(app)
-                    .data(cover)
-                    .size(width, height)
-                    .scale(Scale.FILL)
-                    .precision(Precision.INEXACT)
-                    .allowRgb565(true)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build()
-            )
+            loader.enqueue(coverImageRequest(app, cover, compact))
         }
     }
 
@@ -589,6 +588,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     fun openReader(gallery: Gallery, page: Int = library.value[gallery.key]?.page ?: 1, offline: Boolean = false) {
         if (gallery.pages <= 0) return
+        firstPageWarmup?.cancel()
+        firstPageWarmup = null
         val start = page.coerceIn(1, gallery.pages)
         saved["detail"] = gallery.toJson().toString()
         saved["reading"] = true
@@ -653,7 +654,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             app.sessions.save(Session())
             app.repository.clearCache()
         }
-        cloudJob?.cancel()
+        cancelCatalogJobs(cloud = true)
         _cloud.value = BrowseState(CatalogRequest(preferences.value.site, Channel.Cloud))
         _jumpHistory.value = emptyList()
         session.value = Session()
@@ -719,9 +720,38 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     }
 
     fun invalidateCloudCatalog() {
+        cancelCatalogJobs(cloud = true, includeMain = false)
         catalogMap.keys.removeAll { it.channel == Channel.Cloud }
         if (activeShelf() == Shelf.Cloud || _cloud.value.result.value != null) {
             updateCatalog(_cloud.value.request, fresh = true)
+        }
+    }
+
+    fun removeCloudFavorite(gallery: Gallery) {
+        if (!session.value.connected) {
+            message.value = "请先登录账号"
+            return
+        }
+        val previous = _cloud.value
+        cancelCatalogJobs(cloud = true, includeMain = false)
+        catalogMap.keys.removeAll { it.channel == Channel.Cloud }
+        val currentCatalog = previous.result.value
+        if (currentCatalog != null) {
+            val remaining = currentCatalog.galleries.filterNot { it.key == gallery.key }
+            if (remaining.size != currentCatalog.galleries.size) {
+                _cloud.value = previous.copy(
+                    result = previous.result.copy(value = currentCatalog.copy(galleries = remaining))
+                )
+            }
+        }
+        viewModelScope.launch {
+            readerResult { app.repository.updateFavorite(gallery, null, "") }.fold(
+                onSuccess = { message.value = "已移出云端收藏" },
+                onFailure = { err ->
+                    _cloud.value = previous
+                    message.value = err.userMessage()
+                }
+            )
         }
     }
 
@@ -742,8 +772,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     fun export(record: DownloadRecord, destination: Uri) =
         runTask("已导出") { app.repository.export(record, destination) }
 
-    fun archive(options: ArchiveOptions, option: ArchiveOption, destination: Uri) =
-        runTask("官方归档已保存") { app.repository.archive(options.url, option, destination) }
+    fun archive(url: HttpUrl, option: ArchiveOption, destination: Uri) =
+        runTask("官方归档已保存") { app.repository.archive(url, option, destination) }
 
     fun savePage(file: File, destination: Uri) =
         runTask("图片已保存") { app.repository.saveImage(file, destination) }

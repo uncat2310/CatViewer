@@ -187,18 +187,13 @@ struct GalleryDetailView: View {
                 }
 
                 HStack(spacing: 10) {
-                    if !gallery.rating.isEmpty && gallery.rating != "0.0" {
-                        HStack(spacing: 3) {
-                            Image(systemName: "star.fill")
-                                .font(.caption)
-                                .foregroundStyle(CatTheme.star)
-                            let countText = (latest?.ratingCount.isEmpty == false) ? " (\(latest!.ratingCount))" : ""
-                            Text("\(gallery.rating)\(countText)")
-                                .font(.caption.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(CatTheme.inkPrimary)
-                        }
-                    }
+                    RatingBadge(
+                        rating: gallery.rating,
+                        count: latest?.ratingCount,
+                        spacing: 3,
+                        iconFont: .caption,
+                        textColor: CatTheme.inkPrimary
+                    )
                     if let fav = latest?.favoritedCount, !fav.isEmpty {
                         Text("收藏 \(fav)")
                             .font(.caption)
@@ -313,11 +308,7 @@ struct GalleryDetailView: View {
                 }
             }
         }
-        .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-        )
+        .catCard()
     }
 
     private func quickCell(
@@ -382,11 +373,7 @@ struct GalleryDetailView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-            )
+            .catCard()
         }
     }
 
@@ -439,11 +426,7 @@ struct GalleryDetailView: View {
                 }
             }
         }
-        .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-        )
+        .catCard()
     }
 
     private func previewsSection(_ map: [Int: GalleryPreview]) -> some View {

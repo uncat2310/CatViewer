@@ -1,23 +1,13 @@
-use crate::net::Network;
+use crate::{config::AtomicBusyGuard, net::Network};
 use reqwest::header;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
 static UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-
-struct UpdateBusyGuard;
-impl Drop for UpdateBusyGuard {
-    fn drop(&mut self) {
-        UPDATE_IN_PROGRESS.store(false, Ordering::Release);
-    }
-}
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 use url::Url;
@@ -307,15 +297,11 @@ pub async fn download_and_install(
     version: String,
     expected_size: u64,
 ) -> Result<(), String> {
-    if UPDATE_IN_PROGRESS
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
+    let Some(_guard) = AtomicBusyGuard::try_acquire(&UPDATE_IN_PROGRESS) else {
         return Err("更新任务正在进行中，请稍候。".into());
-    }
-    let _guard = UpdateBusyGuard;
+    };
 
-    let mut current_url = Url::parse(&download_url)
+    let current_url = Url::parse(&download_url)
         .ok()
         .filter(is_allowed_update_url)
         .ok_or("无效或不受信任的更新下载地址。")?;
@@ -323,44 +309,33 @@ pub async fn download_and_install(
     emit_progress(&app, "downloading", 0, expected_size, 0, "正在连接下载服务器…");
 
     // Follow GitHub release CDN redirects manually while strictly validating every hop
-    let mut response = None;
-    for _ in 0..7 {
-        let resp = network
-            .raw_client()
-            .get(current_url.clone())
-            .timeout(Duration::from_secs(180))
-            .header(
-                header::USER_AGENT,
-                format!("CatViewer-Desktop/{CURRENT_VERSION}"),
-            )
-            .send()
-            .await
-            .map_err(|e| format!("下载更新连接失败：{e}"))?;
+    let mut resp = network
+        .send_with_redirects(
+            current_url,
+            7,
+            |u| {
+                is_allowed_update_url(u)
+                    .then_some(())
+                    .ok_or_else(|| "已拦截不受信任的更新重定向域名。".into())
+            },
+            |client, u| {
+                Ok(client
+                    .get(u.clone())
+                    .timeout(Duration::from_secs(180))
+                    .header(
+                        header::USER_AGENT,
+                        format!("CatViewer-Desktop/{CURRENT_VERSION}"),
+                    ))
+            },
+            |e| format!("下载更新连接失败：{e}"),
+            "更新重定向地址无效。",
+            "更新下载重定向次数过多。",
+        )
+        .await?;
 
-        if resp.status().is_redirection() {
-            let loc = resp
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .ok_or("更新重定向缺少目标地址。")?;
-            let next_url = current_url
-                .join(loc)
-                .map_err(|_| "更新重定向地址无效。")?;
-            if !is_allowed_update_url(&next_url) {
-                return Err("已拦截不受信任的更新重定向域名。".into());
-            }
-            current_url = next_url;
-            continue;
-        }
-
-        if !resp.status().is_success() {
-            return Err(format!("下载更新失败（HTTP {}）。", resp.status().as_u16()));
-        }
-        response = Some(resp);
-        break;
+    if !resp.status().is_success() {
+        return Err(format!("下载更新失败（HTTP {}）。", resp.status().as_u16()));
     }
-
-    let mut resp = response.ok_or("更新下载重定向次数过多。")?;
     let total = resp.content_length().unwrap_or(expected_size);
     if total > MAX_UPDATE_BYTES {
         return Err("更新包体积异常超出安全上限。".into());

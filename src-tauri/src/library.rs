@@ -1,11 +1,12 @@
 use crate::{
     cache::ImageCacheEngine,
-    config::{atomic_write_bytes, atomic_write_json},
+    config::{atomic_write_bytes, atomic_write_json_bytes},
+    export::scan_downloaded_pages,
     gallery::{Gallery, gallery_url, image_url},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -28,6 +29,7 @@ pub struct Entry {
 pub struct Library {
     path: PathBuf,
     entries: Mutex<BTreeMap<String, Entry>>,
+    io_lock: Mutex<()>,
 }
 
 impl Library {
@@ -40,7 +42,17 @@ impl Library {
         Ok(Self {
             path,
             entries: Mutex::new(entries),
+            io_lock: Mutex::new(()),
         })
+    }
+
+    fn persist_bytes(&self, bytes: &[u8]) -> Result<(), String> {
+        let _io = self.io_lock.lock().map_err(|_| "本地书架写入锁异常")?;
+        atomic_write_json_bytes(&self.path, bytes)
+    }
+
+    pub fn get(&self, url: &str) -> Option<Entry> {
+        self.entries.lock().ok()?.get(url).cloned()
     }
 
     pub fn list(&self) -> Result<Vec<Entry>, String> {
@@ -74,61 +86,81 @@ impl Library {
             .cover
             .filter(|url| Url::parse(url).is_ok_and(|u| image_url(&u)));
 
-        let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
-        let url_key = gallery.url.clone();
-        let entry = entries.entry(url_key.clone()).or_insert_with(|| Entry {
-            gallery: gallery.clone(),
-            favorite: false,
-            page: 0,
-            total: gallery.pages,
-            visited: 0,
-        });
-        entry.gallery = gallery;
-        if let Some(t) = total.filter(|&n| n > 0) {
-            entry.total = t;
-            entry.gallery.pages = t;
-        }
-        if let Some(flag) = favorite {
-            entry.favorite = flag;
-            if flag && entry.visited == 0 {
+        let (result, snapshot) = {
+            let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
+            let url_key = gallery.url.clone();
+            let entry = entries.entry(url_key.clone()).or_insert_with(|| Entry {
+                gallery: gallery.clone(),
+                favorite: false,
+                page: 0,
+                total: gallery.pages,
+                visited: 0,
+            });
+            entry.gallery = gallery;
+            if let Some(t) = total.filter(|&n| n > 0) {
+                entry.total = t;
+                entry.gallery.pages = t;
+            }
+            if let Some(flag) = favorite {
+                entry.favorite = flag;
+                if flag && entry.visited == 0 {
+                    entry.visited = now_ms();
+                }
+            }
+            if let Some(p) = page {
+                entry.page = p;
                 entry.visited = now_ms();
             }
-        }
-        if let Some(p) = page {
-            entry.page = p;
-            entry.visited = now_ms();
-        }
-        let result = entry.clone();
-        if !result.favorite && result.page == 0 {
-            entries.remove(&url_key);
-        }
-        atomic_write_json(&self.path, &*entries)?;
+            let result = entry.clone();
+            if !result.favorite && result.page == 0 {
+                entries.remove(&url_key);
+            }
+            let snapshot =
+                serde_json::to_vec_pretty(&*entries).map_err(|e| format!("序列化失败：{e}"))?;
+            (result, snapshot)
+        };
+        self.persist_bytes(&snapshot)?;
         Ok(result)
     }
 
     pub fn remove_history(&self, url: &str) -> Result<Option<Entry>, String> {
-        let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
-        let mut updated = None;
-        if let Some(entry) = entries.get_mut(url) {
-            entry.page = 0;
-            if entry.favorite {
-                updated = Some(entry.clone());
-            } else {
-                entries.remove(url);
+        let (updated, snapshot) = {
+            let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
+            let mut updated = None;
+            let mut snapshot = None;
+            if let Some(entry) = entries.get_mut(url) {
+                entry.page = 0;
+                if entry.favorite {
+                    updated = Some(entry.clone());
+                } else {
+                    entries.remove(url);
+                }
+                snapshot = Some(
+                    serde_json::to_vec_pretty(&*entries)
+                        .map_err(|e| format!("序列化失败：{e}"))?,
+                );
             }
-            atomic_write_json(&self.path, &*entries)?;
+            (updated, snapshot)
+        };
+        if let Some(bytes) = snapshot {
+            self.persist_bytes(&bytes)?;
         }
         Ok(updated)
     }
 
     pub fn clear_history(&self) -> Result<Vec<Entry>, String> {
-        let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
-        entries.retain(|_, entry| {
-            entry.page = 0;
-            entry.favorite
-        });
-        atomic_write_json(&self.path, &*entries)?;
-        let mut list: Vec<_> = entries.values().cloned().collect();
+        let (mut list, snapshot) = {
+            let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
+            entries.retain(|_, entry| {
+                entry.page = 0;
+                entry.favorite
+            });
+            let snapshot =
+                serde_json::to_vec_pretty(&*entries).map_err(|e| format!("序列化失败：{e}"))?;
+            let list: Vec<_> = entries.values().cloned().collect();
+            (list, snapshot)
+        };
+        self.persist_bytes(&snapshot)?;
         list.sort_by_key(|entry| std::cmp::Reverse(entry.visited));
         Ok(list)
     }
@@ -150,6 +182,7 @@ pub struct DownloadManager {
     downloads_dir: PathBuf,
     items: Mutex<BTreeMap<u64, DownloadItem>>,
     cancel_flags: Mutex<HashMap<u64, Arc<AtomicBool>>>,
+    io_lock: Mutex<()>,
 }
 
 impl DownloadManager {
@@ -172,7 +205,14 @@ impl DownloadManager {
             downloads_dir,
             items: Mutex::new(items),
             cancel_flags: Mutex::new(HashMap::new()),
+            io_lock: Mutex::new(()),
         })
+    }
+
+    fn persist_bytes(&self, bytes: &[u8]) {
+        if let Ok(_io) = self.io_lock.lock() {
+            let _ = atomic_write_json_bytes(&self.meta_path, bytes);
+        }
     }
 
     pub fn list(&self) -> Vec<DownloadItem> {
@@ -193,7 +233,12 @@ impl DownloadManager {
             return Err("无法确定画廊总页数。".into());
         }
         let gid = gallery.gid;
-        let initial_done = count_downloaded_pages(&self.downloads_dir, gid, total);
+        let gallery_dir = self.downloads_dir.join(gid.to_string());
+        let existing_pages: HashSet<usize> = scan_downloaded_pages(&gallery_dir, total)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        let initial_done = existing_pages.len();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         {
             let mut flags = self.cancel_flags.lock().map_err(|_| "下载标志锁异常")?;
@@ -219,10 +264,13 @@ impl DownloadManager {
             updated_at: now_ms(),
         };
 
-        {
+        let snapshot = {
             let mut items = self.items.lock().map_err(|_| "下载列表锁异常")?;
             items.insert(gid, item.clone());
-            let _ = atomic_write_json(&self.meta_path, &*items);
+            serde_json::to_vec_pretty(&*items).ok()
+        };
+        if let Some(bytes) = snapshot {
+            self.persist_bytes(&bytes);
         }
         let _ = app.emit("download-progress", &item);
 
@@ -234,13 +282,10 @@ impl DownloadManager {
         let gallery_url_str = gallery.url.clone();
 
         tauri::async_runtime::spawn(async move {
-            let gallery_dir = manager.downloads_dir.join(gid.to_string());
-            let _ = fs::create_dir_all(&gallery_dir);
+            let _ = tokio::fs::create_dir_all(&gallery_dir).await;
 
             let mut queue: std::collections::VecDeque<usize> = (1..=total)
-                .filter(|&page| {
-                    !fs::metadata(cache.download_page_path(gid, page)).is_ok_and(|m| m.len() > 0)
-                })
+                .filter(|page| !existing_pages.contains(page))
                 .collect();
 
             let workers = cache.download_concurrency();
@@ -322,14 +367,13 @@ impl DownloadManager {
             while let Some(res) = join_set.join_next().await {
                 if cancel_flag.load(Ordering::SeqCst) {
                     join_set.abort_all();
-                    manager.set_status_if_current(
+                    manager.update_status(
                         &app,
                         gid,
-                        &cancel_flag,
+                        Some((&cancel_flag, true)),
                         "paused",
                         completed,
                         "",
-                        true,
                         true,
                     );
                     return;
@@ -339,15 +383,14 @@ impl DownloadManager {
                     Ok(Ok(_page)) => {
                         completed += 1;
                         let should_flush = completed.is_multiple_of(5) || completed >= total;
-                        manager.set_status_if_current(
+                        manager.update_status(
                             &app,
                             gid,
-                            &cancel_flag,
+                            Some((&cancel_flag, false)),
                             "downloading",
                             completed,
                             "",
                             should_flush,
-                            false,
                         );
                         if failed_err.is_empty()
                             && let Some(next_page) = queue.pop_front() {
@@ -369,40 +412,22 @@ impl DownloadManager {
                 }
             }
 
-            if cancel_flag.load(Ordering::SeqCst) {
-                manager.set_status_if_current(
-                    &app,
-                    gid,
-                    &cancel_flag,
-                    "paused",
-                    completed,
-                    "",
-                    true,
-                    true,
-                );
+            let (final_status, final_done, final_err) = if cancel_flag.load(Ordering::SeqCst) {
+                ("paused", completed, "")
             } else if !failed_err.is_empty() {
-                manager.set_status_if_current(
-                    &app,
-                    gid,
-                    &cancel_flag,
-                    "failed",
-                    completed,
-                    &failed_err,
-                    true,
-                    true,
-                );
+                ("failed", completed, failed_err.as_str())
             } else {
-                manager.set_status_if_current(
-                    &app,
-                    gid,
-                    &cancel_flag,
-                    "completed",
-                    total,
-                    "",
-                    true,
-                    true,
-                );
-            }
+                ("completed", total, "")
+            };
+            manager.update_status(
+                &app,
+                gid,
+                Some((&cancel_flag, true)),
+                final_status,
+                final_done,
+                final_err,
+                true,
+            );
         });
 
         Ok(item)
@@ -419,49 +444,56 @@ impl DownloadManager {
             .ok()
             .and_then(|m| m.get(&gid).map(|i| i.completed))
             .unwrap_or(0);
-        self.set_status(app, gid, "paused", completed, "", true);
+        self.update_status(app, gid, None, "paused", completed, "", true);
         Ok(())
     }
 
-    pub fn delete(&self, app: &AppHandle, gid: u64) -> Result<(), String> {
+    pub async fn delete(&self, app: &AppHandle, gid: u64) -> Result<(), String> {
         if let Ok(mut flags) = self.cancel_flags.lock()
             && let Some(flag) = flags.remove(&gid) {
                 flag.store(true, Ordering::SeqCst);
             }
-        {
+        let snapshot = {
             let mut items = self.items.lock().map_err(|_| "下载列表锁异常")?;
             items.remove(&gid);
-            let _ = atomic_write_json(&self.meta_path, &*items);
+            serde_json::to_vec_pretty(&*items).ok()
+        };
+        if let Some(bytes) = snapshot {
+            self.persist_bytes(&bytes);
         }
         let dir = self.downloads_dir.join(gid.to_string());
-        if dir.exists() {
-            let _ = fs::remove_dir_all(&dir);
-        }
+        let _ = tokio::task::spawn_blocking(move || {
+            if dir.exists() {
+                let _ = fs::remove_dir_all(&dir);
+            }
+        })
+        .await;
         let _ = app.emit("download-removed", gid);
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn set_status_if_current(
+    fn update_status(
         &self,
         app: &AppHandle,
         gid: u64,
-        cancel_flag: &Arc<AtomicBool>,
+        expected_flag: Option<(&Arc<AtomicBool>, bool)>,
         status: &str,
         completed: usize,
         error: &str,
         persist: bool,
-        remove_flag: bool,
     ) {
-        let updated = {
-            let Ok(mut flags) = self.cancel_flags.lock() else {
-                return;
-            };
-            if !flags.get(&gid).is_some_and(|f| Arc::ptr_eq(f, cancel_flag)) {
-                return;
-            }
-            if remove_flag {
-                flags.remove(&gid);
+        let (updated, snapshot) = {
+            if let Some((cancel_flag, remove_flag)) = expected_flag {
+                let Ok(mut flags) = self.cancel_flags.lock() else {
+                    return;
+                };
+                if !flags.get(&gid).is_some_and(|f| Arc::ptr_eq(f, cancel_flag)) {
+                    return;
+                }
+                if remove_flag {
+                    flags.remove(&gid);
+                }
             }
             let Ok(mut items) = self.items.lock() else {
                 return;
@@ -474,53 +506,18 @@ impl DownloadManager {
             item.error = error.to_string();
             item.updated_at = now_ms();
             let cloned = item.clone();
-            if persist {
-                let _ = atomic_write_json(&self.meta_path, &*items);
-            }
-            cloned
-        };
-        let _ = app.emit("download-progress", &updated);
-    }
-
-    fn set_status(
-        &self,
-        app: &AppHandle,
-        gid: u64,
-        status: &str,
-        completed: usize,
-        error: &str,
-        persist: bool,
-    ) {
-        let updated = {
-            let Ok(mut items) = self.items.lock() else {
-                return;
+            let snap = if persist {
+                serde_json::to_vec_pretty(&*items).ok()
+            } else {
+                None
             };
-            let Some(item) = items.get_mut(&gid) else {
-                return;
-            };
-            item.status = status.to_string();
-            item.completed = completed;
-            item.error = error.to_string();
-            item.updated_at = now_ms();
-            let cloned = item.clone();
-            if persist {
-                let _ = atomic_write_json(&self.meta_path, &*items);
-            }
-            cloned
+            (cloned, snap)
         };
-        let _ = app.emit("download-progress", &updated);
-    }
-}
-
-fn count_downloaded_pages(downloads_dir: &Path, gid: u64, total: usize) -> usize {
-    let dir = downloads_dir.join(gid.to_string());
-    let mut count = 0;
-    for p in 1..=total {
-        if fs::metadata(dir.join(format!("{p}.bin"))).is_ok_and(|m| m.len() > 0) {
-            count += 1;
+        if let Some(bytes) = snapshot {
+            self.persist_bytes(&bytes);
         }
+        let _ = app.emit("download-progress", &updated);
     }
-    count
 }
 
 fn now_ms() -> u64 {

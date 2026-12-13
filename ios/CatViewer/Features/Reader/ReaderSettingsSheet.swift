@@ -18,10 +18,7 @@ struct ReaderSettingsSheet: View {
         NavigationStack {
             List {
                 Section("阅读方向与布局") {
-                    Picker("阅读模式", selection: Binding(
-                        get: { prefs.mode },
-                        set: { m in appState.updatePreferences { $0.mode = m } }
-                    )) {
+                    Picker("阅读模式", selection: appState.preferenceBinding(\.mode)) {
                         ForEach(ReadingMode.allCases) { m in
                             Text(m.shortLabel).tag(m)
                         }
@@ -29,20 +26,14 @@ struct ReaderSettingsSheet: View {
                     .pickerStyle(.segmented)
 
                     if prefs.mode != .scroll {
-                        Picker("翻页效果", selection: Binding(
-                            get: { prefs.pageTurn },
-                            set: { style in appState.updatePreferences { $0.pageTurn = style } }
-                        )) {
+                        Picker("翻页效果", selection: appState.preferenceBinding(\.pageTurn)) {
                             ForEach(PageTurnStyle.allCases) { style in
                                 Text(style.label).tag(style)
                             }
                         }
                         .pickerStyle(.segmented)
 
-                        Picker("画面适配", selection: Binding(
-                            get: { prefs.fit },
-                            set: { f in appState.updatePreferences { $0.fit = f } }
-                        )) {
+                        Picker("画面适配", selection: appState.preferenceBinding(\.fit)) {
                             ForEach(FitMode.allCases) { f in
                                 Text(f.label).tag(f)
                             }
@@ -52,10 +43,7 @@ struct ReaderSettingsSheet: View {
                 }
 
                 Section {
-                    Picker("图片质量", selection: Binding(
-                        get: { prefs.quality },
-                        set: { q in appState.updatePreferences { $0.quality = q } }
-                    )) {
+                    Picker("图片质量", selection: appState.preferenceBinding(\.quality)) {
                         ForEach(PictureQuality.allCases) { q in
                             Text(q.label).tag(q)
                         }
@@ -68,14 +56,8 @@ struct ReaderSettingsSheet: View {
                 }
 
                 Section("操控与显示") {
-                    Toggle("点击屏幕左右边缘翻页", isOn: Binding(
-                        get: { prefs.tapZoneFlip },
-                        set: { on in appState.updatePreferences { $0.tapZoneFlip = on } }
-                    ))
-                    Toggle("隐藏控制栏时显示角标页码", isOn: Binding(
-                        get: { prefs.showReaderStatus },
-                        set: { on in appState.updatePreferences { $0.showReaderStatus = on } }
-                    ))
+                    Toggle("点击屏幕左右边缘翻页", isOn: appState.preferenceBinding(\.tapZoneFlip))
+                    Toggle("隐藏控制栏时显示角标页码", isOn: appState.preferenceBinding(\.showReaderStatus))
                 }
 
                 Section("当前页操作（第 \(currentPage) 页）") {

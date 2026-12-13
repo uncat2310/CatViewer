@@ -38,19 +38,15 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -75,7 +71,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private data class SheetOption(val value: String, val label: String, val subtitle: String? = null)
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val catalogLayoutOptions = listOf(false, true)
+private val prefetchOptions = listOf(0, 4, 8, 12, 15)
+private val parallelOptions = listOf(2, 4, 6, 8)
+private val metaMinuteOptions = listOf(0, 5, 15, 30, 60, 120)
+private val cacheMbOptions = listOf(128, 256, 512, 1024, 2048)
+
 @Composable
 fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
@@ -246,12 +247,11 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
 
                         if (q != null && q.mode == "account" && q.limit > 0) {
                             val ratio = (q.used.toFloat() / q.limit).coerceIn(0f, 1f)
-                            LinearProgressIndicator(
-                                progress = { ratio },
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
-                                color = if (ratio > 0.85f) colors.error else colors.primary,
-                                trackColor = colors.surfaceContainerHigh,
-                                drawStopIndicator = {}
+                            SlimProgressBar(
+                                progress = ratio,
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 5.dp,
+                                color = if (ratio > 0.85f) colors.error else colors.primary
                             )
                             if (q.used > 0 && q.resetCost > 0) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -281,31 +281,29 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             // 2. Appearance Group (Inline Segmented Controls!)
             item(key = "appearance") {
                 InsetGroup(title = "外观") {
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("界面主题", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                        SegmentedControl(
-                            items = Appearance.entries,
-                            selected = prefs.appearance,
-                            label = Appearance::label,
-                            onSelect = { theme -> store.update { it.copy(appearance = theme) } }
-                        )
-                    }
+                    SegmentedSetting(
+                        title = "界面主题",
+                        items = Appearance.entries,
+                        selected = prefs.appearance,
+                        label = Appearance::label,
+                        onSelect = { theme -> store.update { it.copy(appearance = theme) } },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        titleColor = colors.onSurface,
+                        spacing = 10.dp
+                    )
                     InsetDivider()
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("画廊列表布局", style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                        SegmentedControl(
-                            items = listOf(false, true),
-                            selected = prefs.compactCatalog,
-                            label = { if (it) "详细列表" else "封面网格" },
-                            onSelect = { compact -> store.update { it.copy(compactCatalog = compact) } }
-                        )
-                    }
+                    SegmentedSetting(
+                        title = "画廊列表布局",
+                        items = catalogLayoutOptions,
+                        selected = prefs.compactCatalog,
+                        label = { if (it) "详细列表" else "封面网格" },
+                        onSelect = { compact -> store.update { it.copy(compactCatalog = compact) } },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        titleColor = colors.onSurface,
+                        spacing = 10.dp
+                    )
                 }
             }
 
@@ -338,35 +336,11 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         onClick = { sheet = "prefetch" }
                     )
                     InsetDivider()
-                    InsetRow(
-                        title = "点击屏幕左右边缘翻页",
-                        subtitle = "轻点屏幕中央显示或隐藏控制栏",
-                        trailing = {
-                            Switch(
-                                checked = prefs.tapZoneFlip,
-                                onCheckedChange = { on -> store.update { it.copy(tapZoneFlip = on) } }
-                            )
-                        }
-                    )
-                    InsetDivider()
-                    InsetRow(
-                        title = "音量键翻页",
-                        trailing = {
-                            Switch(
-                                checked = prefs.volumeKeyFlip,
-                                onCheckedChange = { on -> store.update { it.copy(volumeKeyFlip = on) } }
-                            )
-                        }
-                    )
-                    InsetDivider()
-                    InsetRow(
-                        title = "沉浸模式显示角标页码",
-                        trailing = {
-                            Switch(
-                                checked = prefs.showReaderStatus,
-                                onCheckedChange = { on -> store.update { it.copy(showReaderStatus = on) } }
-                            )
-                        }
+                    ReaderToggleRows(
+                        prefs = prefs,
+                        store = store,
+                        tapSubtitle = "轻点屏幕中央显示或隐藏控制栏",
+                        statusTitle = "沉浸模式显示角标页码"
                     )
                 }
             }
@@ -435,12 +409,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                             ) { Text("清理缓存") }
                         }
                         val ratio = ((bytes ?: 0L).toFloat() / (prefs.cacheMb * 1024L * 1024L).coerceAtLeast(1L)).coerceIn(0f, 1f)
-                        LinearProgressIndicator(
-                            progress = { ratio },
-                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
-                            trackColor = colors.surfaceContainerHigh,
-                            drawStopIndicator = {}
-                        )
+                        SlimProgressBar(progress = ratio, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -532,12 +501,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         }
 
                         if (progress != null) {
-                            LinearProgressIndicator(
-                                progress = { (progress.percent / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
-                                trackColor = colors.surfaceContainerHigh,
-                                drawStopIndicator = {}
-                            )
+                            SlimProgressBar(progress = progress.percent / 100f, modifier = Modifier.fillMaxWidth())
                             Text(
                                 if (progress.total > 0L) "${storageSize(progress.downloaded)} / ${storageSize(progress.total)} (${progress.percent}%)" else "${progress.percent}%",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -597,17 +561,12 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                 }
             }
         }
+        }
     }
 
     // Account Management Bottom Sheet (Progressive disclosure when logged in)
     if (sheet == "account" && session.connected) {
-        val accountSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { sheet = "" },
-            sheetState = accountSheetState,
-            containerColor = colors.surfaceContainerLow
-        ) {
-            SyncSheetSystemBars()
+        AppBottomSheet(onDismiss = { sheet = "" }) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -663,10 +622,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         title = "切换 / 重新登录",
                         onClick = {
                             sheet = ""
-                            CookieManager.getInstance().apply {
-                                removeAllCookies(null)
-                                flush()
-                            }
+                            clearWebCookies(vm.app.appScope)
                             vm.setLogin(true)
                         }
                     )
@@ -716,7 +672,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             "prefetch" -> PickerSpec(
                 "智能预读页数",
                 prefs.prefetch.toString(),
-                listOf(0, 4, 8, 12, 15).map {
+                prefetchOptions.map {
                     val text = when (it) {
                         0 -> "关闭预读"
                         12 -> "预读 12 页（推荐）"
@@ -728,12 +684,12 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             "parallel" -> PickerSpec(
                 "离线下载并发数",
                 prefs.downloadParallelism.toString(),
-                listOf(2, 4, 6, 8).map { SheetOption(it.toString(), if (it == 6) "6 线程（推荐）" else "$it 线程") }
+                parallelOptions.map { SheetOption(it.toString(), if (it == 6) "6 线程（推荐）" else "$it 线程") }
             ) { v -> store.update { it.copy(downloadParallelism = v.toIntOrNull() ?: 6) } }
             "meta" -> PickerSpec(
                 "列表与详情缓存时长",
                 prefs.metaMinutes.toString(),
-                listOf(0, 5, 15, 30, 60, 120).map {
+                metaMinuteOptions.map {
                     val text = when (it) {
                         0 -> "不缓存"
                         15 -> "15 分钟（推荐）"
@@ -745,20 +701,14 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             "cacheMb" -> PickerSpec(
                 "图片缓存上限",
                 prefs.cacheMb.toString(),
-                listOf(128, 256, 512, 1024, 2048).map {
+                cacheMbOptions.map {
                     SheetOption(it.toString(), if (it == 1024) "1024 MB（推荐）" else "$it MB")
                 }
             ) { v -> store.update { it.copy(cacheMb = v.toIntOrNull() ?: 1024) } }
             else -> null
         }
         if (spec != null) {
-            val pickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = { sheet = "" },
-                sheetState = pickerSheetState,
-                containerColor = colors.surfaceContainerLow
-            ) {
-                SyncSheetSystemBars()
+            AppBottomSheet(onDismiss = { sheet = "" }) {
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -811,7 +761,6 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                     Spacer(Modifier.height(14.dp))
                 }
             }
-        }
         }
     }
 
@@ -866,33 +815,25 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             dismissButton = { TextButton(onClick = { dialog = "" }) { Text("取消") } }
         )
 
-        "logout" -> AlertDialog(
-            onDismissRequest = { dialog = "" },
-            title = { Text("退出当前账号？") },
-            text = { Text("将清除本机会话与列表缓存，已下载画廊与本地收藏不受影响。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    dialog = ""
-                    vm.signOut()
-                    CookieManager.getInstance().apply {
-                        removeAllCookies(null)
-                        flush()
-                    }
-                }) {
-                    Text("退出登录", color = colors.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("取消") } }
+        "logout" -> ConfirmDialog(
+            title = "退出当前账号？",
+            body = "将清除本机会话与列表缓存，已下载画廊与本地收藏不受影响。",
+            confirmLabel = "退出登录",
+            onDismiss = { dialog = "" },
+            onConfirm = {
+                dialog = ""
+                vm.signOut()
+                clearWebCookies(vm.app.appScope)
+            }
         )
 
-        "cache" -> AlertDialog(
-            onDismissRequest = { dialog = "" },
-            title = { Text("清理临时缓存？") },
-            text = { Text("将清理图片与列表缓存，不影响离线下载与本地收藏。") },
-            confirmButton = {
-                Button(onClick = { dialog = ""; vm.clearCache() }) { Text("清理") }
-            },
-            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("取消") } }
+        "cache" -> ConfirmDialog(
+            title = "清理临时缓存？",
+            body = "将清理图片与列表缓存，不影响离线下载与本地收藏。",
+            confirmLabel = "清理",
+            destructive = false,
+            onDismiss = { dialog = "" },
+            onConfirm = { dialog = ""; vm.clearCache() }
         )
     }
 }
@@ -906,6 +847,9 @@ private data class PickerSpec(
 
 private const val FORUM = "https://forums.e-hentai.org/"
 private const val LOGIN = "${FORUM}index.php?act=Login&CODE=00"
+private val loginCookieUrls = listOf("https://exhentai.org/", "https://e-hentai.org/", FORUM)
+private val allowedLoginPorts = setOf(-1, 443)
+private val allowedLoginHosts = setOf("e-hentai.org", "forums.e-hentai.org", "exhentai.org")
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -958,8 +902,7 @@ fun LoginScreen(vm: ReaderViewModel, modifier: Modifier = Modifier) {
             Button(
                 onClick = {
                     val manager = CookieManager.getInstance()
-                    val all = listOf("https://exhentai.org/", "https://e-hentai.org/", FORUM)
-                        .mapNotNull(manager::getCookie).joinToString("; ")
+                    val all = loginCookieUrls.mapNotNull(manager::getCookie).joinToString("; ")
                     extractError = readerResult { Session.fromCookies(all) }.isFailure
                     if (!extractError) vm.importSession(all)
                 },
@@ -974,5 +917,5 @@ fun LoginScreen(vm: ReaderViewModel, modifier: Modifier = Modifier) {
 }
 
 private fun allowedLogin(uri: android.net.Uri): Boolean = uri.scheme == "https" &&
-    uri.port in listOf(-1, 443) && uri.userInfo.isNullOrEmpty() &&
-    uri.host in listOf("e-hentai.org", "forums.e-hentai.org", "exhentai.org")
+    uri.port in allowedLoginPorts && uri.userInfo.isNullOrEmpty() &&
+    uri.host in allowedLoginHosts

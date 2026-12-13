@@ -1,6 +1,7 @@
 import Foundation
+import zlib
 
-/// Pure-Swift PKZIP writer using STORE (method 0) + standard IEEE CRC-32.
+/// Pure-Swift PKZIP writer using STORE (method 0) + hardware-accelerated libz IEEE CRC-32.
 /// Comic images (JPEG/PNG/WebP/AVIF) are already compressed, so STORE is optimal and streaming-fast.
 enum ZipWriter {
     struct EntryInput: Sendable {
@@ -15,23 +16,21 @@ enum ZipWriter {
         let localOffset: UInt32
     }
 
-    private static let crcTable: [UInt32] = {
-        (0..<256).map { i -> UInt32 in
-            var c = UInt32(i)
-            for _ in 0..<8 {
-                c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
-            }
-            return c
-        }
-    }()
-
     static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in data {
-            let idx = Int((crc ^ UInt32(byte)) & 0xFF)
-            crc = crcTable[idx] ^ (crc >> 8)
+        guard !data.isEmpty else { return 0 }
+        return data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: Bytef.self).baseAddress else { return 0 }
+            var crc: uLong = zlib.crc32(0, nil, 0)
+            var offset = 0
+            let total = rawBuf.count
+            let chunkMax = Int(uInt.max)
+            while offset < total {
+                let len = min(total - offset, chunkMax)
+                crc = zlib.crc32(crc, base.advanced(by: offset), uInt(len))
+                offset += len
+            }
+            return UInt32(truncatingIfNeeded: crc)
         }
-        return crc ^ 0xFFFF_FFFF
     }
 
     static func write(entries: [EntryInput], to destinationURL: URL) throws {

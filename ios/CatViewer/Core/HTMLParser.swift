@@ -32,27 +32,38 @@ enum HTMLParser {
 
         var seenKeys = Set<String>()
         var galleries: [Gallery] = []
+        galleries.reserveCapacity(rawItems.count)
         for item in rawItems {
-            guard let found = item.all(tag: "a").compactMap({ a -> (HTMLNode, URL)? in
-                let href = a.attr("href")
+            var foundAnchor: HTMLNode?
+            var foundURL: URL?
+            _ = item.first { node in
+                guard node.tag == "a" else { return false }
+                let href = node.attr("href")
                 guard !href.isEmpty,
                       let resolved = resolve(href, relativeTo: base),
                       let normalized = galleryAddress(resolved.absoluteString)
-                else { return nil }
-                return (a, normalized)
-            }).first else { continue }
+                else { return false }
+                foundAnchor = node
+                foundURL = normalized
+                return true
+            }
+            guard let anchor = foundAnchor, let normalizedURL = foundURL else { continue }
 
             let glinkText = item.first(class: "glink")?.text ?? ""
-            let title = glinkText.isEmpty ? found.0.text : glinkText
+            let title = glinkText.isEmpty ? anchor.text : glinkText
             guard !title.isEmpty else { continue }
 
-            let language = item.all { $0.hasClass("gt") || $0.hasClass("gtl") }
-                .map { node -> String in
-                    let t = node.attr("title")
-                    return t.isEmpty ? node.text : t
+            var language = ""
+            _ = item.first { node in
+                guard node.hasClass("gt") || node.hasClass("gtl") else { return false }
+                let t = node.attr("title")
+                let candidate = t.isEmpty ? node.text : t
+                if candidate.hasPrefix("language:") && candidate != "language:translated" && candidate != "language:rewrite" {
+                    language = String(candidate.dropFirst("language:".count))
+                    return true
                 }
-                .first { $0.hasPrefix("language:") && $0 != "language:translated" && $0 != "language:rewrite" }
-                .map { String($0.dropFirst("language:".count)) } ?? ""
+                return false
+            }
 
             let cover = extractItemCover(item: item, base: base)
             let category = item.first { $0.hasClass("cn") || $0.hasClass("cs") }?.text ?? ""
@@ -61,7 +72,7 @@ enum HTMLParser {
             let posted = item.first { $0.id.hasPrefix("posted_") }?.text ?? ""
 
             let gallery = Gallery(
-                url: found.1.absoluteString,
+                url: normalizedURL.absoluteString,
                 title: title,
                 cover: cover,
                 category: category,
@@ -75,41 +86,57 @@ enum HTMLParser {
             }
         }
 
-        let lowerText = doc.text.lowercased()
-        let isEmptyList = [
-            "no hits found",
-            "no unfiltered results",
-            "you do not have any favorites",
-            "there are no favorites"
-        ].contains { lowerText.contains($0) }
-
-        if galleries.isEmpty && !isEmptyList {
-            throw pageFailure(base: base, html: html, fallback: "站点未返回可识别的画廊列表。")
+        if galleries.isEmpty {
+            let lowerText = doc.text.lowercased()
+            let isEmptyList = [
+                "no hits found",
+                "no unfiltered results",
+                "you do not have any favorites",
+                "there are no favorites"
+            ].contains { lowerText.contains($0) }
+            if !isEmptyList {
+                throw pageFailure(base: base, doc: doc, fallback: "站点未返回可识别的画廊列表。")
+            }
         }
 
-        func cursor(ids: [String], legacy: String?) -> URL? {
-            var candidates: [HTMLNode] = ids.compactMap { doc.byId($0) }
-            if let legacy {
-                for ptt in doc.all(class: "ptt") {
-                    candidates.append(contentsOf: ptt.all(tag: "a").filter { $0.text == legacy })
+        let baseHost = base.host?.lowercased()
+        func validNavURL(from node: HTMLNode?) -> URL? {
+            guard let node else { return nil }
+            let href = node.attr("href")
+            guard !href.isEmpty,
+                  let resolved = resolve(href, relativeTo: base),
+                  resolved.isCatSite,
+                  resolved.host?.lowercased() == baseHost,
+                  resolved != base
+            else { return nil }
+            return resolved
+        }
+
+        var firstURL = validNavURL(from: doc.byId("dfirst")) ?? validNavURL(from: doc.byId("ufirst"))
+        var prevURL = validNavURL(from: doc.byId("dprev")) ?? validNavURL(from: doc.byId("uprev"))
+        var nextURL = validNavURL(from: doc.byId("dnext")) ?? validNavURL(from: doc.byId("unext"))
+        var lastURL = validNavURL(from: doc.byId("dlast")) ?? validNavURL(from: doc.byId("ulast"))
+
+        if firstURL == nil || prevURL == nil || nextURL == nil || lastURL == nil {
+            for ptt in doc.all(class: "ptt") {
+                for anchor in ptt.all(tag: "a") {
+                    guard let resolved = validNavURL(from: anchor) else { continue }
+                    switch anchor.text {
+                    case "1": if firstURL == nil { firstURL = resolved }
+                    case "<": if prevURL == nil { prevURL = resolved }
+                    case ">": if nextURL == nil { nextURL = resolved }
+                    case ">>": if lastURL == nil { lastURL = resolved }
+                    default: break
+                    }
                 }
             }
-            for node in candidates {
-                let href = node.attr("href")
-                guard !href.isEmpty,
-                      let resolved = resolve(href, relativeTo: base),
-                      resolved.isCatSite,
-                      resolved.host?.lowercased() == base.host?.lowercased(),
-                      resolved != base
-                else { continue }
-                return resolved
-            }
-            return nil
         }
 
         var folderBySlot: [Int: FavoriteFolder] = [:]
-        for anchor in doc.all(tag: "a") where anchor.attr("href").contains("favcat") {
-            guard let resolved = resolve(anchor.attr("href"), relativeTo: base),
+        for anchor in doc.all(tag: "a") {
+            let href = anchor.attr("href")
+            guard href.contains("favcat"),
+                  let resolved = resolve(href, relativeTo: base),
                   let slotStr = resolved.queryValue(for: "favcat"),
                   let slot = Int(slotStr),
                   (0...9).contains(slot)
@@ -125,10 +152,10 @@ enum HTMLParser {
         return Catalog(
             galleries: galleries,
             url: base,
-            first: cursor(ids: ["dfirst", "ufirst"], legacy: "1"),
-            previous: cursor(ids: ["dprev", "uprev"], legacy: "<"),
-            next: cursor(ids: ["dnext", "unext"], legacy: ">"),
-            last: cursor(ids: ["dlast", "ulast"], legacy: ">>"),
+            first: firstURL,
+            previous: prevURL,
+            next: nextURL,
+            last: lastURL,
             folders: folders,
             resultCount: resultCount
         )
@@ -143,7 +170,7 @@ enum HTMLParser {
         }
         let title = doc.byId("gn")?.text ?? ""
         if title.isEmpty {
-            throw pageFailure(base: base, html: html, fallback: "找不到画廊，链接可能已失效。")
+            throw pageFailure(base: base, doc: doc, fallback: "找不到画廊，链接可能已失效。")
         }
 
         var info: [String: String] = [:]
@@ -293,14 +320,13 @@ enum HTMLParser {
               let src = extractImageURL(base: base, element: imgNode),
               let imageURL = resolve(src, relativeTo: base)
         else {
-            throw pageFailure(base: base, html: html, fallback: "找不到本页图片。")
+            throw pageFailure(base: base, doc: doc, fallback: "找不到本页图片。")
         }
         let fileName = imageURL.lastPathComponent.lowercased()
         if fileName == "509.gif" || fileName == "509s.gif" {
             throw CatError("图片配额已用完，请等待恢复。")
         }
-        let original = doc.all(tag: "a")
-            .first { $0.attr("href").contains("fullimg") }
+        let original = doc.first { $0.tag == "a" && $0.attr("href").contains("fullimg") }
             .flatMap { resolve($0.attr("href"), relativeTo: base) }
             .flatMap { $0.isCatSite ? $0 : nil }
         let retryKey = firstGroup(retryRx, in: html)
@@ -368,12 +394,18 @@ enum HTMLParser {
 
         var seenSlots = Set<Int>()
         var folders: [FavoriteFolder] = []
-        var selectedSlot: Int?
+        var checkedSlot: Int?
+        var hasFavdel = false
 
         for input in inputs {
-            guard let slot = Int(input.attr("value")), (0...9).contains(slot) else { continue }
+            let val = input.attr("value")
+            if val.caseInsensitiveCompare("favdel") == .orderedSame {
+                hasFavdel = true
+                continue
+            }
+            guard let slot = Int(val), (0...9).contains(slot) else { continue }
             if input.hasAttr("checked") {
-                selectedSlot = slot
+                checkedSlot = slot
             }
             guard seenSlots.insert(slot).inserted else { continue }
             let inputId = input.id
@@ -390,8 +422,14 @@ enum HTMLParser {
             throw CatError("无法读取云端收藏夹，请检查登录状态。")
         }
 
+        let applyValue = doc.all(tag: "input").first { $0.attr("name") == "apply" }?.attr("value") ?? ""
+        let isFavorited = hasFavdel || applyValue.caseInsensitiveCompare("Apply Changes") == .orderedSame
         let note = doc.all(tag: "textarea").first { $0.attr("name") == "favnote" }?.text ?? ""
-        return FavoriteOptions(folders: folders.sorted { $0.slot < $1.slot }, selected: selectedSlot, note: note)
+        return FavoriteOptions(
+            folders: folders.sorted { $0.slot < $1.slot },
+            selected: isFavorited ? checkedSlot : nil,
+            note: note
+        )
     }
 
     // MARK: - Official Archive
@@ -419,7 +457,7 @@ enum HTMLParser {
         }
 
         if options.isEmpty {
-            throw pageFailure(base: base, html: html, fallback: "未找到可用的官方归档。")
+            throw pageFailure(base: base, doc: doc, fallback: "未找到可用的官方归档。")
         }
         let docText = doc.text
         let balance = firstMatch(balanceRx, in: docText).map { (docText as NSString).substring(with: $0.range) } ?? ""
@@ -435,15 +473,15 @@ enum HTMLParser {
         guard let raw = [rawFromContinue, rawFromLink, rawFromScript].compactMap({ $0 }).first(where: { !$0.isEmpty }),
               let resolved = resolve(raw, relativeTo: base)
         else {
-            throw pageFailure(base: base, html: html, fallback: "站点未返回下载链接，请检查归档和账户余额。")
+            throw pageFailure(base: base, doc: doc, fallback: "站点未返回下载链接，请检查归档和账户余额。")
         }
         return resolved.settingQueryItem(name: "start", value: "1")
     }
 
     // MARK: - Error Classification
 
-    static func pageFailure(base: URL, html: String, fallback: String) -> CatError {
-        let text = HTMLDocument.parse(html).text.lowercased()
+    static func pageFailure(base: URL, doc: HTMLNode, fallback: String) -> CatError {
+        let text = doc.text.lowercased()
         if text.contains("temporarily banned") {
             return CatError("当前网络暂时受到站点限制，请稍后重试。")
         }
@@ -530,14 +568,23 @@ enum HTMLParser {
     }
 
     private static func extractItemCover(item: HTMLNode, base: URL) -> String {
-        let preferredContainers = item.all { $0.hasClass("glthumb") || $0.hasClass("gl3t") || $0.hasClass("gl1e") }
-        let images = preferredContainers.flatMap { $0.all(tag: "img") } + item.all(tag: "img")
-        for img in images {
-            if let url = extractImageURL(base: base, element: img) {
-                return url
+        var found = ""
+        _ = item.first { container in
+            guard container.hasClass("glthumb") || container.hasClass("gl3t") || container.hasClass("gl1e") else { return false }
+            _ = container.first { img in
+                guard img.tag == "img", let url = extractImageURL(base: base, element: img) else { return false }
+                found = url
+                return true
             }
+            return !found.isEmpty
         }
-        return ""
+        if !found.isEmpty { return found }
+        _ = item.first { img in
+            guard img.tag == "img", let url = extractImageURL(base: base, element: img) else { return false }
+            found = url
+            return true
+        }
+        return found
     }
 
     private static func extractImageURL(base: URL, element: HTMLNode) -> String? {

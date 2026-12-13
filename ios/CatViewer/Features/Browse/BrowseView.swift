@@ -15,10 +15,6 @@ struct BrowseView: View {
         return excluded + hasLang
     }
 
-    private var latestResumeEntry: LibraryEntry? {
-        appState.latestResumeEntry
-    }
-
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -71,7 +67,7 @@ struct BrowseView: View {
                     }
 
                     // Continue Reading Card
-                    if let resume = latestResumeEntry,
+                    if let resume = appState.latestResumeEntry,
                        browse.request.channel == .latest,
                        browse.request.query.isEmpty {
                         ResumeReadingCard(entry: resume) {
@@ -86,56 +82,19 @@ struct BrowseView: View {
                             .padding(.vertical, 2)
                     }
 
-                    // Error State
-                    if let error = browse.result.error, browse.result.value == nil {
-                        ContentUnavailableView {
-                            Label("加载失败", systemImage: "wifi.exclamationmark")
-                        } description: {
-                            Text(error)
-                        } actions: {
-                            Button("重试") {
-                                appState.loadCatalog(browse.request, fresh: true)
+                    CatalogContentView(
+                        result: browse.result,
+                        pageIndex: browse.pageIndex,
+                        showFooterError: true,
+                        onRetry: { appState.loadCatalog(browse.request, fresh: true) },
+                        onMove: { appState.moveCatalog(isCloud: false, direction: $0) },
+                        onJump: { appState.jumpCatalog(isCloud: false, targetPage: $0) }
+                    ) {
+                        if browse.request.site == .private || browse.request.channel == .watched {
+                            Button(browse.request.channel == .watched ? "前往登录账号" : "检查里站会话与代理") {
+                                appState.selectedSection = .settings
                             }
-                            .buttonStyle(.borderedProminent)
-
-                            if browse.request.site == .private || browse.request.channel == .watched {
-                                Button(browse.request.channel == .watched ? "前往登录账号" : "检查里站会话与代理") {
-                                    appState.selectedSection = .settings
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                        .padding(.top, 36)
-                    } else if let catalog = browse.result.value, catalog.galleries.isEmpty {
-                        ContentUnavailableView(
-                            "没有找到画廊",
-                            systemImage: "magnifyingglass",
-                            description: Text("试试调整搜索关键词或放宽分类筛选条件。")
-                        )
-                        .padding(.top, 40)
-                    } else {
-                        GalleryGridView(
-                            galleries: browse.result.value?.galleries ?? [],
-                            compact: appState.preferences.compactCatalog,
-                            isLoadingEmpty: browse.result.value == nil && browse.result.busy
-                        ) { gallery in
-                            appState.openDetail(gallery)
-                        }
-
-                        if let catalog = browse.result.value, !catalog.galleries.isEmpty {
-                            if let error = browse.result.error {
-                                Text(error)
-                                    .font(.footnote)
-                                    .foregroundStyle(CatTheme.destructive)
-                                    .padding(.top, 4)
-                            }
-                            PaginationCapsule(
-                                catalog: catalog,
-                                currentPage: browse.pageIndex,
-                                busy: browse.result.busy,
-                                onMove: { appState.moveCatalog(isCloud: false, direction: $0) },
-                                onJump: { appState.jumpCatalog(isCloud: false, targetPage: $0) }
-                            )
+                            .buttonStyle(.bordered)
                         }
                     }
                 }
@@ -144,7 +103,7 @@ struct BrowseView: View {
             }
             .background(CatTheme.canvas)
             .refreshable {
-                appState.loadCatalog(browse.request, fresh: true)
+                await appState.refreshCatalog(browse.request)
             }
             .onChange(of: browse.result.value?.url) { _, _ in
                 withAnimation(.easeOut(duration: 0.2)) {
@@ -185,12 +144,7 @@ struct BrowseView: View {
                 .frame(width: 158)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    appState.updatePreferences { $0.compactCatalog.toggle() }
-                } label: {
-                    Image(systemName: appState.preferences.compactCatalog ? "square.grid.2x2" : "list.bullet")
-                }
-                .accessibilityLabel(appState.preferences.compactCatalog ? "切换为封面网格" : "切换为详细列表")
+                CatalogLayoutToggleButton()
 
                 Button {
                     showFilterSheet = true
@@ -243,59 +197,28 @@ struct ScopedSearchView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 12) {
-                if let error = result.error, result.value == nil {
-                    ContentUnavailableView {
-                        Label("加载失败", systemImage: "wifi.exclamationmark")
-                    } description: {
-                        Text(error)
-                    } actions: {
-                        Button("重试") {
-                            Task { await load(url: baseRequest.url(), page: 1, fresh: true) }
+                CatalogContentView(
+                    result: result,
+                    pageIndex: pageIndex,
+                    emptyTitle: "没有匹配画廊",
+                    emptyIcon: "tag",
+                    emptyDescription: query,
+                    onRetry: { Task { await load(url: baseRequest.url(), page: 1, fresh: true) } },
+                    onMove: { dir in
+                        guard let catalog = result.value else { return }
+                        let target = catalog.navigationTarget(direction: dir, baseURL: baseRequest.url(), currentPage: pageIndex)
+                        if let u = target.0 {
+                            Task { await load(url: u, page: target.1, fresh: false) }
                         }
-                        .buttonStyle(.borderedProminent)
+                    },
+                    onJump: { targetPage in
+                        if targetPage == 1 || pages[targetPage] != nil {
+                            Task { await load(url: pages[targetPage] ?? baseRequest.url(), page: targetPage, fresh: false) }
+                        } else {
+                            appState.showToast("请先通过下一页接近目标页码。")
+                        }
                     }
-                    .padding(.top, 40)
-                } else if let catalog = result.value, catalog.galleries.isEmpty {
-                    ContentUnavailableView("没有匹配画廊", systemImage: "tag", description: Text(query))
-                        .padding(.top, 40)
-                } else {
-                    GalleryGridView(
-                        galleries: result.value?.galleries ?? [],
-                        compact: appState.preferences.compactCatalog,
-                        isLoadingEmpty: result.value == nil && result.busy
-                    ) { gallery in
-                        appState.openDetail(gallery)
-                    }
-
-                    if let catalog = result.value, !catalog.galleries.isEmpty {
-                        PaginationCapsule(
-                            catalog: catalog,
-                            currentPage: pageIndex,
-                            busy: result.busy,
-                            onMove: { dir in
-                                let target: (URL?, Int) = {
-                                    switch dir {
-                                    case "first": return (catalog.first ?? baseRequest.url(), 1)
-                                    case "previous": return (catalog.previous, pageIndex > 1 ? pageIndex - 1 : 0)
-                                    case "next": return (catalog.next, pageIndex > 0 ? pageIndex + 1 : 0)
-                                    case "last": return (catalog.last, 0)
-                                    default: return (nil, pageIndex)
-                                    }
-                                }()
-                                if let u = target.0 {
-                                    Task { await load(url: u, page: target.1, fresh: false) }
-                                }
-                            },
-                            onJump: { targetPage in
-                                if targetPage == 1 || pages[targetPage] != nil {
-                                    Task { await load(url: pages[targetPage] ?? baseRequest.url(), page: targetPage, fresh: false) }
-                                } else {
-                                    appState.showToast("请先通过下一页接近目标页码。")
-                                }
-                            }
-                        )
-                    }
-                }
+                )
             }
             .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
             .padding(.vertical, 12)
@@ -330,7 +253,7 @@ struct ScopedSearchView: View {
                 fresh: fresh
             )
             guard gen == loadGeneration else { return }
-            appState.imageCache.prewarmCovers(catalog.galleries, network: appState.network, session: appState.session)
+            appState.imageCache.prewarmCovers(catalog.galleries, network: appState.network, session: appState.session, maxPixelSize: 520)
             if page > 0 { pages[page] = catalog.url }
             pageIndex = page
             result = LoadState(value: catalog)
@@ -345,7 +268,7 @@ struct ScopedSearchView: View {
                         session: activeSession,
                         metaMinutes: metaMinutes
                     ), !Task.isCancelled {
-                        appState.imageCache.prewarmCovers(nextCat.galleries, network: appState.network, session: activeSession, limit: 16)
+                        appState.imageCache.prewarmCovers(nextCat.galleries, network: appState.network, session: activeSession, limit: 16, maxPixelSize: 520)
                     }
                 }
             }

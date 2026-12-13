@@ -21,6 +21,14 @@ pub struct ExProbeResult {
     pub message: String,
 }
 
+fn origin_for(is_private: bool) -> &'static str {
+    if is_private {
+        "https://exhentai.org"
+    } else {
+        "https://e-hentai.org"
+    }
+}
+
 pub struct Network {
     config: Arc<ConfigStore>,
     client: RwLock<Client>,
@@ -69,6 +77,50 @@ impl Network {
         self.config.get_session()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send_with_redirects<V, B, E>(
+        &self,
+        mut url: Url,
+        max_hops: usize,
+        validate: V,
+        build_req: B,
+        map_send_err: E,
+        redirect_invalid_msg: &str,
+        too_many_redirects_msg: &str,
+    ) -> Result<reqwest::Response, String>
+    where
+        V: Fn(&Url) -> Result<(), String>,
+        B: Fn(&Client, &Url) -> Result<reqwest::RequestBuilder, String>,
+        E: Fn(reqwest::Error) -> String,
+    {
+        let client = self.client();
+        for _ in 0..max_hops {
+            validate(&url)?;
+            let resp = build_req(&client, &url)?
+                .send()
+                .await
+                .map_err(&map_send_err)?;
+            if matches!(
+                resp.status(),
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::SEE_OTHER
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
+            ) {
+                let loc = resp
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or(redirect_invalid_msg)?;
+                url = url.join(loc).map_err(|_| redirect_invalid_msg)?;
+                continue;
+            }
+            return Ok(resp);
+        }
+        Err(too_many_redirects_msg.into())
+    }
+
     pub async fn html(&self, url: Url) -> Result<String, String> {
         let bytes = self
             .get_bytes(url, false, None, Duration::from_secs(15))
@@ -96,11 +148,7 @@ impl Network {
         if is_private && !session.has_valid_igneous() {
             return Err("里站需要有效的 igneous 通行证。".into());
         }
-        let origin = if is_private {
-            "https://exhentai.org"
-        } else {
-            "https://e-hentai.org"
-        };
+        let origin = origin_for(is_private);
         let encoded: String = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(form_pairs.iter().copied())
             .finish();
@@ -176,7 +224,7 @@ impl Network {
 
     pub async fn stream_archive_to_file<F>(
         &self,
-        mut url: Url,
+        url: Url,
         dest_part: &std::path::Path,
         mut on_progress: F,
     ) -> Result<u64, String>
@@ -187,62 +235,45 @@ impl Network {
         const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB safety ceiling
 
         let session = self.session();
-        let mut response = None;
+        let mut resp = self
+            .send_with_redirects(
+                url,
+                7,
+                |u| {
+                    image_url(u)
+                        .then_some(())
+                        .ok_or_else(|| format!("归档下载地址不受支持：{}", u.host_str().unwrap_or("")))
+                },
+                |client, u| {
+                    let mut req = client
+                        .get(u.clone())
+                        .timeout(Duration::from_secs(600))
+                        .header(header::ACCEPT, "application/zip,application/octet-stream,*/*");
+                    if u.host_str() == Some(PRIVATE) && session.has_valid_igneous() {
+                        req = req.header(header::COOKIE, session.cookie_header_for(true, true));
+                    } else if site_url(u) {
+                        req = req.header(header::COOKIE, session.cookie_header_for(false, false));
+                    }
+                    Ok(req)
+                },
+                |e| {
+                    if e.is_timeout() {
+                        "连接官方归档服务器超时，请重试。".to_string()
+                    } else {
+                        format!("连接官方归档服务器失败：{e}")
+                    }
+                },
+                "归档服务器返回了无效的重定向地址。",
+                "官方归档重定向次数过多。",
+            )
+            .await?;
 
-        for _ in 0..7 {
-            if !image_url(&url) {
-                return Err(format!("归档下载地址不受支持：{}", url.host_str().unwrap_or("")));
-            }
-            let mut req = self
-                .client()
-                .get(url.clone())
-                .timeout(Duration::from_secs(600))
-                .header(header::ACCEPT, "application/zip,application/octet-stream,*/*");
-
-            if url.host_str() == Some(PRIVATE) && session.has_valid_igneous() {
-                req = req.header(header::COOKIE, session.cookie_header_for(true, true));
-            } else if site_url(&url) {
-                req = req.header(header::COOKIE, session.cookie_header_for(false, false));
-            }
-
-            let resp = req.send().await.map_err(|e| {
-                if e.is_timeout() {
-                    "连接官方归档服务器超时，请重试。".to_string()
-                } else {
-                    format!("连接官方归档服务器失败：{e}")
-                }
-            })?;
-
-            if matches!(
-                resp.status(),
-                StatusCode::MOVED_PERMANENTLY
-                    | StatusCode::FOUND
-                    | StatusCode::SEE_OTHER
-                    | StatusCode::TEMPORARY_REDIRECT
-                    | StatusCode::PERMANENT_REDIRECT
-            ) {
-                let loc = resp
-                    .headers()
-                    .get(header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                    .ok_or("归档服务器返回了无效的重定向地址。")?;
-                url = url
-                    .join(loc)
-                    .map_err(|_| "归档服务器返回了无效的重定向地址。")?;
-                continue;
-            }
-
-            if !resp.status().is_success() {
-                return Err(format!(
-                    "官方归档服务器返回 HTTP {}。",
-                    resp.status().as_u16()
-                ));
-            }
-            response = Some(resp);
-            break;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "官方归档服务器返回 HTTP {}。",
+                resp.status().as_u16()
+            ));
         }
-
-        let mut resp = response.ok_or("官方归档重定向次数过多。")?;
         let total = resp.content_length().unwrap_or(0);
         if total > MAX_ARCHIVE_BYTES {
             return Err("归档文件超过 2 GB 安全上限。".into());
@@ -313,11 +344,7 @@ impl Network {
             "imgkey": imgkey,
             "showkey": showkey,
         });
-        let origin = if is_private {
-            "https://exhentai.org"
-        } else {
-            "https://e-hentai.org"
-        };
+        let origin = origin_for(is_private);
         let mut req = self
             .client()
             .post(endpoint)
@@ -431,7 +458,7 @@ impl Network {
 
     async fn get_bytes(
         &self,
-        mut url: Url,
+        url: Url,
         is_image: bool,
         referer: Option<&Url>,
         timeout: Duration,
@@ -439,111 +466,87 @@ impl Network {
         let limit = if is_image { IMAGE_LIMIT } else { HTML_LIMIT };
         let session = self.session();
 
-        for _ in 0..6 {
-            let allowed = if is_image {
-                image_url(&url)
-            } else {
-                site_url(&url)
-            };
-            if !allowed {
-                return Err(format!("请求地址不受支持：{}", url.host_str().unwrap_or("")));
-            }
+        let mut response = self
+            .send_with_redirects(
+                url,
+                6,
+                |u| {
+                    let allowed = if is_image { image_url(u) } else { site_url(u) };
+                    allowed
+                        .then_some(())
+                        .ok_or_else(|| format!("请求地址不受支持：{}", u.host_str().unwrap_or("")))
+                },
+                |client, u| {
+                    let mut request = client.get(u.clone()).timeout(timeout);
+                    if let Some(ref_url) = referer.filter(|s| site_url(s)) {
+                        request = request.header(header::REFERER, ref_url.as_str());
+                    }
+                    let accept = if is_image {
+                        "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+                    } else {
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                    };
+                    request = request.header(header::ACCEPT, accept);
+                    if u.host_str() == Some(PRIVATE) {
+                        if !session.is_logged_in() || !session.has_valid_igneous() {
+                            return Err(
+                                "里站需要已登录且有效的 igneous 通行证。请前往「账号与设置」登录或刷新里站通行证。"
+                                    .into(),
+                            );
+                        }
+                        request = request.header(header::COOKIE, session.cookie_header_for(true, true));
+                    } else if site_url(u) {
+                        request = request.header(header::COOKIE, session.cookie_header_for(false, false));
+                    }
+                    Ok(request)
+                },
+                |e| {
+                    if e.is_timeout() {
+                        "连接超时（节点响应慢，可重试或换源）。".to_string()
+                    } else if e.is_connect() {
+                        "无法连接站点或图床节点，请检查网络或代理设置。".to_string()
+                    } else {
+                        format!("网络请求失败：{e}")
+                    }
+                },
+                "站点返回了无效的跳转地址。",
+                "站点重定向次数过多。",
+            )
+            .await?;
 
-            let mut request = self.client().get(url.clone()).timeout(timeout);
-
-            if let Some(ref_url) = referer.filter(|s| site_url(s)) {
-                request = request.header(header::REFERER, ref_url.as_str());
-            }
-
-            if is_image {
-                request = request.header(
-                    header::ACCEPT,
-                    "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-                );
-            } else {
-                request = request.header(
-                    header::ACCEPT,
-                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                );
-            }
-
-            if url.host_str() == Some(PRIVATE) {
-                if !session.is_logged_in() || !session.has_valid_igneous() {
-                    return Err(
-                        "里站需要已登录且有效的 igneous 通行证。请前往「账号与设置」登录或刷新里站通行证。"
-                            .into(),
-                    );
-                }
-                request = request.header(header::COOKIE, session.cookie_header_for(true, true));
-            } else if site_url(&url) {
-                request = request.header(header::COOKIE, session.cookie_header_for(false, false));
-            }
-
-            let mut response = request.send().await.map_err(|e| {
-                if e.is_timeout() {
-                    "连接超时（节点响应慢，可重试或换源）。".to_string()
-                } else if e.is_connect() {
-                    "无法连接站点或图床节点，请检查网络或代理设置。".to_string()
-                } else {
-                    format!("网络请求失败：{e}")
-                }
-            })?;
-
-            if matches!(
-                response.status(),
-                StatusCode::MOVED_PERMANENTLY
-                    | StatusCode::FOUND
-                    | StatusCode::SEE_OTHER
-                    | StatusCode::TEMPORARY_REDIRECT
-                    | StatusCode::PERMANENT_REDIRECT
-            ) {
-                let location = response
-                    .headers()
-                    .get(header::LOCATION)
-                    .and_then(|h| h.to_str().ok())
-                    .ok_or("站点返回了无效的跳转地址。")?;
-                url = url
-                    .join(location)
-                    .map_err(|_| "站点返回了无效的跳转地址。")?;
-                continue;
-            }
-
-            if response.status() == StatusCode::TOO_MANY_REQUESTS
-                || response.status() == StatusCode::SERVICE_UNAVAILABLE
-            {
-                return Err(format!(
-                    "触发站点临时限流（HTTP {}），请稍候重试。",
-                    response.status().as_u16()
-                ));
-            }
-            if !response.status().is_success() {
-                return Err(format!("站点返回 HTTP {}。", response.status().as_u16()));
-            }
-
-            if response.content_length().is_some_and(|n| n > limit as u64) {
-                return Err("返回的文件超过大小限制。".into());
-            }
-
-            let mut bytes = Vec::with_capacity(
-                response
-                    .content_length()
-                    .map(|n| n.min(2 * 1024 * 1024) as usize)
-                    .unwrap_or(16 * 1024),
-            );
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| "下载数据时连接中断，请重试。".to_string())?
-            {
-                if bytes.len() + chunk.len() > limit {
-                    return Err("返回的文件超过大小限制。".into());
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            return Ok(bytes);
+        if response.status() == StatusCode::TOO_MANY_REQUESTS
+            || response.status() == StatusCode::SERVICE_UNAVAILABLE
+        {
+            return Err(format!(
+                "触发站点临时限流（HTTP {}），请稍候重试。",
+                response.status().as_u16()
+            ));
+        }
+        if !response.status().is_success() {
+            return Err(format!("站点返回 HTTP {}。", response.status().as_u16()));
         }
 
-        Err("站点重定向次数过多。".into())
+        if response.content_length().is_some_and(|n| n > limit as u64) {
+            return Err("返回的文件超过大小限制。".into());
+        }
+
+        let mut bytes = Vec::with_capacity(
+            response
+                .content_length()
+                .map(|n| n.min(6 * 1024 * 1024) as usize)
+                .unwrap_or(16 * 1024),
+        );
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "下载数据时连接中断，请重试。".to_string())?
+        {
+            if bytes.len() + chunk.len() > limit {
+                return Err("返回的文件超过大小限制。".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
     }
 }
 

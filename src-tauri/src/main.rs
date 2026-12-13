@@ -13,7 +13,7 @@ mod tests;
 
 use auth::{BrowserSyncInfo, SyncServerState};
 use cache::{CacheStats, ImageCacheEngine};
-use config::{AppSettings, ConfigStore, SessionSummary};
+use config::{AppSettings, AtomicBusyGuard, ConfigStore, SessionSummary};
 use export::ExportResult;
 use gallery::{
     ArchiveInfo, Catalog, CloudFavOptions, CloudFavUpdateResult, Detail, Gallery, ImageQuotaInfo,
@@ -25,10 +25,7 @@ use updater::UpdateInfo;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
@@ -182,28 +179,41 @@ fn build_feed_base_url(
     u
 }
 
+async fn fetch_and_parse_catalog(
+    network: &Arc<Network>,
+    cache: &Arc<ImageCacheEngine>,
+    base: Url,
+    bypass: bool,
+) -> Result<Catalog, String> {
+    let cache_key = base.as_str().to_string();
+    if !bypass
+        && let Some(hit) = cache.get_cached_catalog(&cache_key).await
+    {
+        return Ok(hit);
+    }
+    let (cell, _inflight_guard) = cache.acquire_catalog_cell(&cache_key, bypass);
+    let net = network.clone();
+    let cache_c = cache.clone();
+    let key_c = cache_key;
+    cell.get_or_init(|| async move {
+        let document = net.html(base.clone()).await?;
+        let cat = tokio::task::spawn_blocking(move || gallery::parse_catalog(&base, &document))
+            .await
+            .map_err(|e| format!("解析画廊列表异常：{e}"))??;
+        cache_c.put_cached_catalog(key_c, cat.clone());
+        Ok(cat)
+    })
+    .await
+    .clone()
+}
+
 async fn fetch_catalog_url(
     state: &AppState,
     base: Url,
     bypass: bool,
     prewarm_covers: bool,
 ) -> Result<Catalog, String> {
-    let cache_key = base.as_str().to_string();
-    let parsed = if !bypass {
-        if let Some(hit) = state.cache.get_cached_catalog(&cache_key) {
-            hit
-        } else {
-            let document = state.network.html(base.clone()).await?;
-            let cat = gallery::parse_catalog(&base, &document)?;
-            state.cache.put_cached_catalog(cache_key, cat.clone());
-            cat
-        }
-    } else {
-        let document = state.network.html(base.clone()).await?;
-        let cat = gallery::parse_catalog(&base, &document)?;
-        state.cache.put_cached_catalog(cache_key, cat.clone());
-        cat
-    };
+    let parsed = fetch_and_parse_catalog(&state.network, &state.cache, base.clone(), bypass).await?;
 
     if prewarm_covers {
         let cover_urls: Vec<String> = parsed
@@ -277,21 +287,9 @@ async fn catalog(
             if prefetch_gen.load(std::sync::atomic::Ordering::SeqCst) != prefetch_seq {
                 return;
             }
-            let next_key = next_url.as_str().to_string();
-            let parsed_next = if let Some(hit) = cache.get_cached_catalog(&next_key) {
-                hit
-            } else if let Ok(doc) = network.html(next_url.clone()).await {
-                if prefetch_gen.load(std::sync::atomic::Ordering::SeqCst) != prefetch_seq {
-                    return;
-                }
-                match gallery::parse_catalog(&next_url, &doc) {
-                    Ok(parsed) => {
-                        cache.put_cached_catalog(next_key, parsed.clone());
-                        parsed
-                    }
-                    Err(_) => return,
-                }
-            } else {
+            let Ok(parsed_next) =
+                fetch_and_parse_catalog(&network, &cache, next_url.clone(), false).await
+            else {
                 return;
             };
             if prefetch_gen.load(std::sync::atomic::Ordering::SeqCst) != prefetch_seq {
@@ -455,32 +453,30 @@ async fn load_detail_inner(
     }
     let cache_key = fetch_url.as_str().to_string();
 
-    let parsed = if !force_refresh {
-        if let Some(hit) = state.cache.get_cached_detail(&cache_key) {
-            hit
-        } else {
-            let (cell, _inflight_guard) = state.cache.acquire_detail_cell(&cache_key);
-            let net = state.network.clone();
-            let cache = state.cache.clone();
-            let base_c = base.clone();
-            let fetch_c = fetch_url.clone();
-            let key_c = cache_key.clone();
-            cell.get_or_init(|| async move {
-                let document = net.html(fetch_c).await?;
-                let d = gallery::parse_detail(&base_c, &document, overview_page)?;
-                cache.seed_detail(&d).await;
-                cache.put_cached_detail(key_c, d.clone());
-                Ok(d)
+    let parsed = if !force_refresh
+        && let Some(hit) = state.cache.get_cached_detail(&cache_key).await
+    {
+        hit
+    } else {
+        let (cell, _inflight_guard) = state.cache.acquire_detail_cell(&cache_key, force_refresh);
+        let net = state.network.clone();
+        let cache = state.cache.clone();
+        let base_c = base.clone();
+        let fetch_c = fetch_url.clone();
+        let key_c = cache_key.clone();
+        cell.get_or_init(|| async move {
+            let document = net.html(fetch_c).await?;
+            let d = tokio::task::spawn_blocking(move || {
+                gallery::parse_detail(&base_c, &document, overview_page)
             })
             .await
-            .clone()?
-        }
-    } else {
-        let document = state.network.html(fetch_url).await?;
-        let d = gallery::parse_detail(&base, &document, overview_page)?;
-        state.cache.seed_detail(&d).await;
-        state.cache.put_cached_detail(cache_key, d.clone());
-        d
+            .map_err(|e| format!("解析画廊详情异常：{e}"))??;
+            cache.seed_detail(&d).await;
+            cache.put_cached_detail(key_c, d.clone());
+            Ok(d)
+        })
+        .await
+        .clone()?
     };
 
     // Immediately pre-warm cover + all unique detail preview sprites/thumbnails in Rust over HTTP/2!
@@ -500,13 +496,8 @@ async fn load_detail_inner(
     if prewarm_pages && overview_page == 0 && parsed.total > 0 {
         let resume_page = state
             .library
-            .list()
-            .ok()
-            .and_then(|list| {
-                list.into_iter()
-                    .find(|e| e.gallery.url == parsed.gallery.url)
-                    .map(|e| e.page)
-            })
+            .get(&parsed.gallery.url)
+            .map(|e| e.page)
             .filter(|&pg| pg >= 1 && pg <= parsed.total)
             .unwrap_or(1);
         state
@@ -555,10 +546,17 @@ async fn prefetch_pages(
 }
 
 #[tauri::command]
-fn cached_pages(state: State<'_, AppState>, url: String, total: usize) -> Result<Vec<usize>, String> {
+async fn cached_pages(
+    state: State<'_, AppState>,
+    url: String,
+    total: usize,
+) -> Result<Vec<usize>, String> {
     let base = checked_gallery(&url)?;
     let (gid, _) = parse_gallery_id_token(&base).ok_or("无效的画廊地址")?;
-    Ok(state.cache.cached_pages_list(gid, total))
+    let cache = state.cache.clone();
+    tokio::task::spawn_blocking(move || cache.cached_pages_list(gid, total))
+        .await
+        .map_err(|e| format!("查询缓存页数异常：{e}"))
 }
 
 #[tauri::command]
@@ -659,21 +657,34 @@ async fn check_update(state: State<'_, AppState>) -> Result<UpdateInfo, String> 
     updater::check_latest_release(&state.network).await
 }
 
-#[tauri::command]
-async fn cloud_favorite_options(
-    state: State<'_, AppState>,
-    url: String,
-) -> Result<CloudFavOptions, String> {
-    if !state.config.get_session().is_logged_in() {
-        return Err("云端收藏需要先登录 E-Hentai 账号，请前往「账号与设置」登录。".into());
+fn require_logged_in(config: &ConfigStore, action_msg: &str) -> Result<(), String> {
+    if !config.get_session().is_logged_in() {
+        return Err(action_msg.into());
     }
-    let canonical = checked_gallery(&url)?;
+    Ok(())
+}
+
+fn gallery_fav_popup_url(config: &ConfigStore, url: &str) -> Result<(Url, Url), String> {
+    require_logged_in(
+        config,
+        "云端收藏需要先登录 E-Hentai 账号，请前往「账号与设置」登录。",
+    )?;
+    let canonical = checked_gallery(url)?;
     let (gid, token) = parse_gallery_id_token(&canonical).ok_or("无效的画廊地址。")?;
     let host = canonical.host_str().unwrap_or(PUBLIC);
     let popup_url = Url::parse(&format!(
         "https://{host}/gallerypopups.php?gid={gid}&t={token}&act=addfav"
     ))
     .map_err(|_| "无效的云端收藏请求地址。")?;
+    Ok((canonical, popup_url))
+}
+
+#[tauri::command]
+async fn cloud_favorite_options(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<CloudFavOptions, String> {
+    let (_, popup_url) = gallery_fav_popup_url(&state.config, &url)?;
     let html = state.network.html(popup_url).await?;
     gallery::parse_fav_popup(&html)
 }
@@ -686,16 +697,7 @@ async fn cloud_favorite_update(
     note: Option<String>,
     slot_name: Option<String>,
 ) -> Result<CloudFavUpdateResult, String> {
-    if !state.config.get_session().is_logged_in() {
-        return Err("云端收藏需要先登录 E-Hentai 账号，请前往「账号与设置」登录。".into());
-    }
-    let canonical = checked_gallery(&url)?;
-    let (gid, token) = parse_gallery_id_token(&canonical).ok_or("无效的画廊地址。")?;
-    let host = canonical.host_str().unwrap_or(PUBLIC);
-    let popup_url = Url::parse(&format!(
-        "https://{host}/gallerypopups.php?gid={gid}&t={token}&act=addfav"
-    ))
-    .map_err(|_| "无效的云端收藏请求地址。")?;
+    let (canonical, popup_url) = gallery_fav_popup_url(&state.config, &url)?;
 
     let clean_note: String = note
         .unwrap_or_default()
@@ -748,7 +750,16 @@ async fn cloud_favorite_update(
     if lower.contains("invalid gallery") || lower.contains("not found") {
         return Err("目标画廊不存在或已删除，无法更新云端收藏。".into());
     }
+    if lower.contains("<form")
+        && let Ok(parsed) = gallery::parse_fav_popup(&resp_html)
+        && parsed.current_slot != favcat.map(|s| s.min(9))
+    {
+        return Err("站点未确认云端收藏变更，请重试。".into());
+    }
 
+    state
+        .catalog_prefetch_gen
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     state
         .cache
         .invalidate_cloud_favorite_caches(canonical.as_str());
@@ -773,13 +784,6 @@ async fn cloud_favorite_update(
 
 static ARCHIVE_DOWNLOAD_BUSY: AtomicBool = AtomicBool::new(false);
 
-struct ArchiveBusyGuard;
-impl Drop for ArchiveBusyGuard {
-    fn drop(&mut self) {
-        ARCHIVE_DOWNLOAD_BUSY.store(false, Ordering::Release);
-    }
-}
-
 #[derive(Clone, Debug, serde::Serialize)]
 struct ArchiveProgressEvent {
     stage: String, // "requesting" | "downloading" | "done" | "error"
@@ -795,11 +799,29 @@ struct ArchiveDownloadResult {
     bytes: u64,
 }
 
+fn emit_archive_progress(
+    app: &AppHandle,
+    stage: &str,
+    downloaded: u64,
+    total: u64,
+    percent: u8,
+    message: &str,
+) {
+    let _ = app.emit(
+        "archive-progress",
+        ArchiveProgressEvent {
+            stage: stage.into(),
+            downloaded,
+            total,
+            percent,
+            message: message.into(),
+        },
+    );
+}
+
 #[tauri::command]
 async fn get_image_quota(state: State<'_, AppState>) -> Result<ImageQuotaInfo, String> {
-    if !state.config.get_session().is_logged_in() {
-        return Err("查看实时图片配额需要先登录 E-Hentai 账号。".into());
-    }
+    require_logged_in(&state.config, "查看实时图片配额需要先登录 E-Hentai 账号。")?;
     let home_url = Url::parse("https://e-hentai.org/home.php").expect("static home url");
     let html = state.network.html(home_url).await?;
     gallery::parse_image_limits(&html)
@@ -807,9 +829,7 @@ async fn get_image_quota(state: State<'_, AppState>) -> Result<ImageQuotaInfo, S
 
 #[tauri::command]
 async fn reset_image_quota(state: State<'_, AppState>) -> Result<ImageQuotaInfo, String> {
-    if !state.config.get_session().is_logged_in() {
-        return Err("重置图片配额需要先登录 E-Hentai 账号。".into());
-    }
+    require_logged_in(&state.config, "重置图片配额需要先登录 E-Hentai 账号。")?;
     let home_url = Url::parse("https://e-hentai.org/home.php").expect("static home url");
     let current_html = state.network.html(home_url.clone()).await?;
     let before = gallery::parse_image_limits(&current_html)?;
@@ -837,9 +857,7 @@ async fn archive_info(
     url: String,
     archiver_url: Option<String>,
 ) -> Result<ArchiveInfo, String> {
-    if !state.config.get_session().is_logged_in() {
-        return Err("官方归档原包下载需要先登录 E-Hentai 账号。".into());
-    }
+    require_logged_in(&state.config, "官方归档原包下载需要先登录 E-Hentai 账号。")?;
     let canonical = checked_gallery(&url)?;
     let arch_url = if let Some(raw) = archiver_url.filter(|s| !s.is_empty())
         && let Ok(parsed) = Url::parse(&raw)
@@ -872,9 +890,7 @@ async fn archive_download(
     title: String,
     gid: u64,
 ) -> Result<Option<ArchiveDownloadResult>, String> {
-    if !state.config.get_session().is_logged_in() {
-        return Err("官方归档原包下载需要先登录 E-Hentai 账号。".into());
-    }
+    require_logged_in(&state.config, "官方归档原包下载需要先登录 E-Hentai 账号。")?;
     let arch_url = Url::parse(&archiver_url)
         .ok()
         .filter(|u| site_url(u) && u.path().ends_with("/archiver.php"))
@@ -885,13 +901,9 @@ async fn archive_download(
         _ => return Err("不支持的归档类型。".into()),
     };
 
-    if ARCHIVE_DOWNLOAD_BUSY
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
+    let Some(_busy_guard) = AtomicBusyGuard::try_acquire(&ARCHIVE_DOWNLOAD_BUSY) else {
         return Err("已有官方归档下载正在进行中，请等待完成。".into());
-    }
-    let _busy_guard = ArchiveBusyGuard;
+    };
 
     // Pick save path BEFORE spending GP/Credits so cancelling costs 0!
     let suffix = if clean_type == "org" { "Original" } else { "Resample" };
@@ -913,16 +925,7 @@ async fn archive_download(
         return Ok(None);
     };
 
-    let _ = app.emit(
-        "archive-progress",
-        ArchiveProgressEvent {
-            stage: "requesting".into(),
-            downloaded: 0,
-            total: 0,
-            percent: 0,
-            message: "正在向 E-Hentai 申请官方归档链接…".into(),
-        },
-    );
+    emit_archive_progress(&app, "requesting", 0, 0, 0, "正在向 E-Hentai 申请官方归档链接…");
 
     let post_html = state
         .network
@@ -958,15 +961,13 @@ async fn archive_download(
             {
                 last_pct = pct;
                 last_emit = Instant::now();
-                let _ = app_for_cb.emit(
-                    "archive-progress",
-                    ArchiveProgressEvent {
-                        stage: "downloading".into(),
-                        downloaded,
-                        total,
-                        percent: pct,
-                        message: "正在高速下载官方归档压缩包…".into(),
-                    },
+                emit_archive_progress(
+                    &app_for_cb,
+                    "downloading",
+                    downloaded,
+                    total,
+                    pct,
+                    "正在高速下载官方归档压缩包…",
                 );
             }
         })
@@ -977,16 +978,7 @@ async fn archive_download(
         .await
         .map_err(|e| format!("保存归档文件失败：{e}"))?;
 
-    let _ = app.emit(
-        "archive-progress",
-        ArchiveProgressEvent {
-            stage: "done".into(),
-            downloaded: bytes,
-            total: bytes,
-            percent: 100,
-            message: "官方归档下载完成！".into(),
-        },
-    );
+    emit_archive_progress(&app, "done", bytes, bytes, 100, "官方归档下载完成！");
 
     Ok(Some(ArchiveDownloadResult {
         path: dest_path.to_string_lossy().into_owned(),
@@ -1096,14 +1088,22 @@ fn show_main_window(app: AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn cache_stats(state: State<'_, AppState>) -> CacheStats {
-    state.cache.stats()
+async fn cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
+    let cache = state.cache.clone();
+    tokio::task::spawn_blocking(move || cache.stats())
+        .await
+        .map_err(|e| format!("读取缓存统计异常：{e}"))
 }
 
 #[tauri::command]
-fn clear_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
-    state.cache.clear_cache()?;
-    Ok(state.cache.stats())
+async fn clear_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
+    let cache = state.cache.clone();
+    tokio::task::spawn_blocking(move || {
+        cache.clear_cache()?;
+        Ok(cache.stats())
+    })
+    .await
+    .map_err(|e| format!("清空缓存任务异常：{e}"))?
 }
 
 #[tauri::command]
@@ -1155,8 +1155,8 @@ fn download_pause(app: AppHandle, state: State<'_, AppState>, gid: u64) -> Resul
 }
 
 #[tauri::command]
-fn download_delete(app: AppHandle, state: State<'_, AppState>, gid: u64) -> Result<(), String> {
-    state.downloads.delete(&app, gid)
+async fn download_delete(app: AppHandle, state: State<'_, AppState>, gid: u64) -> Result<(), String> {
+    state.downloads.delete(&app, gid).await
 }
 
 #[tauri::command]
@@ -1307,19 +1307,10 @@ fn main() {
                             .unwrap_or(0);
                         let force_reload = params.get("reload").is_some_and(|v| v == "1");
                         let is_prefetch = params.get("prefetch").is_some_and(|v| v == "1");
-                        let total: usize = params
-                            .get("total")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(0);
 
                         if page == 0 {
                             responder.respond(error_response(400, "invalid page index"));
                             return;
-                        }
-
-                        // Kick off background lookahead prefetching for active reader pages only (never for prefetch/predecode requests)
-                        if !is_prefetch && total > 0 {
-                            cache.prefetch_around(gurl.clone(), page, total);
                         }
 
                         match cache.get_page(gurl, page, force_reload, is_prefetch).await {

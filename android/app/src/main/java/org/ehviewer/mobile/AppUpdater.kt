@@ -216,14 +216,12 @@ class AppUpdater(private val context: Context, private val network: Network) {
             if (total > MAX_APK_BYTES) throw ReaderFailure("更新包体积异常超出安全上限。")
 
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val safeTag = info.latestVersion.filter { it.isLetterOrDigit() || it in setOf('.', '-', '_') }
+            val safeTag = info.latestVersion.filter { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }
                 .ifBlank { "latest" }
-            val part = File(dir, "CatViewer-Update-$safeTag.apk.part")
             val target = File(dir, "CatViewer-Update-$safeTag.apk")
-            part.delete()
             target.delete()
 
-            try {
+            atomicWriteFile(dir, "CatViewer-Update-$safeTag-", target) { part ->
                 var downloaded = 0L
                 val header = ByteArray(4)
                 var headerRead = 0
@@ -239,7 +237,7 @@ class AppUpdater(private val context: Context, private val network: Network) {
                                 val take = minOf(4 - headerRead, n)
                                 System.arraycopy(buffer, 0, header, headerRead, take)
                                 headerRead += take
-                                if (headerRead == 4 && !header.contentEquals(byteArrayOf(80, 75, 3, 4))) {
+                                if (headerRead == 4 && !header.contentEquals(zipMagic)) {
                                     throw ReaderFailure("下载的文件不是有效的 APK 安装包。")
                                 }
                             }
@@ -261,16 +259,8 @@ class AppUpdater(private val context: Context, private val network: Network) {
                     throw ReaderFailure("下载的安装包不完整，请重试。")
                 }
                 onProgress(UpdateDownloadProgress(downloaded, total.coerceAtLeast(downloaded), 100, "校验完成，准备安装…"))
-                java.nio.file.Files.move(
-                    part.toPath(),
-                    target.toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                )
-                target
-            } catch (error: Exception) {
-                part.delete()
-                throw error
             }
+            target
         } finally {
             response?.close()
         }

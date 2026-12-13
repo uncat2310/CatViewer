@@ -24,107 +24,55 @@
   --z-toolbar: 40;
   --z-toast: 80;
 
-  /* --- Content Layer Surfaces (Warm archival light / deep ink-slate dark) --- */
-  --canvas-light: #f6f5f2;
-  --canvas-dark: #101216;
-  --surface-light: #ffffff;
-  --surface-dark: #181a20;
-  --grouped-light: #ecebe7;
-  --grouped-dark: #22252d;
-  --tint-light: #eef4fc;
-  --tint-dark: #162235;
-  --hover-light: rgba(15, 23, 42, 0.045);
-  --hover-dark: rgba(241, 245, 255, 0.065);
-  --press-light: rgba(15, 23, 42, 0.085);
-  --press-dark: rgba(241, 245, 255, 0.11);
-  --active-row-light: rgba(0, 102, 204, 0.11);
-  --active-row-dark: rgba(77, 163, 255, 0.16);
-
-  /* --- Separators & Specular Highlights --- */
-  --sep-light: rgba(15, 23, 42, 0.09);
-  --sep-dark: rgba(226, 232, 240, 0.1);
-  --hairline-light: rgba(255, 255, 255, 0.8);
-  --hairline-dark: rgba(255, 255, 255, 0.11);
-
-  /* --- Functional Layer (Cooler neutral Regular Liquid Glass) --- */
-  --glass-sidebar-light: rgba(240, 242, 247, 0.78);
-  --glass-sidebar-dark: rgba(22, 25, 33, 0.78);
-  --glass-toolbar-light: rgba(244, 245, 248, 0.8);
-  --glass-toolbar-dark: rgba(16, 18, 22, 0.8);
-  --glass-control-light: rgba(255, 255, 255, 0.82);
-  --glass-control-dark: rgba(38, 42, 52, 0.78);
-  --glass-blur-regular: 26px;
-  --glass-blur-backdrop: 6px;
-  --glass-sat: 1.42;
-
-  /* --- Typography Colors (WCAG AA/AAA verified) --- */
-  --label-light: #18191d;        /* 16.0:1 on #f6f5f2 */
-  --label-dark: #f2f4f8;         /* 17.2:1 on #101216 */
-  --secondary-light: #4d5059;    /* 7.5:1 on #f6f5f2 */
-  --secondary-dark: #9fa6b5;     /* 7.7:1 on #101216 */
-  --tertiary-light: #626670;     /* 5.5:1 on #ffffff */
-  --tertiary-dark: #878e9e;      /* 5.4:1 on #181a20 */
-
-  /* --- Disciplined Cobalt Accent & Semantic Signals --- */
-  --accent-light: #0062c4;       /* 5.9:1 on #ffffff */
-  --accent-dark: #52a8ff;        /* 7.6:1 on #181a20 */
-  --accent-fill-light: #006ad6;  /* 5.1:1 with #ffffff */
-  --accent-fill-dark: #0071e3;   /* 4.67:1 with #ffffff */
-  --accent-text: #ffffff;
-  --ok-light: #157a3c;
+  /* --- Fixed Dark-Surface Constants (Reader, Dark Popovers, Cover Badges) --- */
+  --label-dark: #f2f4f8;
+  --secondary-dark: #9fa6b5;
+  --accent-dark: #52a8ff;
   --ok-dark: #30d158;
-  --warn-light: #945600;
-  --warn-dark: #ffd60a;
-  --danger-light: #c42727;
   --danger-dark: #ff6961;
-  --danger-fill-light: #d70015;  /* 5.43:1 with #ffffff */
-  --danger-fill-dark: #c92a2a;   /* 5.39:1 with #ffffff */
+  --accent-text: #ffffff;
   --win-close-hover: #e81123;
   --win-close-press: #c50f1f;
   --reader-bg: #0a0b0e;
   --reader-slot-bg: #14161c;
   --reader-surface-solid: #1b1d24;
   --reader-accent-hi: #7cc0ff;
+  --reader-track: rgba(255, 255, 255, 0.22);
 
-  /* --- Skeleton Shimmer --- */
-  --skel-base-light: #e7e6e1;
-  --skel-base-dark: #1d2028;
-  --skel-hi-light: #f2f1ed;
-  --skel-hi-dark: #272b36;
-
-  /* --- Scrollbars & Browser Surfaces --- */
-  --scroll-thumb-light: rgba(15, 23, 42, 0.22);
-  --scroll-thumb-dark: rgba(226, 232, 240, 0.2);
+  /* --- Functional Layer Blur & Saturation --- */
+  --glass-blur-regular: 26px;
+  --glass-blur-backdrop: 6px;
+  --glass-sat: 1.42;
   --scroll-track: transparent;
-  --selection-light: rgba(0, 106, 214, 0.18);
-  --selection-dark: rgba(82, 168, 255, 0.28);
 
-  /* --- Resolved Tokens --- */
-  --canvas: var(--canvas-light);
-  --surface: var(--surface-light);
-  --grouped: var(--grouped-light);
-  --tint: var(--tint-light);
-  --hover: var(--hover-light);
-  --press: var(--press-light);
-  --active-row: var(--active-row-light);
-  --sep: var(--sep-light);
-  --hairline: var(--hairline-light);
-  --glass-sidebar: var(--glass-sidebar-light);
-  --glass-toolbar: var(--glass-toolbar-light);
-  --glass-control: var(--glass-control-light);
-  --label: var(--label-light);
-  --secondary: var(--secondary-light);
-  --tertiary: var(--tertiary-light);
-  --accent: var(--accent-light);
-  --accent-fill: var(--accent-fill-light);
-  --ok: var(--ok-light);
-  --warn: var(--warn-light);
-  --danger: var(--danger-light);
-  --danger-fill: var(--danger-fill-light);
-  --skel-base: var(--skel-base-light);
-  --skel-hi: var(--skel-hi-light);
-  --scroll-thumb: var(--scroll-thumb-light);
-  --selection: var(--selection-light);
+  /* --- Adaptive Light / Dark Tokens (WebView2 Chromium 125+ native light-dark()) --- */
+  --canvas: light-dark(#f6f5f2, #101216);
+  --surface: light-dark(#ffffff, #181a20);
+  --grouped: light-dark(#ecebe7, #22252d);
+  --tint: light-dark(#eef4fc, #162235);
+  --hover: light-dark(rgba(15, 23, 42, 0.045), rgba(241, 245, 255, 0.065));
+  --press: light-dark(rgba(15, 23, 42, 0.085), rgba(241, 245, 255, 0.11));
+  --active-row: light-dark(rgba(0, 102, 204, 0.11), rgba(77, 163, 255, 0.16));
+  --sep: light-dark(rgba(15, 23, 42, 0.09), rgba(226, 232, 240, 0.1));
+  --hairline: light-dark(rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.11));
+  --glass-sidebar: light-dark(rgba(240, 242, 247, 0.78), rgba(22, 25, 33, 0.78));
+  --glass-toolbar: light-dark(rgba(244, 245, 248, 0.8), rgba(16, 18, 22, 0.8));
+  --glass-control: light-dark(rgba(255, 255, 255, 0.82), rgba(38, 42, 52, 0.78));
+  --label: light-dark(#18191d, var(--label-dark));
+  --secondary: light-dark(#4d5059, var(--secondary-dark));
+  --tertiary: light-dark(#626670, #878e9e);
+  --accent: light-dark(#0062c4, var(--accent-dark));
+  --accent-fill: light-dark(#006ad6, #0071e3);
+  --ok: light-dark(#157a3c, var(--ok-dark));
+  --warn: light-dark(#945600, #ffd60a);
+  --danger: light-dark(#c42727, var(--danger-dark));
+  --danger-fill: light-dark(#d70015, #c92a2a);
+  --skel-base: light-dark(#e7e6e1, #1d2028);
+  --skel-hi: light-dark(#f2f1ed, #272b36);
+  --scroll-thumb: light-dark(rgba(15, 23, 42, 0.22), rgba(226, 232, 240, 0.2));
+  --selection: light-dark(rgba(0, 106, 214, 0.18), rgba(82, 168, 255, 0.28));
+
+  /* --- Shadows & Cover Rim (light-dark() only accepts colors) --- */
   --shadow-float: 0 10px 30px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
   --shadow-cover: 0 3px 12px -2px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
   --shadow-cover-hover: 0 14px 28px -6px rgba(15, 23, 42, 0.2), 0 4px 10px rgba(15, 23, 42, 0.08);
@@ -132,64 +80,11 @@
   --cover-rim: inset 0 0 0 1px rgba(15, 23, 42, 0.04);
 
   @media (prefers-color-scheme: dark) {
-    --canvas: var(--canvas-dark);
-    --surface: var(--surface-dark);
-    --grouped: var(--grouped-dark);
-    --tint: var(--tint-dark);
-    --hover: var(--hover-dark);
-    --press: var(--press-dark);
-    --active-row: var(--active-row-dark);
-    --sep: var(--sep-dark);
-    --hairline: var(--hairline-dark);
-    --glass-sidebar: var(--glass-sidebar-dark);
-    --glass-toolbar: var(--glass-toolbar-dark);
-    --glass-control: var(--glass-control-dark);
-    --label: var(--label-dark);
-    --secondary: var(--secondary-dark);
-    --tertiary: var(--tertiary-dark);
-    --accent: var(--accent-dark);
-    --accent-fill: var(--accent-fill-dark);
-    --ok: var(--ok-dark);
-    --warn: var(--warn-dark);
-    --danger: var(--danger-dark);
-    --danger-fill: var(--danger-fill-dark);
-    --skel-base: var(--skel-base-dark);
-    --skel-hi: var(--skel-hi-dark);
-    --scroll-thumb: var(--scroll-thumb-dark);
-    --selection: var(--selection-dark);
     --shadow-float: 0 14px 36px -6px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
     --shadow-cover: 0 4px 14px -2px rgba(0, 0, 0, 0.44);
     --shadow-cover-hover: 0 16px 34px -6px rgba(0, 0, 0, 0.64);
     --shadow-modal: 0 28px 70px -10px rgba(0, 0, 0, 0.68);
     --cover-rim: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  }
-
-  @supports (color: light-dark(white, black)) {
-    --canvas: light-dark(var(--canvas-light), var(--canvas-dark));
-    --surface: light-dark(var(--surface-light), var(--surface-dark));
-    --grouped: light-dark(var(--grouped-light), var(--grouped-dark));
-    --tint: light-dark(var(--tint-light), var(--tint-dark));
-    --hover: light-dark(var(--hover-light), var(--hover-dark));
-    --press: light-dark(var(--press-light), var(--press-dark));
-    --active-row: light-dark(var(--active-row-light), var(--active-row-dark));
-    --sep: light-dark(var(--sep-light), var(--sep-dark));
-    --hairline: light-dark(var(--hairline-light), var(--hairline-dark));
-    --glass-sidebar: light-dark(var(--glass-sidebar-light), var(--glass-sidebar-dark));
-    --glass-toolbar: light-dark(var(--glass-toolbar-light), var(--glass-toolbar-dark));
-    --glass-control: light-dark(var(--glass-control-light), var(--glass-control-dark));
-    --label: light-dark(var(--label-light), var(--label-dark));
-    --secondary: light-dark(var(--secondary-light), var(--secondary-dark));
-    --tertiary: light-dark(var(--tertiary-light), var(--tertiary-dark));
-    --accent: light-dark(var(--accent-light), var(--accent-dark));
-    --accent-fill: light-dark(var(--accent-fill-light), var(--accent-fill-dark));
-    --ok: light-dark(var(--ok-light), var(--ok-dark));
-    --warn: light-dark(var(--warn-light), var(--warn-dark));
-    --danger: light-dark(var(--danger-light), var(--danger-dark));
-    --danger-fill: light-dark(var(--danger-fill-light), var(--danger-fill-dark));
-    --skel-base: light-dark(var(--skel-base-light), var(--skel-base-dark));
-    --skel-hi: light-dark(var(--skel-hi-light), var(--skel-hi-dark));
-    --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
-    --selection: light-dark(var(--selection-light), var(--selection-dark));
   }
 
   color: var(--label);
@@ -1906,49 +1801,33 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
-/* Unified Customizable Select (modern-web-guidance: branded-select-styling + animated-select-picker) */
+/* Unified Customizable Select (.ui-select + .reader-select shared base) */
 .ui-select,
-.ui-select::picker(select) {
+.ui-select::picker(select),
+.reader-select,
+.reader-select::picker(select) {
   appearance: base-select;
 }
-.ui-select {
+.ui-select,
+.reader-select {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  min-height: 32px;
-  padding: 5px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--sep);
-  background: var(--surface);
-  color: var(--label);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
-.ui-select:hover { background: var(--hover); }
-.ui-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.ui-select::picker-icon {
-  color: var(--secondary);
-  font-size: 10px;
+.ui-select::picker-icon,
+.reader-select::picker-icon {
   transition: transform 200ms var(--ease-out);
 }
-.ui-select:open::picker-icon { transform: rotate(180deg); }
-.ui-select::picker(select) {
-  background: var(--glass-sidebar);
-  color: var(--label);
+.ui-select:open::picker-icon,
+.reader-select:open::picker-icon { transform: rotate(180deg); }
+.ui-select::picker(select),
+.reader-select::picker(select) {
   -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
   backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
   border: 0;
-  border-radius: 12px;
-  padding: 4px;
-  margin-top: 6px;
-  min-width: anchor-size(width);
-  box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
   opacity: 0;
   transform: translateY(-4px) scale(0.98);
   transition:
@@ -1958,42 +1837,59 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
     transform 160ms var(--ease-out);
   transition-behavior: allow-discrete;
 }
-.ui-select:open::picker(select) {
+.ui-select:open::picker(select),
+.reader-select:open::picker(select) {
   opacity: 1;
   transform: translateY(0) scale(1);
 }
 @starting-style {
-  .ui-select:open::picker(select) {
+  .ui-select:open::picker(select),
+  .reader-select:open::picker(select) {
     opacity: 0;
     transform: translateY(-4px) scale(0.98);
   }
 }
-.ui-select option {
+.ui-select option,
+.reader-select option {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
-  border-radius: 8px;
-  color: var(--label);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease;
 }
-.ui-select option:hover,
-.ui-select option:focus-visible {
-  background: var(--hover);
-  outline: none;
-}
-.ui-select option:checked {
-  background: var(--active-row);
-  color: var(--accent);
-  font-weight: 600;
-}
-.ui-select option::checkmark {
-  color: var(--accent);
+.ui-select option::checkmark,
+.reader-select option::checkmark {
   font-size: 12px;
 }
+.ui-select {
+  gap: 8px;
+  min-height: 32px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--sep);
+  background: var(--surface);
+  color: var(--label);
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+.ui-select:hover { background: var(--hover); }
+.ui-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ui-select::picker-icon { color: var(--secondary); font-size: 10px; }
+.ui-select::picker(select) {
+  background: var(--glass-sidebar);
+  color: var(--label);
+  border-radius: 12px;
+  padding: 4px;
+  margin-top: 6px;
+  min-width: anchor-size(width);
+  box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
+}
+.ui-select option { padding: 7px 10px; border-radius: 8px; color: var(--label); }
+.ui-select option:hover,
+.ui-select option:focus-visible { background: var(--hover); outline: none; }
+.ui-select option:checked { background: var(--active-row); color: var(--accent); font-weight: 600; }
+.ui-select option::checkmark { color: var(--accent); }
 
 .callout {
   padding: 11px 14px;
@@ -2370,14 +2266,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 .reader-hud-btn:active { background: rgba(255, 255, 255, 0.22); transform: scale(0.94); }
 .reader-hud-btn.close:hover { background: rgba(232, 17, 35, 0.86); color: var(--accent-text); }
 
-.reader-select,
-.reader-select::picker(select) {
-  appearance: base-select;
-}
 .reader-select {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 6px;
   height: 28px;
   border: 0;
@@ -2385,82 +2274,25 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   background: transparent;
   color: rgba(242, 244, 248, 0.94);
   padding: 0 10px;
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
   transition: background-color 130ms ease, color 130ms ease;
 }
-.reader-select:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: var(--accent-text);
-}
-.reader-select:focus-visible {
-  outline: 2px solid var(--accent-dark);
-  outline-offset: 1px;
-}
-.reader-select::picker-icon {
-  color: rgba(242, 244, 248, 0.62);
-  font-size: 9px;
-  transition: transform 200ms var(--ease-out);
-}
-.reader-select:open::picker-icon { transform: rotate(180deg); }
+.reader-select:hover { background: rgba(255, 255, 255, 0.12); color: var(--accent-text); }
+.reader-select:focus-visible { outline: 2px solid var(--accent-dark); outline-offset: 1px; }
+.reader-select::picker-icon { color: rgba(242, 244, 248, 0.62); font-size: 9px; }
 .reader-select::picker(select) {
   background: rgba(20, 23, 31, 0.88);
   color: var(--label-dark);
-  -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
-  backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
-  border: 0;
   border-radius: 13px;
   padding: 5px;
   margin-top: 8px;
   min-width: 142px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 18px 42px rgba(0, 0, 0, 0.54);
-  opacity: 0;
-  transform: translateY(-5px) scale(0.97);
-  transition:
-    display 160ms var(--ease-out),
-    overlay 160ms var(--ease-out),
-    opacity 160ms var(--ease-out),
-    transform 160ms var(--ease-out);
-  transition-behavior: allow-discrete;
 }
-.reader-select:open::picker(select) {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-@starting-style {
-  .reader-select:open::picker(select) {
-    opacity: 0;
-    transform: translateY(-5px) scale(0.97);
-  }
-}
-.reader-select option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 11px;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--label-dark);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
-}
+.reader-select option { padding: 7px 11px; border-radius: 9px; background: transparent; color: var(--label-dark); }
 .reader-select option:hover,
-.reader-select option:focus-visible {
-  background: rgba(255, 255, 255, 0.11);
-  outline: none;
-}
-.reader-select option:checked {
-  background: rgba(82, 168, 255, 0.22);
-  color: var(--reader-accent-hi);
-  font-weight: 600;
-}
-.reader-select option::checkmark {
-  color: var(--accent-dark);
-  font-size: 12px;
-}
+.reader-select option:focus-visible { background: rgba(255, 255, 255, 0.11); outline: none; }
+.reader-select option:checked { background: rgba(82, 168, 255, 0.22); color: var(--reader-accent-hi); font-weight: 600; }
+.reader-select option::checkmark { color: var(--accent-dark); }
 
 @media (prefers-reduced-motion: reduce) {
   .ui-select::picker(select),
@@ -2492,16 +2324,16 @@ dialog h1 { font-size: 17px; font-weight: 700; }
     to right,
     var(--accent-dark) 0%,
     var(--accent-dark) var(--pct),
-    rgba(255, 255, 255, 0.22) var(--pct),
-    rgba(255, 255, 255, 0.22) 100%
+    var(--reader-track) var(--pct),
+    var(--reader-track) 100%
   );
   transition: height 120ms ease;
 }
 .reader-slider[dir="rtl"]::-webkit-slider-runnable-track {
   background: linear-gradient(
     to left,
-    var(--accent) 0%,
-    var(--accent) var(--pct),
+    var(--accent-dark) 0%,
+    var(--accent-dark) var(--pct),
     var(--reader-track) var(--pct),
     var(--reader-track) 100%
   );
@@ -2663,10 +2495,6 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   z-index: 4;
 }
 
-.sidebar-site-wrap {
-  display: none;
-}
-
 @media (max-width: 960px) {
   .toolbar {
     grid-template-columns: auto auto minmax(0, 1fr);
@@ -2674,18 +2502,4 @@ dialog h1 { font-size: 17px; font-weight: 700; }
     padding: 0 14px;
   }
   .search-form { width: min(220px, 100%); min-width: 110px; }
-}
-
-@media (max-width: 720px) {
-  .toolbar { grid-template-columns: auto minmax(0, 1fr); }
-  .toolbar-center { display: none; }
-  .sidebar-site-wrap { display: grid; gap: 6px; }
-  .sidebar-site-wrap .segmented { width: 100%; }
-  .sidebar-site-wrap .seg-btn { flex: 1; justify-content: center; }
-  .content-scroller { padding-left: 18px; padding-right: 18px; }
-  .detail-hero { grid-template-columns: 1fr; }
-  .detail-cover { max-width: 220px; }
-  .inset-row { flex-wrap: wrap; align-items: flex-start; }
-  .download-row { grid-template-columns: 44px minmax(0, 1fr); }
-  .download-actions { grid-column: 1 / -1; justify-content: start; }
 }

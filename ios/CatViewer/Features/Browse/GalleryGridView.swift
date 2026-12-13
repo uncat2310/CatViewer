@@ -7,6 +7,8 @@ struct GalleryGridView: View {
     let galleries: [Gallery]
     let compact: Bool
     let isLoadingEmpty: Bool
+    var onRemoveCloudFavorite: ((Gallery) -> Void)? = nil
+    var onManageCloudFavorite: ((Gallery) -> Void)? = nil
     let onSelect: (Gallery) -> Void
 
     private var gridColumns: [GridItem] {
@@ -34,25 +36,63 @@ struct GalleryGridView: View {
                     let isFav = appState.library[gallery.key]?.favorite == true
                     let isOffline = isGalleryOffline(gallery)
 
-                    Button {
-                        onSelect(gallery)
-                    } label: {
-                        if compact {
-                            CompactGalleryRow(
-                                gallery: gallery,
-                                savedPage: savedPage,
-                                isOffline: isOffline
-                            )
-                        } else {
-                            CoverGalleryCard(
-                                gallery: gallery,
-                                savedPage: savedPage,
-                                isOffline: isOffline
-                            )
+                    ZStack(alignment: .topTrailing) {
+                        Button {
+                            onSelect(gallery)
+                        } label: {
+                            if compact {
+                                CompactGalleryRow(
+                                    gallery: gallery,
+                                    savedPage: savedPage,
+                                    isOffline: isOffline,
+                                    reserveTrailingSpace: onRemoveCloudFavorite != nil
+                                )
+                            } else {
+                                CoverGalleryCard(
+                                    gallery: gallery,
+                                    savedPage: savedPage,
+                                    isOffline: isOffline
+                                )
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        if let onRemoveCloudFavorite {
+                            Button {
+                                onRemoveCloudFavorite(gallery)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(compact ? CatTheme.inkSecondary : CatTheme.badgeInk)
+                                    .frame(width: 26, height: 26)
+                                    .background(
+                                        compact ? CatTheme.surfaceSecondary : CatTheme.badgeBackdrop,
+                                        in: Circle()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .padding(compact ? 10 : 6)
+                            .accessibilityLabel("移出云端收藏")
                         }
                     }
-                    .buttonStyle(.plain)
                     .contextMenu {
+                        if let onRemoveCloudFavorite {
+                            Button(role: .destructive) {
+                                onRemoveCloudFavorite(gallery)
+                            } label: {
+                                Label("移出云端收藏", systemImage: "icloud.slash")
+                            }
+                        }
+                        if let onManageCloudFavorite {
+                            Button {
+                                onManageCloudFavorite(gallery)
+                            } label: {
+                                Label("更改云端分类…", systemImage: "icloud")
+                            }
+                        }
+                        if onRemoveCloudFavorite != nil || onManageCloudFavorite != nil {
+                            Divider()
+                        }
                         if gallery.pages > 0 {
                             Button {
                                 appState.openReader(gallery: gallery, offline: isOffline)
@@ -152,17 +192,7 @@ private struct CoverGalleryCard: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 2)
-                if !gallery.rating.isEmpty && gallery.rating != "0.0" {
-                    HStack(spacing: 2) {
-                        Image(systemName: "star.fill")
-                            .font(.caption2)
-                            .foregroundStyle(CatTheme.star)
-                        Text(gallery.rating)
-                            .font(.caption.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(CatTheme.inkSecondary)
-                    }
-                }
+                RatingBadge(rating: gallery.rating)
             }
         }
         .accessibilityElement(children: .combine)
@@ -173,6 +203,7 @@ private struct CompactGalleryRow: View {
     let gallery: Gallery
     let savedPage: Int
     let isOffline: Bool
+    var reserveTrailingSpace: Bool = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -191,6 +222,7 @@ private struct CompactGalleryRow: View {
                     .foregroundStyle(CatTheme.inkPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
+                    .padding(.trailing, reserveTrailingSpace ? 30 : 0)
 
                 HStack(spacing: 6) {
                     if !gallery.categoryLabel.isEmpty {
@@ -212,17 +244,7 @@ private struct CompactGalleryRow: View {
                 Spacer(minLength: 0)
 
                 HStack(spacing: 8) {
-                    if !gallery.rating.isEmpty && gallery.rating != "0.0" {
-                        HStack(spacing: 3) {
-                            Image(systemName: "star.fill")
-                                .font(.caption2)
-                                .foregroundStyle(CatTheme.star)
-                            Text(gallery.rating)
-                                .font(.caption.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(CatTheme.inkSecondary)
-                        }
-                    }
+                    RatingBadge(rating: gallery.rating, spacing: 3)
                     if savedPage > 0 {
                         Text("读至第 \(savedPage) 页")
                             .font(.caption.weight(.medium))
@@ -241,11 +263,7 @@ private struct CompactGalleryRow: View {
             .frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
         }
         .padding(10)
-        .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-        )
+        .catCard()
         .accessibilityElement(children: .combine)
     }
 }

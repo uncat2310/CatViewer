@@ -8,6 +8,7 @@ final class HTMLNode {
     let textContent: String
     weak var parent: HTMLNode?
     private(set) var children: [HTMLNode] = []
+    fileprivate var idIndex: [String: HTMLNode]?
 
     init(tag: String, attributes: [String: String] = [:], textContent: String = "") {
         self.tag = tag
@@ -22,21 +23,35 @@ final class HTMLNode {
 
     var id: String { attributes["id"] ?? "" }
 
-    var classList: Set<String> {
-        guard let raw = attributes["class"], !raw.isEmpty else { return [] }
-        return Set(raw.split(whereSeparator: { $0.isWhitespace }).map(String.init))
-    }
-
     func hasClass(_ name: String) -> Bool {
-        classList.contains(name)
+        guard let raw = attributes["class"], !raw.isEmpty, !name.isEmpty else { return false }
+        let rawUTF8 = raw.utf8
+        let targetLen = name.utf8.count
+        var i = rawUTF8.startIndex
+        let end = rawUTF8.endIndex
+        while i < end {
+            while i < end && HTMLDocument.isASCIIWhitespace(rawUTF8[i]) { rawUTF8.formIndex(after: &i) }
+            let start = i
+            var len = 0
+            while i < end && !HTMLDocument.isASCIIWhitespace(rawUTF8[i]) {
+                rawUTF8.formIndex(after: &i)
+                len += 1
+            }
+            if len == targetLen && rawUTF8[start..<i].elementsEqual(name.utf8) { return true }
+        }
+        return false
     }
 
     func attr(_ name: String) -> String {
-        attributes[name.lowercased()] ?? ""
+        if let direct = attributes[name] { return direct }
+        let lowered = HTMLDocument.asciiLowercased(name)
+        return lowered == name ? "" : (attributes[lowered] ?? "")
     }
 
     func hasAttr(_ name: String) -> Bool {
-        attributes[name.lowercased()] != nil
+        if attributes[name] != nil { return true }
+        let lowered = HTMLDocument.asciiLowercased(name)
+        return lowered != name && attributes[lowered] != nil
     }
 
     /// Collapsed whitespace text matching DOM `.text()` behavior.
@@ -116,7 +131,10 @@ final class HTMLNode {
     }
 
     func byId(_ id: String) -> HTMLNode? {
-        first { $0.id == id }
+        if let index = idIndex {
+            return index[id]
+        }
+        return first { $0.id == id }
     }
 
     func first(class className: String) -> HTMLNode? {
@@ -128,21 +146,13 @@ final class HTMLNode {
     }
 
     func first(tag tagName: String) -> HTMLNode? {
-        let lower = tagName.lowercased()
+        let lower = HTMLDocument.asciiLowercased(tagName)
         return first { $0.tag == lower }
     }
 
     func all(tag tagName: String) -> [HTMLNode] {
-        let lower = tagName.lowercased()
+        let lower = HTMLDocument.asciiLowercased(tagName)
         return all { $0.tag == lower }
-    }
-
-    func elementChildren(tag tagName: String? = nil) -> [HTMLNode] {
-        children.filter { node in
-            guard node.tag != "#text" else { return false }
-            if let tagName { return node.tag == tagName.lowercased() }
-            return true
-        }
     }
 }
 
@@ -150,6 +160,11 @@ enum HTMLDocument {
     private static let voidTags: Set<String> = [
         "area", "base", "br", "col", "embed", "hr", "img", "input",
         "link", "meta", "param", "source", "track", "wbr"
+    ]
+
+    private static let skipWhitespaceParents: Set<String> = [
+        "#document", "html", "head", "table", "tbody", "thead", "tfoot",
+        "tr", "colgroup", "ul", "ol", "select"
     ]
 
     private static let autoCloseSiblings: [String: Set<String>] = [
@@ -161,23 +176,43 @@ enum HTMLDocument {
         "p": ["p"]
     ]
 
-    static func parse(_ html: String) -> HTMLNode {
-        let root = HTMLNode(tag: "#document")
-        var stack: [HTMLNode] = [root]
+    @inline(__always)
+    static func isASCIIWhitespace(_ b: UInt8) -> Bool {
+        b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C
+    }
 
+    @inline(__always)
+    static func asciiLowercased(_ input: String) -> String {
+        guard input.utf8.contains(where: { $0 >= 0x41 && $0 <= 0x5A }) else { return input }
+        return String(decoding: input.utf8.map { ($0 >= 0x41 && $0 <= 0x5A) ? ($0 &+ 32) : $0 }, as: UTF8.self)
+    }
+
+    static func parse(_ html: String) -> HTMLNode {
+        var mutable = html
+        if let result = mutable.withUTF8({ parseBuffer($0) }) { return result }
         let bytes = Array(html.utf8)
+        return bytes.withUnsafeBufferPointer { parseBuffer($0)! }
+    }
+
+    private static func parseBuffer(_ bytes: UnsafeBufferPointer<UInt8>) -> HTMLNode? {
+        let root = HTMLNode(tag: "#document")
+        var idIndex: [String: HTMLNode] = [:]
+        var stack: [HTMLNode] = [root]
+        stack.reserveCapacity(32)
+
         let n = bytes.count
         var i = 0
 
         @inline(__always)
         func slice(_ start: Int, _ end: Int) -> String {
-            guard start < end else { return "" }
-            return String(decoding: bytes[start..<end], as: UTF8.self)
+            start < end ? String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<end]), as: UTF8.self) : ""
         }
 
         @inline(__always)
-        func isASCIIWhitespace(_ b: UInt8) -> Bool {
-            b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C
+        func sliceLowerASCII(_ start: Int, _ end: Int) -> String {
+            guard start < end else { return "" }
+            let raw = slice(start, end)
+            return asciiLowercased(raw)
         }
 
         @inline(__always)
@@ -212,11 +247,10 @@ enum HTMLDocument {
                     i += 2
                     let nameStart = i
                     while i < n && isTagNameChar(bytes[i]) { i += 1 }
-                    let name = slice(nameStart, i).lowercased()
+                    let name = sliceLowerASCII(nameStart, i)
                     while i < n && bytes[i] != 0x3E { i += 1 }
                     if i < n { i += 1 }
                     if !name.isEmpty {
-                        // Pop up to matching open tag (if present in stack)
                         if let idx = stack.lastIndex(where: { $0.tag == name }), idx > 0 {
                             stack.removeSubrange(idx...)
                         }
@@ -228,7 +262,7 @@ enum HTMLDocument {
                     i += 1
                     let nameStart = i
                     while i < n && isTagNameChar(bytes[i]) { i += 1 }
-                    let tagName = slice(nameStart, i).lowercased()
+                    let tagName = sliceLowerASCII(nameStart, i)
 
                     var attrs: [String: String] = [:]
                     var selfClosing = false
@@ -254,7 +288,7 @@ enum HTMLDocument {
                         while i < n && !isASCIIWhitespace(bytes[i]) && bytes[i] != 0x3D && bytes[i] != 0x3E && bytes[i] != 0x2F {
                             i += 1
                         }
-                        let attrName = slice(attrStart, i).lowercased()
+                        let attrName = sliceLowerASCII(attrStart, i)
                         while i < n && isASCIIWhitespace(bytes[i]) { i += 1 }
                         var attrVal = ""
                         if i < n && bytes[i] == 0x3D { // '='
@@ -287,9 +321,11 @@ enum HTMLDocument {
 
                     let node = HTMLNode(tag: tagName, attributes: attrs)
                     stack.last?.append(node)
+                    if let nodeId = attrs["id"], !nodeId.isEmpty, idIndex[nodeId] == nil {
+                        idIndex[nodeId] = node
+                    }
 
                     if tagName == "script" || tagName == "style" {
-                        // Consume raw text until matching </script> or </style>
                         let rawStart = i
                         let closeNeedle = Array("</\(tagName)".utf8)
                         var foundEnd = n
@@ -328,12 +364,25 @@ enum HTMLDocument {
             let textStart = i
             i += 1
             while i < n && bytes[i] != 0x3C { i += 1 }
-            let rawText = slice(textStart, i)
-            if !rawText.isEmpty {
-                stack.last?.append(HTMLNode(tag: "#text", textContent: decodeEntities(rawText)))
+            var allWS = true
+            var k = textStart
+            while k < i {
+                if !isASCIIWhitespace(bytes[k]) {
+                    allWS = false
+                    break
+                }
+                k += 1
+            }
+            if allWS {
+                if let parent = stack.last, !skipWhitespaceParents.contains(parent.tag) {
+                    parent.append(HTMLNode(tag: "#text", textContent: " "))
+                }
+            } else {
+                stack.last?.append(HTMLNode(tag: "#text", textContent: decodeEntities(slice(textStart, i))))
             }
         }
 
+        root.idIndex = idIndex
         return root
     }
 

@@ -8,18 +8,69 @@ import androidx.core.content.edit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+internal inline fun atomicWriteFile(dir: File, prefix: String, target: File, write: (File) -> Unit) {
+    dir.mkdirs()
+    val temp = File.createTempFile(prefix, ".part", dir)
+    try {
+        write(temp)
+        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    } finally {
+        temp.delete()
+    }
+}
+
+internal class AsyncPreloader<T>(private val load: () -> T) {
+    private val ready = CompletableDeferred<T>()
+    @Volatile private var started = false
+
+    val isCompleted: Boolean get() = ready.isCompleted
+
+    fun preload(scope: CoroutineScope) {
+        if (started) return
+        synchronized(this) {
+            if (started) return
+            started = true
+        }
+        scope.launch(Dispatchers.IO) { runLoad() }
+    }
+
+    suspend fun await(): T {
+        if (ready.isCompleted) return ready.await()
+        if (!started) {
+            withContext(Dispatchers.IO) { runLoad() }
+        }
+        return ready.await()
+    }
+
+    fun completeIfPending(value: T) {
+        ready.complete(value)
+    }
+
+    private fun runLoad() {
+        if (ready.isCompleted) return
+        val result = load()
+        ready.complete(result)
+    }
+}
 
 class PreferencesStore(context: Context) {
     private val prefs = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
@@ -96,20 +147,31 @@ class PreferencesStore(context: Context) {
     }
 }
 
+private val memberIdRegex = Regex("[0-9]{1,20}")
+private val passHashRegex = Regex("[a-zA-Z0-9_-]{8,256}")
+private val cookieTokenRegex = Regex("[a-zA-Z0-9_-]{1,256}")
+
 data class Session(val member: String = "", val hash: String = "", val pass: String = "", val accessKey: String = "") {
-    val connected: Boolean get() = member.isNotBlank() && hash.isNotBlank()
-    val privateReady: Boolean
-        get() = connected && pass.isNotBlank() &&
-            !pass.equals("mystery", true) && !pass.equals("expired", true)
+    val connected: Boolean = member.isNotBlank() && hash.isNotBlank()
+    val privateReady: Boolean = connected && pass.isNotBlank() &&
+        !pass.equals("mystery", true) && !pass.equals("expired", true)
+    val cacheKey: String = if (connected) digest("$member|$hash|$pass") else "guest"
+
+    private val publicHeader: String? = if (!connected) null else buildString {
+        append("ipb_member_id=").append(member)
+        append("; ipb_pass_hash=").append(hash)
+        if (accessKey.isNotBlank()) append("; sk=").append(accessKey)
+    }
+    private val privateHeader: String? = if (!connected) null else buildString {
+        append("ipb_member_id=").append(member)
+        append("; ipb_pass_hash=").append(hash)
+        if (privateReady) append("; igneous=").append(pass)
+        if (accessKey.isNotBlank()) append("; sk=").append(accessKey)
+    }
 
     fun header(url: HttpUrl): String? {
         if (!connected || !url.isSite()) return null
-        return buildList {
-            add("ipb_member_id=$member")
-            add("ipb_pass_hash=$hash")
-            if (url.host == Site.Private.host && privateReady) add("igneous=$pass")
-            if (accessKey.isNotBlank()) add("sk=$accessKey")
-        }.joinToString("; ")
+        return if (url.host == Site.Private.host) privateHeader else publicHeader
     }
 
     override fun toString() = "Session(connected=$connected, privateReady=$privateReady)"
@@ -124,10 +186,10 @@ data class Session(val member: String = "", val hash: String = "", val pass: Str
             val hash = fields["ipb_pass_hash"].orEmpty()
             val pass = fields["igneous"].orEmpty()
             val accessKey = fields["sk"].orEmpty()
-            if (!member.matches(Regex("[0-9]{1,20}")) ||
-                !hash.matches(Regex("[a-zA-Z0-9_-]{8,256}")) ||
-                (pass.isNotEmpty() && !pass.matches(Regex("[a-zA-Z0-9_-]{1,256}"))) ||
-                (accessKey.isNotEmpty() && !accessKey.matches(Regex("[a-zA-Z0-9_-]{1,256}")))
+            if (!memberIdRegex.matches(member) ||
+                !passHashRegex.matches(hash) ||
+                (pass.isNotEmpty() && !cookieTokenRegex.matches(pass)) ||
+                (accessKey.isNotEmpty() && !cookieTokenRegex.matches(accessKey))
             ) throw ReaderFailure("请检查 ipb_member_id、ipb_pass_hash 和 igneous 的格式。")
             return Session(member, hash, pass, accessKey)
         }
@@ -137,38 +199,37 @@ data class Session(val member: String = "", val hash: String = "", val pass: Str
 class SessionStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs by lazy { appContext.getSharedPreferences("session", Context.MODE_PRIVATE) }
-    private val ready = CompletableDeferred<Session>()
     private val _state = MutableStateFlow(Session())
     val state = _state.asStateFlow()
     @Volatile var value: Session = Session()
         private set
-    @Volatile private var preloadStarted = false
+    private val preloader = AsyncPreloader { finishLoad() }
 
-    fun preload(scope: CoroutineScope) {
-        if (preloadStarted) return
-        synchronized(this) {
-            if (preloadStarted) return
-            preloadStarted = true
-        }
-        scope.launch(Dispatchers.IO) { finishLoad() }
-    }
+    fun preload(scope: CoroutineScope) = preloader.preload(scope)
 
     suspend fun awaitReady(): Session {
-        if (ready.isCompleted) return value
-        if (!preloadStarted) {
-            withContext(Dispatchers.IO) { finishLoad() }
-        }
-        return ready.await()
+        preloader.await()
+        return value
     }
 
-    private fun finishLoad() {
+    /** Non-blocking scope key from plain SharedPreferences to bypass AndroidKeyStore IPC on cold start. */
+    fun fastScopeKey(): String? {
+        if (preloader.isCompleted) return value.cacheKey
+        prefs.getString("scopeKey", null)?.takeIf(String::isNotBlank)?.let { return it }
+        return if (!prefs.contains("encrypted")) "guest" else null
+    }
+
+    private fun finishLoad(): Session {
         val decrypted = load()
         synchronized(this) {
-            if (!ready.isCompleted) {
+            if (!preloader.isCompleted) {
                 value = decrypted
                 _state.value = decrypted
-                ready.complete(decrypted)
+                if (prefs.getString("scopeKey", null) != decrypted.cacheKey) {
+                    prefs.edit { putString("scopeKey", decrypted.cacheKey) }
+                }
             }
+            return value
         }
     }
 
@@ -180,11 +241,11 @@ class SessionStore(context: Context) {
             val bytes = JSONObject().put("member", session.member).put("hash", session.hash)
                 .put("pass", session.pass).put("key", session.accessKey).toString().toByteArray(Charsets.UTF_8)
             val encoded = Base64.encodeToString(cipher.iv + cipher.doFinal(bytes), Base64.NO_WRAP)
-            check(prefs.edit().putString("encrypted", encoded).commit())
-        } else check(prefs.edit().remove("encrypted").commit())
+            check(prefs.edit().putString("encrypted", encoded).putString("scopeKey", session.cacheKey).commit())
+        } else check(prefs.edit().remove("encrypted").putString("scopeKey", "guest").commit())
         value = session
         _state.value = session
-        if (!ready.isCompleted) ready.complete(session)
+        preloader.completeIfPending(session)
     }
 
     private fun load(): Session = runCatching {
@@ -214,34 +275,21 @@ class LibraryStore(context: Context) {
     private val appContext = context.applicationContext
     private val legacyPrefs by lazy { appContext.getSharedPreferences("library", Context.MODE_PRIVATE) }
     private val storageFile by lazy { File(appContext.filesDir, "library_v2.json") }
-    private val persistScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val diskWriteLock = Any()
     private val _entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
     val entries = _entries.asStateFlow()
     private val _latestResume = MutableStateFlow<Entry?>(null)
     val latestResume = _latestResume.asStateFlow()
-    private val ready = CompletableDeferred<Unit>()
     private val removedKeys = mutableSetOf<String>()
     private var historyClearedBeforeLoad = false
-    private var persistJob: kotlinx.coroutines.Job? = null
-    @Volatile private var preloadStarted = false
+    private var persistJob: Job? = null
+    @Volatile private var dirty = false
+    private val preloader = AsyncPreloader { loadFromDisk() }
 
-    fun preload(scope: CoroutineScope) {
-        if (preloadStarted) return
-        synchronized(this) {
-            if (preloadStarted) return
-            preloadStarted = true
-        }
-        scope.launch(Dispatchers.IO) { loadFromDisk() }
-    }
+    fun preload(scope: CoroutineScope) = preloader.preload(scope)
 
-    suspend fun awaitReady() {
-        if (ready.isCompleted) return
-        if (!preloadStarted) {
-            withContext(Dispatchers.IO) { loadFromDisk() }
-        }
-        ready.await()
-    }
+    suspend fun awaitReady() = preloader.await()
 
     private fun loadFromDisk() {
         val loaded: Map<String, Entry>
@@ -255,7 +303,7 @@ class LibraryStore(context: Context) {
         var shouldPersist = migratedFromLegacy
         val snapshotToWrite: Map<String, Entry>
         synchronized(this) {
-            if (ready.isCompleted) return
+            if (preloader.isCompleted) return
             val inMemory = _entries.value
             if (historyClearedBeforeLoad || inMemory.isNotEmpty() || removedKeys.isNotEmpty()) {
                 shouldPersist = true
@@ -266,10 +314,11 @@ class LibraryStore(context: Context) {
             removedKeys.clear()
             historyClearedBeforeLoad = false
             snapshotToWrite = merged
-            ready.complete(Unit)
+            preloader.completeIfPending(Unit)
         }
         if (shouldPersist) {
             writeJsonFile(storageFile, snapshotToWrite)
+            dirty = false
         }
         if (migratedFromLegacy) {
             // Free the legacy multi-MB SharedPreferences XML so Android QueuedWork never ANRs on onStop().
@@ -310,39 +359,50 @@ class LibraryStore(context: Context) {
 
     @Synchronized
     fun clearHistory() {
-        if (!ready.isCompleted) historyClearedBeforeLoad = true
+        if (!preloader.isCompleted) historyClearedBeforeLoad = true
         val current = _entries.value
         val next = linkedMapOf<String, Entry>()
         current.forEach { (key, entry) ->
             if (entry.favorite) {
                 next[key] = entry.copy(page = 0, timestamp = 0)
-            } else if (!ready.isCompleted) {
+            } else if (!preloader.isCompleted) {
                 removedKeys.add(key)
             }
         }
         _entries.value = next
         _latestResume.value = null
+        dirty = true
+        schedulePersist(immediate = true)
+    }
+
+    @Synchronized
+    fun flushNow() {
+        if (!dirty) return
         schedulePersist(immediate = true)
     }
 
     private fun put(entry: Entry) {
         val key = entry.gallery.key
         if (!entry.favorite && entry.page == 0) {
-            if (!ready.isCompleted) removedKeys.add(key)
+            if (!preloader.isCompleted) removedKeys.add(key)
             _entries.value = _entries.value - key
         } else {
             removedKeys.remove(key)
             _entries.value = _entries.value + (key to entry)
         }
+        dirty = true
         schedulePersist(immediate = false)
     }
 
     private fun schedulePersist(immediate: Boolean) {
         persistJob?.cancel()
         persistJob = persistScope.launch {
-            ready.await()
-            if (!immediate) kotlinx.coroutines.delay(350L)
-            val snapshot = synchronized(this@LibraryStore) { _entries.value }
+            preloader.await()
+            if (!immediate) delay(1200L)
+            val snapshot = synchronized(this@LibraryStore) {
+                dirty = false
+                _entries.value
+            }
             writeJsonFile(storageFile, snapshot)
         }
     }
@@ -357,7 +417,7 @@ class LibraryStore(context: Context) {
     }.associateBy { it.gallery.key }
 
     private fun readJsonFile(file: File): Map<String, Entry> = runCatching {
-        val arr = org.json.JSONArray(file.readText())
+        val arr = JSONArray(file.readText())
         buildMap(arr.length()) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -374,7 +434,7 @@ class LibraryStore(context: Context) {
 
     private fun writeJsonFile(file: File, map: Map<String, Entry>) {
         synchronized(diskWriteLock) {
-            val arr = org.json.JSONArray()
+            val arr = JSONArray()
             map.values.forEach { entry ->
                 arr.put(
                     JSONObject()
@@ -385,19 +445,8 @@ class LibraryStore(context: Context) {
                 )
             }
             val parent = file.parentFile ?: return
-            parent.mkdirs()
-            val temp = File.createTempFile("library-", ".part", parent)
-            try {
-                temp.writeText(arr.toString())
-                java.nio.file.Files.move(
-                    temp.toPath(),
-                    file.toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: Exception) {
-                // Keep existing file intact on transient IO error.
-            } finally {
-                temp.delete()
+            runCatching {
+                atomicWriteFile(parent, "library-", file) { it.writeText(arr.toString()) }
             }
         }
     }
@@ -417,28 +466,16 @@ class DownloadStore(context: Context) {
     private val appContext = context.applicationContext
     private val root by lazy { File(appContext.filesDir, "offline").apply { mkdirs() } }
     private val prefs by lazy { appContext.getSharedPreferences("downloads", Context.MODE_PRIVATE) }
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val diskLock = Any()
     private val _records = MutableStateFlow<Map<String, DownloadRecord>>(emptyMap())
     val records = _records.asStateFlow()
-    private val ready = CompletableDeferred<Unit>()
     private val removedKeys = mutableSetOf<String>()
-    @Volatile private var preloadStarted = false
+    private val preloader = AsyncPreloader { loadFromDisk() }
 
-    fun preload(scope: CoroutineScope) {
-        if (preloadStarted) return
-        synchronized(this) {
-            if (preloadStarted) return
-            preloadStarted = true
-        }
-        scope.launch(Dispatchers.IO) { loadFromDisk() }
-    }
+    fun preload(scope: CoroutineScope) = preloader.preload(scope)
 
-    suspend fun awaitReady() {
-        if (ready.isCompleted) return
-        if (!preloadStarted) {
-            withContext(Dispatchers.IO) { loadFromDisk() }
-        }
-        ready.await()
-    }
+    suspend fun awaitReady() = preloader.await()
 
     private fun loadFromDisk() {
         val loaded = prefs.all.mapNotNull { (_, raw) ->
@@ -450,10 +487,10 @@ class DownloadStore(context: Context) {
             }.getOrNull()
         }.associateBy { it.gallery.key }
         synchronized(this) {
-            if (!ready.isCompleted) {
+            if (!preloader.isCompleted) {
                 _records.value = mergePreloadedDownloads(loaded, _records.value, removedKeys)
                 removedKeys.clear()
-                ready.complete(Unit)
+                preloader.completeIfPending(Unit)
             }
         }
     }
@@ -466,18 +503,27 @@ class DownloadStore(context: Context) {
 
     @Synchronized
     fun add(record: DownloadRecord) {
-        removedKeys.remove(record.gallery.key)
-        val json = JSONObject().put("gallery", record.gallery.toJson()).put("quality", record.quality.name)
-        prefs.edit { putString(record.gallery.key, json.toString()) }
-        _records.value = _records.value + (record.gallery.key to record)
+        val key = record.gallery.key
+        removedKeys.remove(key)
+        _records.value = _records.value + (key to record)
+        persistScope.launch {
+            synchronized(diskLock) {
+                val active = _records.value[key] ?: return@launch
+                val json = JSONObject().put("gallery", active.gallery.toJson()).put("quality", active.quality.name)
+                prefs.edit { putString(key, json.toString()) }
+            }
+        }
     }
 
     @Synchronized
     fun remove(record: DownloadRecord) {
-        if (!ready.isCompleted) removedKeys.add(record.gallery.key)
-        prefs.edit { remove(record.gallery.key) }
-        File(root, record.gallery.key).deleteRecursively()
-        _records.value = _records.value - record.gallery.key
+        val key = record.gallery.key
+        if (!preloader.isCompleted) removedKeys.add(key)
+        _records.value = _records.value - key
+        synchronized(diskLock) {
+            prefs.edit { remove(key) }
+            File(root, key).deleteRecursively()
+        }
     }
 }
 

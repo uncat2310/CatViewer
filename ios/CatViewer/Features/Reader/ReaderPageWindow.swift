@@ -37,6 +37,12 @@ func readerVisualSlot(forLogicalSpread logicalIndex: Int, spreadCount: Int, mode
     return mode.isRTL ? (count - 1 - clampedLogical) : clampedLogical
 }
 
+func readerVisualSlot(forPage page: Int, totalPages: Int, mode: ReadingMode) -> Int {
+    let count = readerSpreadCount(totalPages: totalPages, mode: mode)
+    let logical = readerLogicalSpreadIndex(for: page, totalPages: totalPages, mode: mode)
+    return readerVisualSlot(forLogicalSpread: logical, spreadCount: count, mode: mode)
+}
+
 func readerLogicalSpread(forVisualSlot visualSlot: Int, spreadCount: Int, mode: ReadingMode) -> Int {
     let count = max(1, spreadCount)
     let clampedVisual = min(max(0, visualSlot), count - 1)
@@ -109,10 +115,16 @@ struct PageMedia: Equatable {
     let revision: Int
 }
 
+/// Isolated per-page observable box so offscreen prefetch completions never invalidate the visible page.
+@MainActor
+@Observable
+final class PageSlotState {
+    var state: LoadState<PageMedia> = LoadState(busy: true)
+}
+
 @MainActor
 @Observable
 final class ReaderPageWindow {
-    private(set) var states: [Int: LoadState<PageMedia>] = [:]
     private(set) var readyCount: Int = 0
 
     private struct SlotMeta {
@@ -120,22 +132,26 @@ final class ReaderPageWindow {
         var autoRetries: Int = 0
         var nextRetryAt: Date = .distantPast
         var revision: Int = 0
+        var diskError: String? = nil
     }
 
-    private let repository: GalleryRepository
-    private let request: ReaderRequest
-    private let quality: PictureQuality
-    private let session: Session
-    private let metaMinutes: Int
-    private let cacheMb: Int
+    @ObservationIgnored private let repository: GalleryRepository
+    @ObservationIgnored private let request: ReaderRequest
+    @ObservationIgnored private let quality: PictureQuality
+    @ObservationIgnored private let session: Session
+    @ObservationIgnored private let metaMinutes: Int
+    @ObservationIgnored private let cacheMb: Int
 
-    private var meta: [Int: SlotMeta] = [:]
-    private var ordered: [Int] = []
-    private var visible: Set<Int> = []
-    private var retained: Set<Int> = []
-    private var maxDecodePixels: CGFloat = 2400
-    private var indexWarmTask: Task<Void, Never>?
-    private var retryPumpTask: Task<Void, Never>?
+    @ObservationIgnored private var slots: [Int: PageSlotState] = [:]
+    @ObservationIgnored private var meta: [Int: SlotMeta] = [:]
+    @ObservationIgnored private var diskReadyPages: Set<Int> = []
+    @ObservationIgnored private var ordered: [Int] = []
+    @ObservationIgnored private var visible: Set<Int> = []
+    @ObservationIgnored private var ramRetained: Set<Int> = []
+    @ObservationIgnored private var maxDecodePixels: CGFloat = 2400
+    @ObservationIgnored private var hasPrimedRoute: Bool = false
+    @ObservationIgnored private var indexWarmTask: Task<Void, Never>?
+    @ObservationIgnored private var retryPumpTask: Task<Void, Never>?
 
     init(
         repository: GalleryRepository,
@@ -153,8 +169,15 @@ final class ReaderPageWindow {
         self.cacheMb = cacheMb
     }
 
+    func slot(for page: Int) -> PageSlotState {
+        if let existing = slots[page] { return existing }
+        let created = PageSlotState()
+        slots[page] = created
+        return created
+    }
+
     func state(for page: Int) -> LoadState<PageMedia> {
-        states[page] ?? LoadState(busy: true)
+        slots[page]?.state ?? LoadState(busy: true)
     }
 
     func update(page: Int, stride: Int, prefetchDistance: Int, backwards: Bool, maxDecodePixels: CGFloat) {
@@ -182,29 +205,44 @@ final class ReaderPageWindow {
 
         visible = nextVisible
         ordered = nextOrder
-        var keep = Set(nextOrder)
-        let retainLow = max(1, clampedPage - safeStride - 1)
-        let retainHigh = min(total, clampedPage + safeStride + 1)
-        if retainLow <= retainHigh {
-            for p in retainLow...retainHigh {
-                keep.insert(p)
+
+        // Decouple decoded in-RAM UIImage window (current ± 3) from broader disk prefetch window (up to 12 pages)
+        let ramRadius = max(3, safeStride + 1)
+        let ramLow = max(1, clampedPage - ramRadius)
+        let ramHigh = min(total, clampedPage + ramRadius)
+        var nextRAM = Set<Int>()
+        if ramLow <= ramHigh {
+            for p in ramLow...ramHigh {
+                nextRAM.insert(p)
             }
         }
-        retained = keep
+        nextRAM.formUnion(nextVisible)
+        ramRetained = nextRAM
 
-        // Evict far-offscreen decoded bitmaps to stay lean on memory
-        for (p, _) in states where !retained.contains(p) {
+        let keepTasks = Set(nextOrder).union(nextRAM)
+        for p in Array(meta.keys) where !keepTasks.contains(p) {
             meta[p]?.task?.cancel()
             meta.removeValue(forKey: p)
-            states.removeValue(forKey: p)
+        }
+
+        // Release far-offscreen decoded bitmaps from RAM while retaining disk-cache readiness
+        for p in Array(slots.keys) where !ramRetained.contains(p) {
+            if slots[p]?.state.value != nil {
+                slots[p]?.state = LoadState(busy: true)
+            }
+            if !keepTasks.contains(p) {
+                slots.removeValue(forKey: p)
+            }
         }
 
         for p in visible {
-            if newlyVisible.contains(p), states[p]?.error != nil {
-                states[p] = LoadState(busy: true)
+            let box = slot(for: p)
+            if newlyVisible.contains(p), box.state.error != nil {
+                box.state = LoadState(busy: true)
+                meta[p]?.diskError = nil
             }
-            if states[p]?.error == nil {
-                load(page: p, reload: false)
+            if box.state.value == nil && box.state.error == nil {
+                load(page: p, decodeToRAM: true, reload: false)
             }
         }
 
@@ -231,10 +269,13 @@ final class ReaderPageWindow {
         m.autoRetries = 0
         m.nextRetryAt = .distantPast
         m.revision += 1
+        m.diskError = nil
         meta[page] = m
-        let existing = reload ? states[page]?.value : nil
-        states[page] = LoadState(value: existing, busy: true)
-        load(page: page, reload: reload)
+        diskReadyPages.remove(page)
+        let box = slot(for: page)
+        let existing = reload ? box.state.value : nil
+        box.state = LoadState(value: existing, busy: true)
+        load(page: page, decodeToRAM: true, reload: reload)
     }
 
     func dispose() {
@@ -242,18 +283,30 @@ final class ReaderPageWindow {
         retryPumpTask?.cancel()
         for (_, m) in meta { m.task?.cancel() }
         meta.removeAll()
-        states.removeAll()
+        slots.removeAll()
+        diskReadyPages.removeAll()
         readyCount = 0
     }
 
     private func recount() {
-        readyCount = ordered.filter { states[$0]?.value != nil }.count
+        let next = ordered.reduce(0) { sum, p in
+            let isReady = slots[p]?.state.value != nil || diskReadyPages.contains(p)
+            return sum + (isReady ? 1 : 0)
+        }
+        if readyCount != next {
+            readyCount = next
+        }
     }
 
     private func pump() {
         let visibleLoading = !request.offline && visible.contains { p in
-            states[p]?.value == nil && meta[p]?.task != nil
+            slots[p]?.state.value == nil && meta[p]?.task != nil
         }
+        // On cold online reader open, let the first visible page prime `showKey` before fanning out parallel prefetch.
+        if !request.offline && !hasPrimedRoute && visibleLoading {
+            return
+        }
+
         let baseLimit: Int = {
             if request.offline || quality == .standard { return 5 }
             if quality == .preferred { return 2 }
@@ -269,21 +322,32 @@ final class ReaderPageWindow {
 
         for p in offscreen {
             guard available > 0 else { break }
-            if meta[p]?.task != nil || states[p]?.value != nil { continue }
-            let err = states[p]?.error
+            if meta[p]?.task != nil { continue }
+
+            let wantsRAM = ramRetained.contains(p)
+            if wantsRAM {
+                if slots[p]?.state.value != nil { continue }
+            } else if diskReadyPages.contains(p) {
+                continue
+            }
+
+            let err = wantsRAM ? (slots[p]?.state.error ?? meta[p]?.diskError) : meta[p]?.diskError
             if err == nil {
                 available -= 1
-                load(page: p, reload: false)
+                load(page: p, decodeToRAM: wantsRAM, reload: false)
             } else {
                 var m = meta[p] ?? SlotMeta()
                 let urgent = immediateNext.contains(p)
                 let maxAttempts = urgent ? 3 : 2
                 if shouldAutoRetryPrefetch(errorMessage: err, attempts: m.autoRetries, now: now, nextRetryAt: m.nextRetryAt, urgent: urgent) {
                     m.autoRetries += 1
+                    m.diskError = nil
                     meta[p] = m
-                    states[p] = LoadState(busy: true)
+                    if wantsRAM {
+                        slot(for: p).state = LoadState(busy: true)
+                    }
                     available -= 1
-                    load(page: p, reload: false)
+                    load(page: p, decodeToRAM: wantsRAM, reload: false)
                 } else if m.autoRetries < maxAttempts && m.nextRetryAt > now {
                     earliestRetryDelay = min(earliestRetryDelay, m.nextRetryAt.timeIntervalSince(now))
                 }
@@ -301,13 +365,17 @@ final class ReaderPageWindow {
         }
     }
 
-    private func load(page: Int, reload: Bool) {
-        if meta[page]?.task != nil || (!reload && states[page]?.value != nil) { return }
+    private func load(page: Int, decodeToRAM: Bool, reload: Bool) {
+        if meta[page]?.task != nil { return }
+        if !reload && decodeToRAM && slots[page]?.state.value != nil { return }
+        if !reload && !decodeToRAM && diskReadyPages.contains(page) { return }
+
         let decodeMax = maxDecodePixels
-        var slot = meta[page] ?? SlotMeta()
-        let revision = slot.revision
-        if states[page] == nil {
-            states[page] = LoadState(busy: true)
+        var slotMeta = meta[page] ?? SlotMeta()
+        let revision = slotMeta.revision
+        let isUrgent = visible.contains(page)
+        if decodeToRAM && slots[page] == nil {
+            slots[page] = PageSlotState()
         }
 
         let task = Task { [weak self] in
@@ -324,33 +392,48 @@ final class ReaderPageWindow {
                     reload: reload
                 )
                 try Task.checkCancellation()
-                let decoded: (UIImage, CGFloat)? = await Task.detached(priority: .userInitiated) {
-                    guard let img = ImageCache.downsample(fileURL: fileURL, maxPixelSize: decodeMax) else {
-                        return nil
-                    }
-                    let aspect = ImageCache.imageAspectRatio(at: fileURL)
-                    return (img, aspect)
-                }.value
-                try Task.checkCancellation()
-                guard let (img, aspect) = decoded else {
-                    throw CatError("无法解码本页图片，请重试。")
-                }
+                self.diskReadyPages.insert(page)
+                self.hasPrimedRoute = true
                 self.meta[page]?.autoRetries = 0
                 self.meta[page]?.nextRetryAt = .distantPast
-                self.states[page] = LoadState(value: PageMedia(fileURL: fileURL, image: img, aspectRatio: aspect, revision: revision))
+                self.meta[page]?.diskError = nil
+
+                if decodeToRAM || self.ramRetained.contains(page) {
+                    let priority: TaskPriority = isUrgent ? .userInitiated : .utility
+                    let decoded: (UIImage, CGFloat)? = await Task.detached(priority: priority) {
+                        guard let img = ImageCache.downsample(fileURL: fileURL, maxPixelSize: decodeMax) else {
+                            return nil
+                        }
+                        let aspect = img.size.height > 0 ? (img.size.width / img.size.height) : 0.72
+                        return (img, aspect)
+                    }.value
+                    try Task.checkCancellation()
+                    guard let (img, aspect) = decoded else {
+                        throw CatError("无法解码本页图片，请重试。")
+                    }
+                    if self.ramRetained.contains(page) {
+                        self.slot(for: page).state = LoadState(
+                            value: PageMedia(fileURL: fileURL, image: img, aspectRatio: aspect, revision: revision)
+                        )
+                    }
+                }
             } catch {
                 if Task.isCancelled || error.isCancellationError { return }
                 var m = self.meta[page] ?? SlotMeta()
                 let backoff: TimeInterval = m.autoRetries == 0 ? 1.2 : 3.0
                 m.nextRetryAt = Date().addingTimeInterval(backoff)
+                m.diskError = error.userMessage
                 self.meta[page] = m
-                self.states[page] = LoadState(value: self.states[page]?.value, error: error.userMessage)
+                if decodeToRAM || self.ramRetained.contains(page) {
+                    let box = self.slot(for: page)
+                    box.state = LoadState(value: box.state.value, error: error.userMessage)
+                }
             }
             self.meta[page]?.task = nil
             self.recount()
             self.pump()
         }
-        slot.task = task
-        meta[page] = slot
+        slotMeta.task = task
+        meta[page] = slotMeta
     }
 }

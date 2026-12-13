@@ -20,15 +20,42 @@ class TagNavigationTest {
 
     @Test
     fun versionBumpIsRecognizedAsNewerForOtaUpgrade() {
-        assertEquals("2.1.7", CURRENT_APP_VERSION)
-        assertEquals(true, isNewerVersion("2.1.5", "v2.1.6"))
+        assertEquals("2.1.8", CURRENT_APP_VERSION)
         assertEquals(true, isNewerVersion("2.1.6", "v2.1.7"))
-        assertEquals(false, isNewerVersion("2.1.7", "2.1.7"))
+        assertEquals(true, isNewerVersion("2.1.7", "v2.1.8"))
+        assertEquals(false, isNewerVersion("2.1.8", "2.1.8"))
     }
 
     @Test
     fun cloudFavoritesIsFirstAndDefaultLibraryShelf() {
         assertEquals(Shelf.Cloud, Shelf.entries.first())
         assertEquals(Shelf.Cloud.name, Preferences().lastShelf)
+    }
+
+    @Test
+    fun favoriteOptionsDistinguishesUnfavoritedDefaultRadioFromFavoritedGallery() {
+        val unfavoritedHtml = """
+            <html><body><form id="galpop" method="post">
+              <div><input id="fav0" type="radio" name="favcat" value="0" checked="checked" /><label for="fav0">Default</label></div>
+              <div><input id="fav1" type="radio" name="favcat" value="1" /><label for="fav1">Best</label></div>
+              <textarea name="favnote"></textarea>
+              <input type="submit" name="apply" value="Add to Favorites" />
+            </form></body></html>
+        """.trimIndent()
+        val parsedUnfav = HtmlParser.favoriteOptions(unfavoritedHtml)
+        assertEquals(null, parsedUnfav.selected)
+
+        val favoritedHtml = """
+            <html><body><form id="galpop" method="post">
+              <div><input id="fav0" type="radio" name="favcat" value="0" /><label for="fav0">Default</label></div>
+              <div><input id="fav1" type="radio" name="favcat" value="1" checked="checked" /><label for="fav1">Best</label></div>
+              <div><input id="favdel" type="radio" name="favcat" value="favdel" /></div>
+              <textarea name="favnote">great</textarea>
+              <input type="submit" name="apply" value="Apply Changes" />
+            </form></body></html>
+        """.trimIndent()
+        val parsedFav = HtmlParser.favoriteOptions(favoritedHtml)
+        assertEquals(1, parsedFav.selected)
+        assertEquals("great", parsedFav.note)
     }
 }

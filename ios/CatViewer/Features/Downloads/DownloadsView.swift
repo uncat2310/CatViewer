@@ -123,15 +123,7 @@ struct DownloadsView: View {
                 Text("将删除「\(target.gallery.title)」的本地离线图片文件。")
             }
         }
-        .sheet(isPresented: Binding(
-            get: { exportURL != nil },
-            set: { if !$0 { exportURL = nil } }
-        )) {
-            if let url = exportURL {
-                ShareSheet(items: [url])
-                    .presentationDetents([.medium, .large])
-            }
-        }
+        .shareFileSheet(url: $exportURL, detents: [.medium, .large])
     }
 
     private func startExport(record: DownloadRecord, ext: String) {
@@ -177,7 +169,6 @@ private struct DownloadCardView: View {
         if finished { return ("已完成", CatTheme.successSoft, CatTheme.success) }
         switch snapshot.status {
         case .running: return ("下载中", CatTheme.accentSoft, CatTheme.accent)
-        case .queued: return ("排队中", CatTheme.surfaceSecondary, CatTheme.inkSecondary)
         case .failed: return ("下载失败", CatTheme.destructiveSoft, CatTheme.destructive)
         case .paused, .idle: return ("已暂停", CatTheme.surfaceSecondary, CatTheme.inkSecondary)
         case .completed: return ("已完成", CatTheme.successSoft, CatTheme.success)
@@ -288,11 +279,7 @@ private struct DownloadCardView: View {
             }
         }
         .padding(12)
-        .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-        )
+        .catCard()
     }
 }
 
@@ -407,10 +394,6 @@ private struct ArchiveDownloadCardView: View {
             }
         }
         .padding(12)
-        .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-        )
+        .catCard()
     }
 }

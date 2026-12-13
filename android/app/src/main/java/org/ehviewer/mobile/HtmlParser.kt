@@ -3,7 +3,9 @@ package org.ehviewer.mobile
 import okhttp3.HttpUrl
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
 
 object HtmlParser {
     private val pageCount = Regex("""([\d,]+)\s+pages?\b""", RegexOption.IGNORE_CASE)
@@ -16,6 +18,25 @@ object HtmlParser {
     private val archivePathRx = Regex("""['"]([^'"]*archiver\.php\?[^'"]+)['"]""")
     private val quotaUsedLimit = Regex("""([\d,]+)\s*/\s*([\d,]+)""")
     private val quotaResetCost = Regex("""([\d,]+)\s*GP""", RegexOption.IGNORE_CASE)
+    private val favTimesRx = Regex("""\s*times?$""", RegexOption.IGNORE_CASE)
+    private val multiNewlineRx = Regex("\n{3,}")
+
+    // Compiled-regex fast path for reader page HTML & showpage JSON (~20x faster than full Jsoup DOM).
+    private val imgIdTagRx = Regex("""<img\b[^>]*\bid\s*=\s*['"]img['"][^>]*>""", RegexOption.IGNORE_CASE)
+    private val anyImgTagRx = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val attrDataSrcRx = Regex("""\bdata-src\s*=\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
+    private val attrSrcRx = Regex("""(?<!-)\bsrc\s*=\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
+    private val attrDataOrigRx = Regex("""\bdata-original\s*=\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
+    private val fullImgHrefRx = Regex("""<a\b[^>]*\bhref\s*=\s*['"]([^'"]*fullimg[^'"]*)['"]""", RegexOption.IGNORE_CASE)
+
+    private val ignoredLanguageTags = setOf("language:translated", "language:rewrite")
+    private val emptyCatalogMarkers = listOf(
+        "no hits found", "no unfiltered results", "you do not have any favorites", "there are no favorites"
+    )
+    private val imageAttrs = listOf("data-src", "src", "data-original")
+    private val allowedImageDomains = listOf(
+        "ehgt.org", "hath.network", "ehwiki.org", "e-hentai.org", "exhentai.org"
+    )
 
     fun catalog(base: HttpUrl, html: String): Catalog {
         val doc = Jsoup.parse(html)
@@ -26,32 +47,40 @@ object HtmlParser {
             val title = item.selectedText(".glink").ifBlank { anchor.first.text() }
             if (title.isBlank()) return@mapNotNull null
             val language = item.select(".gt, .gtl").map { it.attr("title").ifBlank(it::text) }
-                .firstOrNull { it.startsWith("language:") && it !in setOf("language:translated", "language:rewrite") }
+                .firstOrNull { it.startsWith("language:") && it !in ignoredLanguageTags }
                 ?.substringAfter(':').orEmpty()
             Gallery(
-                anchor.second.toString(), title,
-                item.select(".glthumb img, .gl3t img, .gl1e img, img").firstNotNullOfOrNull {
-                    imageUrl(base, it)
-                }.orEmpty(),
-                item.selectedText(".cn, .cs"), pages(item.text()), language,
-                rating(item.selectFirst(".ir")?.attr("style").orEmpty()), item.selectedText("[id^=posted_]")
+                url = anchor.second.toString(),
+                title = title,
+                cover = item.select("img").firstNotNullOfOrNull { imageUrl(base, it) }.orEmpty(),
+                category = item.selectedText(".cn, .cs"),
+                pages = pages(item.text()),
+                language = language,
+                rating = rating(item.selectFirst(".ir")?.attr("style").orEmpty()),
+                posted = item.selectedText("[id^=posted_]"),
+                id = anchor.second.pathSegments[1]
             )
         }.distinctBy(Gallery::key)
-        val message = doc.text().lowercase()
-        val empty = listOf(
-            "no hits found", "no unfiltered results", "you do not have any favorites", "there are no favorites"
-        ).any(message::contains)
-        if (galleries.isEmpty() && !empty) throw pageFailure(base, html, "站点未返回可识别的画廊列表。")
-        fun cursor(selector: String, legacy: String? = null): HttpUrl? {
-            val links = doc.select(selector).toList() + doc.select(".ptt a[href]").filter { it.text() == legacy }
-            return links.firstNotNullOfOrNull { anchor ->
-                base.resolve(anchor.attr("href"))?.takeIf { it.isSite() && it.host == base.host && it != base }
+        if (galleries.isEmpty()) {
+            val message = doc.text().lowercase()
+            if (emptyCatalogMarkers.none(message::contains)) {
+                throw pageFailure(base, doc, "站点未返回可识别的画廊列表。")
             }
         }
-        val folders = doc.select("a[href*=favcat]").mapNotNull {
-            val slot = base.resolve(it.attr("href"))?.queryParameter("favcat")?.toIntOrNull()
-            if (slot == null || slot !in 0..9) null else Folder(slot, it.text().ifBlank { "收藏夹 ${slot + 1}" })
-        }.distinctBy(Folder::slot).sortedBy(Folder::slot)
+        val pttLinks = doc.select(".ptt a[href]")
+        fun resolveLink(anchor: Element): HttpUrl? =
+            base.resolve(anchor.attr("href"))?.takeIf { it.isSite() && it.host == base.host && it != base }
+        fun cursor(selector: String, legacy: String): HttpUrl? =
+            doc.select(selector).firstNotNullOfOrNull(::resolveLink)
+                ?: pttLinks.firstNotNullOfOrNull { a -> if (a.text() == legacy) resolveLink(a) else null }
+
+        val folders = if (base.encodedPath.endsWith("/favorites.php")) {
+            doc.select("a[href*=favcat]").mapNotNull {
+                val slot = base.resolve(it.attr("href"))?.queryParameter("favcat")?.toIntOrNull()
+                if (slot == null || slot !in 0..9) null else Folder(slot, it.text().ifBlank { "收藏夹 ${slot + 1}" })
+            }.distinctBy(Folder::slot).sortedBy(Folder::slot)
+        } else emptyList()
+
         return Catalog(
             galleries, base, cursor("#dfirst[href], #ufirst[href]", "1"),
             cursor("#dprev[href], #uprev[href]", "<"), cursor("#dnext[href], #unext[href]", ">"),
@@ -63,12 +92,13 @@ object HtmlParser {
         val doc = Jsoup.parse(html)
         val address = galleryAddress(base.toString()) ?: throw ReaderFailure("画廊链接无效。")
         val title = doc.selectedText("#gn")
-        if (title.isBlank()) throw pageFailure(base, html, "找不到画廊，链接可能已失效。")
+        if (title.isBlank()) throw pageFailure(base, doc, "找不到画廊，链接可能已失效。")
         val info = doc.select("#gdd tr").mapNotNull { row ->
             val cells = row.select("td")
             if (cells.size == 2) cells[0].text().trimEnd(':') to cells[1].text() else null
         }.toMap()
-        val previews = previews(base, html, doc)
+        val gid = address.pathSegments[1]
+        val previews = previews(base, gid, doc)
         val cover = doc.select("#gd1 [style]").firstNotNullOfOrNull {
             cssImage.find(it.attr("style"))?.groupValues?.get(1)?.let { value -> safeImage(base, value) }
         } ?: doc.selectFirst("#gd1 img")?.let { imageUrl(base, it) }.orEmpty()
@@ -80,12 +110,12 @@ object HtmlParser {
         val favLocalized = when {
             rawFav.isBlank() || rawFav.equals("Never", true) -> ""
             rawFav.equals("Once", true) -> "1 次"
-            else -> rawFav.replace(Regex("""\s*times?$""", RegexOption.IGNORE_CASE), " 次")
+            else -> rawFav.replace(favTimesRx, " 次")
         }
         val comments = doc.select("#cdiv .c1").mapNotNull { block ->
             val bodyEl = block.selectFirst(".c6") ?: return@mapNotNull null
             bodyEl.select("br").after("\\n")
-            val body = bodyEl.text().replace("\\n", "\n").replace(Regex("\n{3,}"), "\n\n").trim()
+            val body = bodyEl.text().replace("\\n", "\n").replace(multiNewlineRx, "\n\n").trim()
             if (body.isBlank()) return@mapNotNull null
             val author = block.selectedText(".c3 a").ifBlank { "匿名" }
             val meta = block.selectedText(".c3").substringBefore(" by ").removePrefix("Posted on ").trim()
@@ -97,11 +127,15 @@ object HtmlParser {
         }
         return Detail(
             gallery = Gallery(
-                address.toString(), title, cover, doc.selectedText("#gdc .cn, #gdc .cs"),
-                pages(info["Length"].orEmpty()).takeIf { it > 0 } ?: previews.keys.maxOrNull() ?: 0,
-                info["Language"].orEmpty().substringBefore(" TR"),
-                doc.selectedText("#rating_label").removePrefix("Average: ").takeIf { it.toFloatOrNull() != null }.orEmpty(),
-                info["Posted"].orEmpty()
+                url = address.toString(),
+                title = title,
+                cover = cover,
+                category = doc.selectedText("#gdc .cn, #gdc .cs"),
+                pages = pages(info["Length"].orEmpty()).takeIf { it > 0 } ?: previews.keys.maxOrNull() ?: 0,
+                language = info["Language"].orEmpty().substringBefore(" TR"),
+                rating = doc.selectedText("#rating_label").removePrefix("Average: ").takeIf { it.toFloatOrNull() != null }.orEmpty(),
+                posted = info["Posted"].orEmpty(),
+                id = gid
             ),
             originalTitle = doc.selectedText("#gj"),
             uploader = doc.selectedText("#gdn a"),
@@ -116,7 +150,7 @@ object HtmlParser {
     }
 
     fun image(base: HttpUrl, html: String): ImagePage =
-        parseImage(base, html, "#img").copy(showKey = showKey.find(html)?.groupValues?.get(1))
+        parseImage(base, html, requireImgId = true).copy(showKey = showKey.find(html)?.groupValues?.get(1))
 
     fun showPage(base: HttpUrl, json: JSONObject): ImagePage {
         if (json.has("error")) {
@@ -126,7 +160,12 @@ object HtmlParser {
             }
             throw ReaderFailure("站点暂时无法按页加载。")
         }
-        return parseImage(base, listOf("i3", "i6", "i7").joinToString("\n") { json.optString(it) }, "#img, img")
+        val combined = buildString {
+            append(json.optString("i3")).append('\n')
+            append(json.optString("i6")).append('\n')
+            append(json.optString("i7"))
+        }
+        return parseImage(base, combined, requireImgId = false)
     }
 
     fun parseImageQuota(html: String): ImageQuota {
@@ -165,65 +204,98 @@ object HtmlParser {
         throw ReaderFailure("暂时无法读取图片配额，请检查登录状态。")
     }
 
-    private fun parseImage(base: HttpUrl, html: String, selector: String): ImagePage {
+    private fun parseImage(base: HttpUrl, html: String, requireImgId: Boolean): ImagePage {
+        fastParseImage(base, html, requireImgId)?.let { return it }
         val doc = Jsoup.parse(html)
+        val selector = if (requireImgId) "#img" else "#img, img"
         val image = doc.selectFirst(selector)?.let { imageUrl(base, it) }?.let(base::resolve)
-            ?: throw pageFailure(base, html, "找不到本页图片。")
-        val fileName = image.pathSegments.last().lowercase()
-        if (fileName == "509.gif" || fileName == "509s.gif") {
-            throw ReaderFailure("图片配额已用完，请等待恢复。")
-        }
+            ?: throw pageFailure(base, doc, "找不到本页图片。")
+        checkNotQuotaGif(image)
         val original = doc.select("a[href*=fullimg]").firstNotNullOfOrNull { node ->
             base.resolve(node.attr("href"))?.takeIf { it.isSite() }
         }
         return ImagePage(image, original, retry.find(html)?.groupValues?.get(1))
     }
 
+    private fun fastParseImage(base: HttpUrl, html: String, requireImgId: Boolean): ImagePage? {
+        val tag = imgIdTagRx.find(html)?.value
+            ?: (if (!requireImgId) anyImgTagRx.find(html)?.value else null)
+            ?: return null
+        val rawSrc = extractAttrUrl(tag) ?: return null
+        val image = safeImage(base, rawSrc)?.let(base::resolve) ?: return null
+        checkNotQuotaGif(image)
+        val original = fullImgHrefRx.findAll(html).firstNotNullOfOrNull { match ->
+            base.resolve(unescapeAttr(match.groupValues[1]))?.takeIf { it.isSite() }
+        }
+        return ImagePage(image, original, retry.find(html)?.groupValues?.get(1))
+    }
+
+    private fun extractAttrUrl(imgTag: String): String? {
+        attrDataSrcRx.find(imgTag)?.groupValues?.get(1)?.let { return unescapeAttr(it) }
+        attrSrcRx.find(imgTag)?.groupValues?.get(1)?.let { return unescapeAttr(it) }
+        attrDataOrigRx.find(imgTag)?.groupValues?.get(1)?.let { return unescapeAttr(it) }
+        return null
+    }
+
+    private fun unescapeAttr(raw: String): String =
+        if ('&' in raw) Parser.unescapeEntities(raw, true) else raw
+
+    private fun checkNotQuotaGif(image: HttpUrl) {
+        val fileName = image.pathSegments.last().lowercase()
+        if (fileName == "509.gif" || fileName == "509s.gif") {
+            throw ReaderFailure("图片配额已用完，请等待恢复。")
+        }
+    }
+
     fun favoriteOptions(html: String): FavoriteOptions {
         val doc = Jsoup.parse(html)
         val inputs = doc.select("input[name=favcat]")
+        val labelsById = doc.select("label[for]").associate { it.attr("for") to it.text() }
         val folders = inputs.mapNotNull {
             val number = it.attr("value").toIntOrNull()?.takeIf { slot -> slot in 0..9 } ?: return@mapNotNull null
             val id = it.id()
-            val label = doc.select("label").firstOrNull { label -> id.isNotBlank() && label.attr("for") == id }?.text()
-                ?: it.parent()?.text().orEmpty()
+            val label = (if (id.isNotBlank()) labelsById[id] else null) ?: it.parent()?.text().orEmpty()
             Folder(number, label.ifBlank { "收藏夹 ${number + 1}" })
         }.distinctBy(Folder::slot)
         if (folders.isEmpty()) throw ReaderFailure("无法读取云端收藏夹，请检查登录状态。")
+        val hasFavdel = inputs.any { it.attr("value").equals("favdel", ignoreCase = true) }
+        val applyVal = doc.selectFirst("input[name=apply]")?.attr("value").orEmpty()
+        val isFavorited = hasFavdel || applyVal.equals("Apply Changes", ignoreCase = true)
         return FavoriteOptions(
             folders,
-            inputs.firstOrNull { it.hasAttr("checked") }?.attr("value")?.toIntOrNull(),
+            if (isFavorited) inputs.firstOrNull { it.hasAttr("checked") }?.attr("value")?.toIntOrNull() else null,
             doc.selectedText("textarea[name=favnote]")
         )
     }
 
-    private fun previews(base: HttpUrl, html: String, doc: Element): Map<Int, Preview> {
-        val gid = galleryAddress(base.toString())?.pathSegments?.get(1) ?: return emptyMap()
-        return doc.select("#gdt a[href]").mapNotNull { a ->
+    private fun previews(base: HttpUrl, gid: String, doc: Element): Map<Int, Preview> =
+        doc.select("#gdt a[href]").mapNotNull { a ->
             val link = base.resolve(a.attr("href"))?.takeIf { it.isSite() && it.host == base.host }
                 ?: return@mapNotNull null
             val parts = link.pathSegments
             if (parts.size < 3 || parts[0] != "s" || parts[2].substringBefore('-') != gid) return@mapNotNull null
             val page = parts[2].substringAfter('-').toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
-            val styles = listOfNotNull(a.selectFirst("[style*=url]")?.attr("style"), a.attr("style"), a.parent()?.attr("style"))
-            val style = styles.firstOrNull { "url(" in it }.orEmpty()
+            val style = a.selectFirst("[style*=url]")?.attr("style")?.takeIf { "url(" in it }
+                ?: a.attr("style").takeIf { "url(" in it }
+                ?: a.parent()?.attr("style")?.takeIf { "url(" in it }
+                ?: ""
             val image = cssImage.find(style)?.groupValues?.get(1)?.let { safeImage(base, it) }
                 ?: a.selectFirst("img")?.let { imageUrl(base, it) }.orEmpty()
-            val size = dimensions.findAll(style).associate { it.groupValues[1] to it.groupValues[2].toInt() }
+            var width: Int? = null
+            var height: Int? = null
+            for (m in dimensions.findAll(style)) {
+                if (m.groupValues[1] == "width") width = m.groupValues[2].toInt()
+                else height = m.groupValues[2].toInt()
+            }
             val xy = coordinates.find(style)
-            val width = size["width"]
-            val height = size["height"]
             val sprite = if (xy != null && width != null && height != null) {
                 Sprite(-xy.groupValues[1].toInt(), -xy.groupValues[2].toInt(), width, height)
             } else null
             page to Preview(page, link, image, sprite)
-        }.toMap().also {
-            if (it.isEmpty() && html.isBlank()) throw pageFailure(base, html, "找不到画廊分页。")
-        }
-    }
+        }.toMap()
 
-    fun pageFailure(base: HttpUrl, html: String, fallback: String): ReaderFailure {
-        val value = Jsoup.parse(html).text().lowercase()
+    fun pageFailure(base: HttpUrl, doc: Document, fallback: String): ReaderFailure {
+        val value = doc.text().lowercase()
         val message = when {
             value.contains("temporarily banned") -> "当前网络暂时受到站点限制，请稍后重试。"
             value.contains("bandwidth exceeded") -> "图片配额已用完，请等待恢复。"
@@ -248,13 +320,12 @@ object HtmlParser {
     private fun Element.selectedText(css: String): String = selectFirst(css)?.text().orEmpty()
 
     private fun imageUrl(base: HttpUrl, image: Element): String? =
-        listOf("data-src", "src", "data-original").firstNotNullOfOrNull { safeImage(base, image.attr(it)) }
+        imageAttrs.firstNotNullOfOrNull { safeImage(base, image.attr(it)) }
 
     fun safeImage(base: HttpUrl, value: String): String? = value.takeIf(String::isNotBlank)
         ?.let(base::resolve)?.takeIf { url ->
             url.scheme == "https" && url.username.isEmpty() && url.password.isEmpty() &&
-                (url.isSite() || isPublicIpLiteral(url.host) || listOf(
-                    "ehgt.org", "hath.network", "ehwiki.org", "e-hentai.org", "exhentai.org"
-                ).any { url.host == it || url.host.endsWith(".$it") })
+                (url.isSite() || isPublicIpLiteral(url.host) ||
+                    allowedImageDomains.any { url.host == it || url.host.endsWith(".$it") })
         }?.toString()
 }

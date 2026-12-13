@@ -181,9 +181,7 @@ struct ReaderView: View {
                 isOffline: request.offline,
                 currentPage: currentPage,
                 currentMedia: window?.state(for: currentPage).value,
-                onReloadPage: {
-                    reloadVisibleSpread()
-                },
+                onReloadPage: reloadVisibleSpread,
                 onSaveToPhotos: { image in
                     PhotoSaveBridge.save(image) { error in
                         if let error {
@@ -199,17 +197,16 @@ struct ReaderView: View {
             )
             .environment(appState)
         }
-        .sheet(isPresented: Binding(
-            get: { shareFileURL != nil },
-            set: { if !$0 { shareFileURL = nil } }
-        )) {
-            if let url = shareFileURL {
-                ShareSheet(items: [url])
-            }
-        }
+        .shareFileSheet(url: $shareFileURL)
     }
 
     // MARK: - Reader Canvas (Isolated Child Views per Mode & Page-Turn Style)
+
+    private func handleSpreadChanged(_ spread: ReaderSpread) {
+        if currentPage < spread.firstPage || currentPage > spread.lastPage {
+            currentPage = spread.firstPage
+        }
+    }
 
     @ViewBuilder
     private func readerCanvas(window: ReaderPageWindow, viewport: CGSize) -> some View {
@@ -238,11 +235,7 @@ struct ReaderView: View {
                 totalPages: totalPages,
                 currentPage: currentPage,
                 jumpToken: jumpToken,
-                onSpreadChanged: { spread in
-                    if currentPage < spread.firstPage || currentPage > spread.lastPage {
-                        currentPage = spread.firstPage
-                    }
-                },
+                onSpreadChanged: handleSpreadChanged,
                 onToggleControls: toggleControls,
                 onStep: step
             )
@@ -258,11 +251,7 @@ struct ReaderView: View {
                 viewport: viewport,
                 currentPage: currentPage,
                 jumpToken: jumpToken,
-                onSpreadChanged: { spread in
-                    if currentPage < spread.firstPage || currentPage > spread.lastPage {
-                        currentPage = spread.firstPage
-                    }
-                },
+                onSpreadChanged: handleSpreadChanged,
                 onToggleControls: toggleControls,
                 onStep: step
             )
@@ -278,11 +267,7 @@ struct ReaderView: View {
                 viewport: viewport,
                 currentPage: currentPage,
                 jumpToken: jumpToken,
-                onSpreadChanged: { spread in
-                    if currentPage < spread.firstPage || currentPage > spread.lastPage {
-                        currentPage = spread.firstPage
-                    }
-                },
+                onSpreadChanged: handleSpreadChanged,
                 onToggleControls: toggleControls,
                 onStep: step
             )
@@ -295,61 +280,63 @@ struct ReaderView: View {
         reduceTransparency ? AnyShapeStyle(CatTheme.readerCapsuleSolid) : AnyShapeStyle(.regularMaterial)
     }
 
+    private func hudContainer<Content: View>(maxWidth: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return content()
+            .frame(maxWidth: maxWidth)
+            .background(hudMaterial, in: shape)
+            .overlay(shape.strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+    }
+
     private var topHUD: some View {
-        HStack(spacing: 4) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.backward")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(CatTheme.inkPrimary)
-                    .frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("退出阅读")
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(gallery.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(CatTheme.inkPrimary)
-                    .lineLimit(1)
-                let turnSuffix = mode == .scroll ? "" : " · \(pageTurn.label)"
-                Text("\(mode.shortLabel)\(turnSuffix) · \(prefs.quality.label)")
-                    .font(.caption2)
-                    .foregroundStyle(CatTheme.inkSecondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if !request.offline {
+        hudContainer(maxWidth: 660) {
+            HStack(spacing: 4) {
                 Button {
-                    reloadVisibleSpread()
+                    dismiss()
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: "chevron.backward")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(CatTheme.inkPrimary)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("退出阅读")
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(gallery.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CatTheme.inkPrimary)
+                        .lineLimit(1)
+                    let turnSuffix = mode == .scroll ? "" : " · \(pageTurn.label)"
+                    Text("\(mode.shortLabel)\(turnSuffix) · \(prefs.quality.label)")
+                        .font(.caption2)
+                        .foregroundStyle(CatTheme.inkSecondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !request.offline {
+                    Button(action: reloadVisibleSpread) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(CatTheme.inkPrimary)
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("换线重载本页")
+                }
+
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
                         .font(.body.weight(.medium))
                         .foregroundStyle(CatTheme.inkPrimary)
                         .frame(width: 44, height: 44)
                 }
-                .accessibilityLabel("换线重载本页")
+                .accessibilityLabel("阅读设置")
             }
-
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(CatTheme.inkPrimary)
-                    .frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("阅读设置")
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .frame(maxWidth: 660)
-        .background(hudMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-        )
     }
 
     private var bottomHUD: some View {
@@ -358,91 +345,87 @@ struct ReaderView: View {
         let nextTarget = groupStart + strideStep
         let ready = window?.readyCount ?? 0
 
-        return VStack(spacing: 4) {
-            if totalPages > 1 {
-                Slider(
-                    value: Binding(
-                        get: { min(Double(totalPages), max(1, sliderValue ?? Double(currentPage))) },
-                        set: { sliderValue = min(Double(totalPages), max(1, $0)) }
-                    ),
-                    in: 1...Double(totalPages),
-                    step: 1
-                ) { editing in
-                    if !editing, let picked = sliderValue {
-                        sliderValue = nil
-                        jump(to: Int(picked.rounded()))
-                    }
-                }
-                .id("slider-\(mode.isRTL)-\(totalPages)")
-                .tint(CatTheme.accent)
-                .environment(\.layoutDirection, mode.isRTL ? .rightToLeft : .leftToRight)
-                .padding(.horizontal, 12)
-                .accessibilityLabel("阅读进度")
-            }
-
-            HStack {
-                Button {
-                    jump(to: mode.isRTL ? nextTarget : prevTarget)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                }
-                .disabled(mode.isRTL ? nextTarget > totalPages : prevTarget < 1)
-                .accessibilityLabel(mode.isRTL ? "下一页" : "上一页")
-
-                Spacer()
-
-                HStack(spacing: 8) {
-                    Button {
-                        jumpText = String(currentPage)
-                        showJumpAlert = true
-                    } label: {
-                        let shown = sliderValue.map { Int($0.rounded()) } ?? currentPage
-                        Text("\(shown) / \(totalPages)")
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(CatTheme.inkPrimary)
-                    }
-                    .accessibilityLabel("跳转到指定页")
-
-                    if ready > 0 {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(ready >= 3 ? CatTheme.success : CatTheme.accent)
-                                .frame(width: 6, height: 6)
-                            Text("已预载 \(ready)")
-                                .font(.caption2.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(CatTheme.inkSecondary)
+        return hudContainer(maxWidth: 640) {
+            VStack(spacing: 4) {
+                if totalPages > 1 {
+                    Slider(
+                        value: Binding(
+                            get: { min(Double(totalPages), max(1, sliderValue ?? Double(currentPage))) },
+                            set: { sliderValue = min(Double(totalPages), max(1, $0)) }
+                        ),
+                        in: 1...Double(totalPages),
+                        step: 1
+                    ) { editing in
+                        if !editing, let picked = sliderValue {
+                            sliderValue = nil
+                            jump(to: Int(picked.rounded()))
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(CatTheme.surfaceSecondary.opacity(0.8), in: Capsule())
                     }
+                    .id("slider-\(mode.isRTL)-\(totalPages)")
+                    .tint(CatTheme.accent)
+                    .environment(\.layoutDirection, mode.isRTL ? .rightToLeft : .leftToRight)
+                    .padding(.horizontal, 12)
+                    .accessibilityLabel("阅读进度")
                 }
 
-                Spacer()
+                HStack {
+                    Button {
+                        jump(to: mode.isRTL ? nextTarget : prevTarget)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .disabled(mode.isRTL ? nextTarget > totalPages : prevTarget < 1)
+                    .accessibilityLabel(mode.isRTL ? "下一页" : "上一页")
 
-                Button {
-                    jump(to: mode.isRTL ? prevTarget : nextTarget)
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 44, height: 44)
+                    Spacer()
+
+                    HStack(spacing: 8) {
+                        Button {
+                            jumpText = String(currentPage)
+                            showJumpAlert = true
+                        } label: {
+                            let shown = sliderValue.map { Int($0.rounded()) } ?? currentPage
+                            Text("\(shown) / \(totalPages)")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(CatTheme.inkPrimary)
+                        }
+                        .accessibilityLabel("跳转到指定页")
+
+                        if ready > 0 {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(ready >= 3 ? CatTheme.success : CatTheme.accent)
+                                    .frame(width: 6, height: 6)
+                                Text("已预载 \(ready)")
+                                    .font(.caption2.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(CatTheme.inkSecondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(CatTheme.surfaceSecondary.opacity(0.8), in: Capsule())
+                        }
+                    }
+
+                    Spacer()
+
+                    Button {
+                        jump(to: mode.isRTL ? prevTarget : nextTarget)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .disabled(mode.isRTL ? prevTarget < 1 : nextTarget > totalPages)
+                    .accessibilityLabel(mode.isRTL ? "上一页" : "下一页")
                 }
-                .disabled(mode.isRTL ? prevTarget < 1 : nextTarget > totalPages)
-                .accessibilityLabel(mode.isRTL ? "上一页" : "下一页")
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(maxWidth: 640)
-        .background(hudMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-        )
     }
 
     // MARK: - Actions
@@ -540,7 +523,7 @@ private struct SpreadPageContentView: View {
             ForEach(Array(spread.visualPages.enumerated()), id: \.element) { offset, pageNum in
                 ZoomablePageView(
                     pageNumber: pageNum,
-                    state: window.state(for: pageNum),
+                    slot: window.slot(for: pageNum),
                     fitMode: fitMode,
                     tapZoneEnabled: tapZoneEnabled,
                     isActive: isActive,
@@ -613,11 +596,7 @@ private struct PagedReaderCanvas: View {
         self.onSpreadChanged = onSpreadChanged
         self.onToggleControls = onToggleControls
         self.onStep = onStep
-
-        let count = readerSpreadCount(totalPages: self.totalPages, mode: mode)
-        let logical = readerLogicalSpreadIndex(for: currentPage, totalPages: self.totalPages, mode: mode)
-        let slot = readerVisualSlot(forLogicalSpread: logical, spreadCount: count, mode: mode)
-        _visualSlot = State(initialValue: slot)
+        _visualSlot = State(initialValue: readerVisualSlot(forPage: currentPage, totalPages: self.totalPages, mode: mode))
     }
 
     var body: some View {
@@ -652,7 +631,7 @@ private struct PagedReaderCanvas: View {
             .environment(\.layoutDirection, .leftToRight)
             .ignoresSafeArea()
             .onAppear {
-                let target = targetVisualSlot(for: currentPage)
+                let target = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
                 if visualSlot != target {
                     visualSlot = target
                 }
@@ -663,12 +642,11 @@ private struct PagedReaderCanvas: View {
             .onChange(of: visualSlot) { _, newSlot in
                 zoomedPages.removeAll()
                 guard readyForCallbacks, let newSlot else { return }
-                let spread = readerSpread(atVisualSlot: newSlot, totalPages: totalPages, mode: mode)
-                onSpreadChanged(spread)
+                onSpreadChanged(readerSpread(atVisualSlot: newSlot, totalPages: totalPages, mode: mode))
             }
             .onChange(of: jumpToken) { _, _ in
                 zoomedPages.removeAll()
-                let target = targetVisualSlot(for: currentPage)
+                let target = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
                 if visualSlot != target {
                     let distance = abs(target - (visualSlot ?? target))
                     if pageTurn != .none && !reduceMotion && distance == 1 {
@@ -686,11 +664,6 @@ private struct PagedReaderCanvas: View {
                 }
             }
         }
-    }
-
-    private func targetVisualSlot(for page: Int) -> Int {
-        let logical = readerLogicalSpreadIndex(for: page, totalPages: totalPages, mode: mode)
-        return readerVisualSlot(forLogicalSpread: logical, spreadCount: spreadCount, mode: mode)
     }
 }
 
@@ -754,11 +727,7 @@ private struct CoverReaderCanvas: View {
         self.onSpreadChanged = onSpreadChanged
         self.onToggleControls = onToggleControls
         self.onStep = onStep
-
-        let count = readerSpreadCount(totalPages: self.totalPages, mode: mode)
-        let logical = readerLogicalSpreadIndex(for: currentPage, totalPages: self.totalPages, mode: mode)
-        let slot = readerVisualSlot(forLogicalSpread: logical, spreadCount: count, mode: mode)
-        _currentSlot = State(initialValue: slot)
+        _currentSlot = State(initialValue: readerVisualSlot(forPage: currentPage, totalPages: self.totalPages, mode: mode))
         _lastJumpToken = State(initialValue: jumpToken)
     }
 
@@ -767,7 +736,6 @@ private struct CoverReaderCanvas: View {
         let progress = min(1.0, max(0.0, abs(dragX) / w))
 
         ZStack {
-            // Bottom stationary layer (revealed underneath during active transition)
             if let role = activeRole {
                 switch role {
                 case let .turningCurrentAway(underneath):
@@ -781,10 +749,7 @@ private struct CoverReaderCanvas: View {
                         .brightness(-0.16 * progress)
                         .zIndex(1)
                 }
-            }
 
-            // Top sliding layer (always opaque with crisp trailing edge shadow)
-            if let role = activeRole {
                 switch role {
                 case .turningCurrentAway:
                     spreadLayer(slot: currentSlot, active: true)
@@ -809,18 +774,14 @@ private struct CoverReaderCanvas: View {
         .contentShape(Rectangle())
         .simultaneousGesture(
             DragGesture(minimumDistance: 10)
-                .updating($isUserDragging) { _, state, _ in
-                    state = true
-                }
+                .updating($isUserDragging) { _, state, _ in state = true }
                 .onChanged { value in
                     guard zoomedPages.isEmpty else { return }
                     let dx = value.translation.width
                     let dy = value.translation.height
-                    // Only engage horizontal cover slide when drag is primarily horizontal (or already engaged)
                     if activeRole == nil && dragX == 0 && abs(dy) > abs(dx) * 1.15 {
                         return
                     }
-                    // Cancel any in-flight tap animation immediately so finger always wins
                     animGeneration &+= 1
                     isProgrammaticAnimating = false
                     updateDrag(dx: dx, width: w)
@@ -832,8 +793,6 @@ private struct CoverReaderCanvas: View {
             including: zoomedPages.isEmpty ? .all : .none
         )
         .onChange(of: isUserDragging) { wasDragging, nowDragging in
-            // Safety net: if a system gesture (Home bar / Control Center) cancels DragGesture without onEnded,
-            // never leave the page stranded mid-screen!
             if wasDragging && !nowDragging {
                 let genSnapshot = animGeneration
                 DispatchQueue.main.async {
@@ -844,7 +803,7 @@ private struct CoverReaderCanvas: View {
                         dragX = 0
                     } completion: {
                         guard genSnapshot == animGeneration, !isProgrammaticAnimating else { return }
-                        commitSlotWithoutAnimation(currentSlot, notifyParent: false)
+                        commitSlot(currentSlot, notifyParent: false)
                     }
                 }
             }
@@ -852,14 +811,13 @@ private struct CoverReaderCanvas: View {
         .onChange(of: jumpToken) { _, newToken in
             guard newToken != lastJumpToken else { return }
             lastJumpToken = newToken
-            let target = targetVisualSlot(for: currentPage)
+            let target = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
             animateProgrammaticTransition(to: target, width: w)
         }
         .onChange(of: viewport) { _, _ in
-            // Snap cleanly if device rotates mid-transition
             if activeRole != nil || dragX != 0 {
                 animGeneration &+= 1
-                snapImmediately(to: currentSlot)
+                commitSlot(currentSlot, notifyParent: false)
             }
         }
         .environment(\.layoutDirection, .leftToRight)
@@ -886,22 +844,16 @@ private struct CoverReaderCanvas: View {
         .id(slot)
     }
 
-    private func nextForwardSlot(from slot: Int) -> Int? {
-        let candidate = mode.isRTL ? (slot - 1) : (slot + 1)
-        return (0..<spreadCount).contains(candidate) ? candidate : nil
-    }
-
-    private func prevBackwardSlot(from slot: Int) -> Int? {
-        let candidate = mode.isRTL ? (slot + 1) : (slot - 1)
+    private func adjacentSlot(from slot: Int, forward: Bool) -> Int? {
+        let step = (mode.isRTL ? -1 : 1) * (forward ? 1 : -1)
+        let candidate = slot + step
         return (0..<spreadCount).contains(candidate) ? candidate : nil
     }
 
     private func updateDrag(dx: CGFloat, width: CGFloat) {
-        // In LTR: dragging left (dx < 0) advances forward; dragging right (dx > 0) pulls previous page back over.
-        // In RTL: dragging right (dx > 0) advances forward; dragging left (dx < 0) pulls previous page back over.
         let isForwardDrag = mode.isRTL ? (dx > 0) : (dx < 0)
         if isForwardDrag {
-            if let next = nextForwardSlot(from: currentSlot) {
+            if let next = adjacentSlot(from: currentSlot, forward: true) {
                 activeRole = .turningCurrentAway(underneath: next)
                 dragX = mode.isRTL ? min(width, max(0, dx)) : max(-width, min(0, dx))
             } else {
@@ -909,7 +861,7 @@ private struct CoverReaderCanvas: View {
                 dragX = dx * 0.22
             }
         } else if dx != 0 {
-            if let prev = prevBackwardSlot(from: currentSlot) {
+            if let prev = adjacentSlot(from: currentSlot, forward: false) {
                 activeRole = .pullingPreviousOver(incoming: prev)
                 dragX = mode.isRTL ? max(-width, min(0, dx)) : min(width, max(0, dx))
             } else {
@@ -921,10 +873,7 @@ private struct CoverReaderCanvas: View {
 
     private func finishDrag(dx: CGFloat, predictedDx: CGFloat, width: CGFloat) {
         guard let role = activeRole else {
-            // Rubber-band boundary bounce back
-            withAnimation(.easeOut(duration: 0.18)) {
-                dragX = 0
-            }
+            withAnimation(.easeOut(duration: 0.18)) { dragX = 0 }
             return
         }
 
@@ -959,14 +908,14 @@ private struct CoverReaderCanvas: View {
                 dragX = endX
             } completion: {
                 guard gen == animGeneration else { return }
-                commitSlotWithoutAnimation(destSlot, notifyParent: true)
+                commitSlot(destSlot, notifyParent: true)
             }
         } else {
             withAnimation(.easeOut(duration: 0.18)) {
                 dragX = 0
             } completion: {
                 guard gen == animGeneration else { return }
-                commitSlotWithoutAnimation(currentSlot, notifyParent: false)
+                commitSlot(currentSlot, notifyParent: false)
             }
         }
     }
@@ -977,7 +926,6 @@ private struct CoverReaderCanvas: View {
         animGeneration &+= 1
         let gen = animGeneration
 
-        // If a previous transition was in flight, commit its destination cleanly so rapid taps glide smoothly!
         if let inFlight = activeRole {
             let settledSlot: Int = {
                 switch inFlight {
@@ -985,19 +933,12 @@ private struct CoverReaderCanvas: View {
                 case let .pullingPreviousOver(incoming): return incoming
                 }
             }()
-            var t = Transaction()
-            t.disablesAnimations = true
-            withTransaction(t) {
-                currentSlot = settledSlot
-                dragX = 0
-                activeRole = nil
-                isProgrammaticAnimating = false
-            }
+            commitSlot(settledSlot, notifyParent: false)
         }
 
         guard target != currentSlot else { return }
         if reduceMotion || abs(target - currentSlot) != 1 {
-            snapImmediately(to: target)
+            commitSlot(target, notifyParent: false)
             return
         }
 
@@ -1007,24 +948,19 @@ private struct CoverReaderCanvas: View {
         setupTx.disablesAnimations = true
         withTransaction(setupTx) {
             isProgrammaticAnimating = true
-            if isAdvancing {
-                activeRole = .turningCurrentAway(underneath: target)
-                dragX = 0
-            } else {
-                activeRole = .pullingPreviousOver(incoming: target)
-                dragX = 0
-            }
+            activeRole = isAdvancing ? .turningCurrentAway(underneath: target) : .pullingPreviousOver(incoming: target)
+            dragX = 0
         }
 
         withAnimation(.easeOut(duration: 0.22)) {
             dragX = endX
         } completion: {
             guard gen == animGeneration else { return }
-            commitSlotWithoutAnimation(target, notifyParent: false)
+            commitSlot(target, notifyParent: false)
         }
     }
 
-    private func commitSlotWithoutAnimation(_ slot: Int, notifyParent: Bool) {
+    private func commitSlot(_ slot: Int, notifyParent: Bool) {
         var tx = Transaction()
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -1034,25 +970,8 @@ private struct CoverReaderCanvas: View {
             isProgrammaticAnimating = false
         }
         if notifyParent {
-            let spread = readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: mode)
-            onSpreadChanged(spread)
+            onSpreadChanged(readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: mode))
         }
-    }
-
-    private func snapImmediately(to slot: Int) {
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            currentSlot = slot
-            dragX = 0
-            activeRole = nil
-            isProgrammaticAnimating = false
-        }
-    }
-
-    private func targetVisualSlot(for page: Int) -> Int {
-        let logical = readerLogicalSpreadIndex(for: page, totalPages: totalPages, mode: mode)
-        return readerVisualSlot(forLogicalSpread: logical, spreadCount: spreadCount, mode: mode)
     }
 }
 
@@ -1101,7 +1020,7 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
         for gr in pvc.gestureRecognizers where gr is UITapGestureRecognizer {
             gr.isEnabled = false
         }
-        let startSlot = context.coordinator.visualSlot(for: currentPage)
+        let startSlot = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
         context.coordinator.currentSlot = startSlot
         context.coordinator.lastJumpToken = jumpToken
         let initialVC = context.coordinator.makeHostController(forVisualSlot: startSlot)
@@ -1114,7 +1033,6 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
         coord.parent = self
         coord.updatePanEnabled(on: pvc)
 
-        // Only refresh visible controller's SwiftUI props when fitMode or tapZoneEnabled actually changed
         if coord.lastFitMode != fitMode || coord.lastTapZoneEnabled != tapZoneEnabled {
             coord.lastFitMode = fitMode
             coord.lastTapZoneEnabled = tapZoneEnabled
@@ -1125,7 +1043,7 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
 
         if coord.lastJumpToken != jumpToken {
             coord.lastJumpToken = jumpToken
-            let targetSlot = coord.visualSlot(for: currentPage)
+            let targetSlot = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
             coord.navigate(on: pvc, toVisualSlot: targetSlot)
         }
     }
@@ -1150,11 +1068,6 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
 
         private var spreadCount: Int {
             readerSpreadCount(totalPages: parent.totalPages, mode: parent.mode)
-        }
-
-        func visualSlot(for page: Int) -> Int {
-            let logical = readerLogicalSpreadIndex(for: page, totalPages: parent.totalPages, mode: parent.mode)
-            return readerVisualSlot(forLogicalSpread: logical, spreadCount: spreadCount, mode: parent.mode)
         }
 
         func makeRootView(forVisualSlot slot: Int) -> SpreadPageContentView {
@@ -1259,13 +1172,12 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
             zoomedPages.removeAll()
             updatePanEnabled(on: pageViewController)
             currentSlot = visible.visualSlot
-            let spread = readerSpread(atVisualSlot: visible.visualSlot, totalPages: parent.totalPages, mode: parent.mode)
-            parent.onSpreadChanged(spread)
+            parent.onSpreadChanged(readerSpread(atVisualSlot: visible.visualSlot, totalPages: parent.totalPages, mode: parent.mode))
         }
     }
 }
 
-// MARK: - Isolated Webtoon Scroll Canvas (Position-Safe)
+// MARK: - Isolated Webtoon Scroll Canvas (Position-Safe & Zero Cross-Page Invalidations)
 
 private struct WebtoonReaderCanvas: View {
     let window: ReaderPageWindow
@@ -1302,16 +1214,13 @@ private struct WebtoonReaderCanvas: View {
         ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(spacing: 4) {
                 ForEach(1...totalPages, id: \.self) { pageNum in
-                    let pageState = window.state(for: pageNum)
-                    let aspect = min(4.0, max(0.08, pageState.value?.aspectRatio ?? 0.72))
                     WebtoonPageView(
                         pageNumber: pageNum,
-                        state: pageState,
+                        slot: window.slot(for: pageNum),
+                        viewportWidth: viewport.width,
                         onRetry: { window.retry(page: pageNum) },
                         onTap: onToggleControls
                     )
-                    .frame(width: viewport.width)
-                    .aspectRatio(aspect, contentMode: .fit)
                     .id(pageNum)
                 }
             }
@@ -1333,8 +1242,7 @@ private struct WebtoonReaderCanvas: View {
             onVisiblePageChanged(newPage)
         }
         .onChange(of: jumpToken) { _, _ in
-            let target = min(max(1, currentPage), totalPages)
-            visiblePage = target
+            visiblePage = min(max(1, currentPage), totalPages)
         }
     }
 }
@@ -1343,7 +1251,7 @@ private struct WebtoonReaderCanvas: View {
 
 private struct ZoomablePageView: View {
     let pageNumber: Int
-    let state: LoadState<PageMedia>
+    let slot: PageSlotState
     let fitMode: FitMode
     let tapZoneEnabled: Bool
     let isActive: Bool
@@ -1364,6 +1272,7 @@ private struct ZoomablePageView: View {
     @State private var pendingSingleTapTask: Task<Void, Never>? = nil
 
     var body: some View {
+        let state = slot.state
         GeometryReader { geo in
             ZStack {
                 if let media = state.value {
@@ -1385,13 +1294,7 @@ private struct ZoomablePageView: View {
                                 .onEnded { _ in
                                     lastScale = scale
                                     if scale <= 1.02 {
-                                        withAnimation(.snappy(duration: 0.18)) {
-                                            scale = 1.0
-                                            lastScale = 1.0
-                                            offset = .zero
-                                            lastOffset = .zero
-                                        }
-                                        onZoomChanged(false)
+                                        resetZoom(animated: true)
                                     } else {
                                         onZoomChanged(true)
                                     }
@@ -1413,7 +1316,6 @@ private struct ZoomablePageView: View {
                                 },
                             including: scale > 1.02 ? .all : .none
                         )
-                        // Single tap recognizer ONLY — eliminates UIKit's ~300ms double-tap wait on edge flips!
                         .onTapGesture(count: 1) { location in
                             handleTap(at: location, in: geo.size)
                         }
@@ -1454,63 +1356,45 @@ private struct ZoomablePageView: View {
         }
         .onChange(of: isActive) { _, active in
             if !active && (scale > 1.02 || offset != .zero) {
-                scale = 1.0
-                lastScale = 1.0
-                offset = .zero
-                lastOffset = .zero
-                onZoomChanged(false)
+                resetZoom(animated: false)
             }
         }
         .onDisappear {
             pendingSingleTapTask?.cancel()
             pendingSingleTapTask = nil
             if scale > 1.02 {
-                scale = 1.0
-                lastScale = 1.0
-                offset = .zero
-                lastOffset = .zero
-                onZoomChanged(false)
+                resetZoom(animated: false)
             }
         }
         .accessibilityLabel("第 \(pageNumber) 页")
     }
 
+    private func edgeTapDirection(at location: CGPoint, in size: CGSize) -> Int? {
+        guard tapZoneEnabled && size.width > 0 else { return nil }
+        let totalWidth = size.width * CGFloat(max(1, slotCount))
+        let ratio = (CGFloat(slotIndex) * size.width + location.x) / totalWidth
+        if ratio < 0.28 { return -1 }
+        if ratio > 0.72 { return 1 }
+        return nil
+    }
+
     private func handleEdgeOrToggleTap(at location: CGPoint, in size: CGSize) {
-        if tapZoneEnabled && size.width > 0 {
-            let totalWidth = size.width * CGFloat(max(1, slotCount))
-            let ratio = (CGFloat(slotIndex) * size.width + location.x) / totalWidth
-            if ratio < 0.28 {
-                onTapLeft()
-                return
-            } else if ratio > 0.72 {
-                onTapRight()
-                return
-            }
+        switch edgeTapDirection(at: location, in: size) {
+        case -1: onTapLeft()
+        case 1: onTapRight()
+        default: onToggleControls()
         }
-        onToggleControls()
     }
 
     private func handleTap(at location: CGPoint, in size: CGSize) {
-        // 0ms immediate flip in edge zones when not zoomed
-        if tapZoneEnabled && scale <= 1.02 && size.width > 0 {
-            let totalWidth = size.width * CGFloat(max(1, slotCount))
-            let ratio = (CGFloat(slotIndex) * size.width + location.x) / totalWidth
-            if ratio < 0.28 {
-                pendingSingleTapTask?.cancel()
-                pendingSingleTapTask = nil
-                lastCenterTapAt = 0
-                onTapLeft()
-                return
-            } else if ratio > 0.72 {
-                pendingSingleTapTask?.cancel()
-                pendingSingleTapTask = nil
-                lastCenterTapAt = 0
-                onTapRight()
-                return
-            }
+        if scale <= 1.02, let dir = edgeTapDirection(at: location, in: size) {
+            pendingSingleTapTask?.cancel()
+            pendingSingleTapTask = nil
+            lastCenterTapAt = 0
+            if dir < 0 { onTapLeft() } else { onTapRight() }
+            return
         }
 
-        // Fast manual double-tap zoom vs single-tap HUD toggle in center / zoomed state
         let now = ProcessInfo.processInfo.systemUptime
         let dist = hypot(location.x - lastCenterTapPoint.x, location.y - lastCenterTapPoint.y)
         if now - lastCenterTapAt <= 0.23 && dist <= 56 {
@@ -1530,24 +1414,35 @@ private struct ZoomablePageView: View {
         }
     }
 
+    private func resetZoom(animated: Bool) {
+        let apply = {
+            scale = 1.0
+            lastScale = 1.0
+            offset = .zero
+            lastOffset = .zero
+        }
+        if animated {
+            withAnimation(.snappy(duration: 0.18), apply)
+        } else {
+            apply()
+        }
+        onZoomChanged(false)
+    }
+
     private func toggleDoubleTapZoom(at location: CGPoint, in size: CGSize) {
+        if scale > 1.05 {
+            resetZoom(animated: true)
+            return
+        }
         withAnimation(.snappy(duration: 0.2)) {
-            if scale > 1.05 {
-                scale = 1.0
-                lastScale = 1.0
-                offset = .zero
-                lastOffset = .zero
-                onZoomChanged(false)
-            } else {
-                let target: CGFloat = 2.4
-                scale = target
-                lastScale = target
-                let dx = (size.width / 2 - location.x) * (target - 1)
-                let dy = (size.height / 2 - location.y) * (target - 1)
-                offset = clampOffset(CGSize(width: dx, height: dy), scale: target, size: size)
-                lastOffset = offset
-                onZoomChanged(true)
-            }
+            let target: CGFloat = 2.4
+            scale = target
+            lastScale = target
+            let dx = (size.width / 2 - location.x) * (target - 1)
+            let dy = (size.height / 2 - location.y) * (target - 1)
+            offset = clampOffset(CGSize(width: dx, height: dy), scale: target, size: size)
+            lastOffset = offset
+            onZoomChanged(true)
         }
     }
 
@@ -1564,11 +1459,15 @@ private struct ZoomablePageView: View {
 
 private struct WebtoonPageView: View {
     let pageNumber: Int
-    let state: LoadState<PageMedia>
+    let slot: PageSlotState
+    let viewportWidth: CGFloat
     let onRetry: () -> Void
     let onTap: () -> Void
 
     var body: some View {
+        let state = slot.state
+        let aspect = min(4.0, max(0.08, state.value?.aspectRatio ?? 0.72))
+
         ZStack {
             if let media = state.value {
                 Image(uiImage: media.image)
@@ -1599,6 +1498,8 @@ private struct WebtoonPageView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: viewportWidth)
+        .aspectRatio(aspect, contentMode: .fit)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
     }

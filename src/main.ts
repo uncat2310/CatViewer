@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '2.1.7';
+const APP_VERSION = '2.1.8';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -187,7 +187,6 @@ let session: SessionSummary = {
   has_pass_hash: false,
   has_igneous: false,
   igneous_preview: '',
-  display_name: '',
   ex_status: 'none',
   ex_message: '',
 };
@@ -336,55 +335,107 @@ function dismissStatus() {
   document.querySelector('.status-toast')?.remove();
 }
 
+function patchArmedDestructiveInPlace(key: string | null, armed: boolean): boolean {
+  if (!key) return false;
+  if (key === 'reset-quota') {
+    if (view === 'settings') patchQuotaRowInPlace();
+    return true;
+  }
+  if (key === 'clear-history') {
+    const btn = document.querySelector<HTMLButtonElement>('[data-action="clear-history"]');
+    if (!btn) return false;
+    btn.classList.toggle('armed', armed);
+    const span = btn.querySelector('span');
+    if (span) span.textContent = armed ? '确认清空历史？' : '清空历史';
+    return true;
+  }
+  if (key === 'clear-cache') {
+    const btn = document.querySelector<HTMLButtonElement>('[data-action="clear-cache"]');
+    if (!btn) return false;
+    btn.classList.toggle('destructive', armed);
+    btn.classList.toggle('armed', armed);
+    btn.textContent = armed ? '确认清空？' : '清空缓存';
+    return true;
+  }
+  if (key.startsWith('del-')) {
+    const gid = key.slice(4);
+    const btn = document.querySelector<HTMLButtonElement>(
+      `.dl-slot-btn[data-action="delete-download"][data-gid="${gid}"]`,
+    );
+    if (!btn) return false;
+    btn.classList.toggle('armed', armed);
+    btn.setAttribute('aria-label', armed ? '再次点击确认删除' : '删除离线文件');
+    btn.title = armed ? '再次点击确认删除' : '删除';
+    btn.innerHTML = icon(armed ? 'check' : 'trash', 14);
+    return true;
+  }
+  return false;
+}
+
 function armDestructive(key: string) {
+  const prev = armedDestructive;
+  if (prev && prev !== key) patchArmedDestructiveInPlace(prev, false);
   armedDestructive = key;
+  if (!patchArmedDestructiveInPlace(key, true) && view !== 'reader') {
+    renderShell(false, false);
+  }
   if (armedTimer !== null) window.clearTimeout(armedTimer);
   armedTimer = window.setTimeout(() => {
     const expiredKey = armedDestructive;
     armedDestructive = null;
     armedTimer = null;
-    if (expiredKey === 'reset-quota' && view === 'settings') {
-      patchQuotaRowInPlace();
-    } else if (view !== 'reader') {
+    if (!patchArmedDestructiveInPlace(expiredKey, false) && view !== 'reader') {
       renderShell(false, false);
     }
   }, 4000);
 }
 
 function clearArmedDestructive() {
+  const prev = armedDestructive;
   armedDestructive = null;
   if (armedTimer !== null) {
     window.clearTimeout(armedTimer);
     armedTimer = null;
   }
+  if (prev) patchArmedDestructiveInPlace(prev, false);
 }
 
 function renderStatusToast() {
-  document.querySelector('.status-toast')?.remove();
-  if (!statusMessage) return;
-  const el = document.createElement('div');
-  el.className = 'status-toast';
-  el.setAttribute('role', 'status');
-  el.setAttribute('aria-live', 'polite');
-  el.setAttribute('aria-atomic', 'true');
-  el.innerHTML = `<span>${esc(statusMessage)}</span>${
-    statusAction
-      ? `<button type="button" class="status-toast-action">${esc(statusAction.label)}</button>`
-      : ''
-  }<button type="button" class="status-toast-close" aria-label="关闭提示">${icon('close', 13)}</button>`;
-  el.addEventListener('pointerenter', clearStatusTimer);
-  el.addEventListener('focusin', clearStatusTimer);
-  el.addEventListener('pointerleave', () => scheduleStatusDismiss(2500));
-  el.addEventListener('focusout', () => scheduleStatusDismiss(2500));
-  if (statusAction) {
-    const fn = statusAction.onClick;
-    el.querySelector('.status-toast-action')?.addEventListener('click', () => {
-      dismissStatus();
-      fn();
-    });
+  if (!statusMessage) {
+    document.querySelector('.status-toast')?.remove();
+    return;
   }
-  el.querySelector('.status-toast-close')?.addEventListener('click', dismissStatus);
-  document.body.appendChild(el);
+  let el = document.querySelector<HTMLDivElement>('.status-toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'status-toast';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.setAttribute('aria-atomic', 'true');
+    el.innerHTML = `<span class="status-toast-msg"></span><button type="button" class="status-toast-action" hidden></button><button type="button" class="status-toast-close" aria-label="关闭提示">${icon('close', 13)}</button>`;
+    el.addEventListener('pointerenter', clearStatusTimer);
+    el.addEventListener('focusin', clearStatusTimer);
+    el.addEventListener('pointerleave', () => scheduleStatusDismiss(2500));
+    el.addEventListener('focusout', () => scheduleStatusDismiss(2500));
+    el.querySelector('.status-toast-action')?.addEventListener('click', () => {
+      const fn = statusAction?.onClick;
+      dismissStatus();
+      fn?.();
+    });
+    el.querySelector('.status-toast-close')?.addEventListener('click', dismissStatus);
+    document.body.appendChild(el);
+  }
+  const msgEl = el.querySelector<HTMLSpanElement>('.status-toast-msg');
+  if (msgEl) msgEl.textContent = statusMessage;
+  const actBtn = el.querySelector<HTMLButtonElement>('.status-toast-action');
+  if (actBtn) {
+    if (statusAction) {
+      actBtn.textContent = statusAction.label;
+      actBtn.hidden = false;
+    } else {
+      actBtn.hidden = true;
+    }
+  }
 }
 
 function isReaderActive(): boolean {
@@ -402,14 +453,6 @@ function feedParam(s: Section): string {
   return 'front';
 }
 
-function syncWindowTitle() {
-  try {
-    void getCurrentWindow().setTitle('CatViewer Desktop');
-  } catch {
-    // ignore
-  }
-}
-
 function excludedCatMask(): number {
   let mask = 0;
   for (const bit of excludedCats) mask |= bit;
@@ -423,41 +466,47 @@ function restoreExcludedCatsFromMask(mask: number) {
   }
 }
 
-function saveCurrentTabState() {
+function saveTabState(forceFeed = false) {
   const scrollerTop = document.querySelector('#content-scroller')?.scrollTop ?? 0;
-  if (view === section) {
-    if (isFeedSection(section)) {
-      if (catalog) {
-        tabStates.set(tabKey(settings.site, section), {
-          catalog,
-          cursor,
-          page: currentPage,
-          pageHistory: new Map(pageHistory),
-          query,
-          excludedMask: excludedCatMask(),
-          favcat: section === 'cloud_favorites' ? cloudFavCat : null,
-          scrollTop: scrollerTop,
-        });
-      }
-    } else {
-      sectionScrolls.set(section, scrollerTop);
-    }
+  if (!forceFeed && view !== section) return;
+  if (isFeedSection(section)) {
+    if (!catalog) return;
+    tabStates.set(tabKey(settings.site, section), {
+      catalog,
+      cursor,
+      page: currentPage,
+      pageHistory: new Map(pageHistory),
+      query,
+      excludedMask: excludedCatMask(),
+      favcat: section === 'cloud_favorites' ? cloudFavCat : null,
+      scrollTop: scrollerTop,
+    });
+  } else {
+    sectionScrolls.set(section, scrollerTop);
   }
 }
 
-function persistLiveFeedState() {
-  if (!isFeedSection(section) || !catalog) return;
-  const scrollerTop = document.querySelector('#content-scroller')?.scrollTop ?? 0;
-  tabStates.set(tabKey(settings.site, section), {
-    catalog,
-    cursor,
-    page: currentPage,
-    pageHistory: new Map(pageHistory),
-    query,
-    excludedMask: excludedCatMask(),
-    favcat: section === 'cloud_favorites' ? cloudFavCat : null,
-    scrollTop: scrollerTop,
-  });
+function restoreTabState(site: Site, sec: Section): boolean {
+  const saved = tabStates.get(tabKey(site, sec));
+  if (!saved?.catalog) return false;
+  catalog = saved.catalog;
+  cursor = saved.cursor;
+  currentPage = saved.page;
+  pageHistory = new Map(saved.pageHistory);
+  query = saved.query;
+  restoreExcludedCatsFromMask(saved.excludedMask);
+  if (sec === 'cloud_favorites') cloudFavCat = saved.favcat;
+  savedScroll = saved.scrollTop;
+  return true;
+}
+
+function resetFeedState(sec: Section, clearQueryIfNonFront = false) {
+  catalog = null;
+  cursor = null;
+  currentPage = 1;
+  pageHistory = new Map();
+  if (sec === 'cloud_favorites') cloudFavCat = null;
+  if (clearQueryIfNonFront && sec !== 'front') query = '';
 }
 
 function estimateTotalPages(cat: Catalog | null): number | null {
@@ -497,20 +546,21 @@ function buildPageNumbers(current: number, total: number | null, hasNext: boolea
 }
 
 // ---------- Data Loaders (Zero-flicker deferred skeleton on fast cache hits) ----------
-async function loadCatalog(
-  nextCursor: string | null = null,
-  forceRefresh = false,
-  targetPage = 1,
+function recordCatalogCursors(data: Catalog) {
+  if (cursor) pageHistory.set(currentPage, cursor);
+  if (data.first) pageHistory.set(1, data.first);
+  if (data.previous && currentPage > 1) pageHistory.set(currentPage - 1, data.previous);
+  if (data.next) pageHistory.set(currentPage + 1, data.next);
+  saveTabState(true);
+}
+
+async function runWithDeferredSkeleton(
+  seq: number,
+  work: () => Promise<void>,
+  onErrorToast: (msg: string) => string | null,
+  animateOnDone: boolean,
 ) {
-  const seq = ++requestSeq;
   clearSkeletonTimer();
-  if (!isFeedSection(section)) section = 'front';
-  view = section;
-  cursor = nextCursor;
-  currentPage = Math.max(1, targetPage);
-  if (nextCursor === null && currentPage === 1) {
-    pageHistory = new Map();
-  }
   errorText = '';
   skeletonTimer = window.setTimeout(() => {
     if (seq === requestSeq && !isReaderActive()) {
@@ -519,43 +569,61 @@ async function loadCatalog(
     }
   }, 140);
   try {
-    const data = await api.catalog({
-      site: settings.site,
-      feed: feedParam(section),
-      query,
-      cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
-      favcat: section === 'cloud_favorites' ? cloudFavCat : null,
-      cursor: nextCursor,
-      forceRefresh,
-    });
-    if (seq !== requestSeq) return;
-    catalog = data;
-    if (data.fav_folders.length > 0) {
-      cloudFavSlotsCache = data.fav_folders.map((f) => ({
-        slot: f.slot,
-        name: f.name,
-        color: f.color,
-      }));
-    }
-    cursor = data.current_url || nextCursor;
-    if (cursor) pageHistory.set(currentPage, cursor);
-    if (data.first) pageHistory.set(1, data.first);
-    if (data.previous && currentPage > 1) pageHistory.set(currentPage - 1, data.previous);
-    if (data.next) pageHistory.set(currentPage + 1, data.next);
-    persistLiveFeedState();
+    await work();
   } catch (e) {
     if (seq !== requestSeq) return;
     errorText = errMsg(e);
-    if (catalog) {
-      showStatus(`翻页或刷新失败：${errorText}`);
-    }
+    const toast = onErrorToast(errorText);
+    if (toast) showStatus(toast);
   } finally {
     if (seq === requestSeq) {
       clearSkeletonTimer();
       loading = false;
-      if (!isReaderActive()) renderShell(false, true);
+      if (!isReaderActive()) renderShell(false, animateOnDone);
     }
   }
+}
+
+async function loadCatalog(
+  nextCursor: string | null = null,
+  forceRefresh = false,
+  targetPage = 1,
+) {
+  const seq = ++requestSeq;
+  if (!isFeedSection(section)) section = 'front';
+  view = section;
+  cursor = nextCursor;
+  currentPage = Math.max(1, targetPage);
+  if (nextCursor === null && currentPage === 1) {
+    pageHistory = new Map();
+  }
+  await runWithDeferredSkeleton(
+    seq,
+    async () => {
+      const data = await api.catalog({
+        site: settings.site,
+        feed: feedParam(section),
+        query,
+        cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
+        favcat: section === 'cloud_favorites' ? cloudFavCat : null,
+        cursor: nextCursor,
+        forceRefresh,
+      });
+      if (seq !== requestSeq) return;
+      catalog = data;
+      if (data.fav_folders.length > 0) {
+        cloudFavSlotsCache = data.fav_folders.map((f) => ({
+          slot: f.slot,
+          name: f.name,
+          color: f.color,
+        }));
+      }
+      cursor = data.current_url || nextCursor;
+      recordCatalogCursors(data);
+    },
+    (msg) => (catalog ? `翻页或刷新失败：${msg}` : null),
+    true,
+  );
 }
 
 async function goToCatalogPage(rawTarget: number) {
@@ -588,92 +656,56 @@ async function goToCatalogPage(rawTarget: number) {
   }
 
   const seq = ++requestSeq;
-  clearSkeletonTimer();
-  errorText = '';
-  skeletonTimer = window.setTimeout(() => {
-    if (seq === requestSeq && !isReaderActive()) {
-      loading = true;
-      renderShell(false, false);
-    }
-  }, 140);
-
-  try {
-    const res = await api.catalogJump({
-      site: settings.site,
-      feed: feedParam(section),
-      query,
-      cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
-      favcat: section === 'cloud_favorites' ? cloudFavCat : null,
-      startCursor: cursor ?? catalog.current_url,
-      startPage: currentPage,
-      targetPage,
-      totalPages,
-      lastUrl: catalog.last,
-    });
-    if (seq !== requestSeq) return;
-    catalog = res.catalog;
-    currentPage = Math.max(1, res.actual_page);
-    cursor = res.catalog.current_url || cursor;
-    for (const [p, u] of res.discovered) {
-      if (p >= 1 && u) pageHistory.set(p, u);
-    }
-    if (cursor) pageHistory.set(currentPage, cursor);
-    if (res.catalog.first) pageHistory.set(1, res.catalog.first);
-    if (res.catalog.previous && currentPage > 1) pageHistory.set(currentPage - 1, res.catalog.previous);
-    if (res.catalog.next) pageHistory.set(currentPage + 1, res.catalog.next);
-    persistLiveFeedState();
-    if (res.approximate) {
-      showStatus(`已定位至第 ${currentPage} 页附近`);
-    }
-  } catch (e) {
-    if (seq !== requestSeq) return;
-    errorText = errMsg(e);
-    if (catalog) {
-      showStatus(`翻页或刷新失败：${errorText}`);
-    }
-  } finally {
-    if (seq === requestSeq) {
-      clearSkeletonTimer();
-      loading = false;
-      if (!isReaderActive()) renderShell(false, true);
-    }
-  }
+  const curCat = catalog;
+  await runWithDeferredSkeleton(
+    seq,
+    async () => {
+      const res = await api.catalogJump({
+        site: settings.site,
+        feed: feedParam(section),
+        query,
+        cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
+        favcat: section === 'cloud_favorites' ? cloudFavCat : null,
+        startCursor: cursor ?? curCat.current_url,
+        startPage: currentPage,
+        targetPage,
+        totalPages,
+        lastUrl: curCat.last,
+      });
+      if (seq !== requestSeq) return;
+      catalog = res.catalog;
+      currentPage = Math.max(1, res.actual_page);
+      cursor = res.catalog.current_url || cursor;
+      for (const [p, u] of res.discovered) {
+        if (p >= 1 && u) pageHistory.set(p, u);
+      }
+      recordCatalogCursors(res.catalog);
+      if (res.approximate) showStatus(`已定位至第 ${currentPage} 页附近`);
+    },
+    (msg) => (catalog ? `翻页或刷新失败：${msg}` : null),
+    true,
+  );
 }
 
 async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
   const seq = ++requestSeq;
-  clearSkeletonTimer();
   if (view !== 'detail' && view !== 'reader') {
-    saveCurrentTabState();
+    saveTabState();
     savedScroll = document.querySelector('#content-scroller')?.scrollTop ?? 0;
   }
   detailUrl = url;
   if (overviewPage === 0) detail = null;
   view = 'detail';
-  errorText = '';
-  skeletonTimer = window.setTimeout(() => {
-    if (seq === requestSeq && !isReaderActive()) {
-      loading = true;
-      renderShell(false, false);
-    }
-  }, 140);
-  try {
-    const data = await api.detail(url, overviewPage, forceRefresh);
-    if (seq !== requestSeq) return;
-    detail = data;
-  } catch (e) {
-    if (seq !== requestSeq) return;
-    errorText = errMsg(e);
-    if (detail) {
-      showStatus(`加载画廊预览失败：${errorText}`);
-    }
-  } finally {
-    if (seq === requestSeq) {
-      clearSkeletonTimer();
-      loading = false;
-      if (!isReaderActive()) renderShell(false, overviewPage === 0);
-    }
-  }
+  await runWithDeferredSkeleton(
+    seq,
+    async () => {
+      const data = await api.detail(url, overviewPage, forceRefresh);
+      if (seq !== requestSeq) return;
+      detail = data;
+    },
+    (msg) => (detail ? `加载画廊预览失败：${msg}` : null),
+    overviewPage === 0,
+  );
 }
 
 function applyTheme(theme: AppSettings['theme'], resolvedOverride?: 'light' | 'dark') {
@@ -791,7 +823,7 @@ async function shareGallery(gallery: Gallery, urlOnly = false) {
 }
 
 function openOfflineReader(item: DownloadItem, returnTo: 'downloads' | 'list' = 'downloads') {
-  saveCurrentTabState();
+  saveTabState();
   savedScroll = document.querySelector('#content-scroller')?.scrollTop ?? savedScroll;
   const entry = entries.get(item.gallery.url);
   const startPage = entry && entry.page > 0 && entry.page <= item.total ? entry.page : 1;
@@ -862,23 +894,84 @@ function filterPopoverBodyHtml(): string {
     </div>`;
 }
 
+function addBounded(set: Set<string>, key: string, max: number) {
+  if (set.size > max) {
+    const first = set.values().next().value;
+    if (first !== undefined) set.delete(first);
+  }
+  set.add(key);
+}
+
+function syncCountBadge(parent: Element | null, cls: string, count: number) {
+  if (!parent) return;
+  const existing = parent.querySelector(`.${cls}`);
+  if (count > 0) {
+    if (existing) existing.textContent = String(count);
+    else {
+      const badge = document.createElement('span');
+      badge.className = cls;
+      badge.textContent = String(count);
+      parent.appendChild(badge);
+    }
+  } else {
+    existing?.remove();
+  }
+}
+
+function requireLoginFor(feature: string): boolean {
+  if (session.logged_in) return true;
+  showStatus(`${feature}需要先登录 E-Hentai 账号`, {
+    label: '前往登录',
+    onClick: () => openSettingsPage(),
+  });
+  return false;
+}
+
+function renderSegmentedGroup(
+  ariaLabel: string,
+  attr: string,
+  activeVal: string,
+  items: ReadonlyArray<readonly [string, string]>,
+): string {
+  return `<div class="segmented" role="group" aria-label="${ariaLabel}">${items
+    .map(([v, label]) => {
+      const on = activeVal === v;
+      return `<button type="button" class="seg-btn${on ? ' active' : ''}" aria-pressed="${on}" ${attr}="${v}">${label}</button>`;
+    })
+    .join('')}</div>`;
+}
+
+function renderProgressBlock(
+  prefix: 'update' | 'archive',
+  ariaLabel: string,
+  ev: { stage: string; downloaded: number; total: number; percent: number; message: string } | null,
+  fallbackMsg: string,
+  doneStage: string,
+): string {
+  const pct = ev?.percent ?? 0;
+  const nums =
+    ev && ev.total > 0
+      ? `${formatBytes(ev.downloaded)} / ${formatBytes(ev.total)} (${pct}%)`
+      : prefix === 'archive'
+        ? ev && ev.downloaded > 0
+          ? formatBytes(ev.downloaded)
+          : ''
+        : `${pct}%`;
+  return `<div class="update-progress-head">
+      <strong id="${prefix}-progress-msg">${esc(ev?.message || fallbackMsg)}</strong>
+      <span id="${prefix}-progress-nums">${esc(nums)}</span>
+    </div>
+    <div class="progress-bar" role="progressbar" aria-label="${ariaLabel}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+      <div id="${prefix}-progress-fill" class="progress-bar-fill${ev?.stage === doneStage ? ' done' : ''}" style="width:${pct}%"></div>
+    </div>`;
+}
+
 function syncFilterTriggerBadge() {
   const btn = document.querySelector<HTMLButtonElement>('#filter-trigger-btn');
   if (!btn) return;
   const count = excludedCats.size;
   btn.classList.toggle('has-badge', count > 0);
-  const existing = btn.querySelector('.icon-badge-dot');
-  if (count > 0) {
-    if (existing) existing.textContent = String(count);
-    else {
-      const dot = document.createElement('span');
-      dot.className = 'icon-badge-dot';
-      dot.textContent = String(count);
-      btn.appendChild(dot);
-    }
-  } else {
-    existing?.remove();
-  }
+  syncCountBadge(btn, 'icon-badge-dot', count);
 }
 
 function positionFilterPopoverFallback(pop: HTMLDivElement) {
@@ -977,7 +1070,11 @@ function hideFilterPopoverIfOpen() {
 }
 
 // ---------- View Renderers ----------
-function renderCards(items: Gallery[], eagerCount = 16, removableHistory = false): string {
+function renderCards(
+  items: Gallery[],
+  eagerCount = 16,
+  removableMode: false | 'history' | 'cloud-fav' = false,
+): string {
   for (const g of items) indexGallery(g);
   return `<div class="gallery-grid">${items
     .map((item, idx) => {
@@ -1005,13 +1102,103 @@ function renderCards(items: Gallery[], eagerCount = 16, removableHistory = false
           </span>
         </span>
       </button>`;
-      if (!removableHistory) return cardBtn;
+      if (!removableMode) return cardBtn;
+      const isCloud = removableMode === 'cloud-fav';
+      const dataAttr = isCloud
+        ? `data-remove-cloud-fav="${esc(item.url)}"`
+        : `data-remove-history="${esc(item.url)}"`;
+      const actionLabel = isCloud ? '移出云端收藏' : '移出阅读历史';
       return `<div class="gallery-card-wrap">
         ${cardBtn}
-        <button type="button" class="card-remove-btn" data-remove-history="${esc(item.url)}" aria-label="从阅读历史移除 ${esc(item.title)}" title="移出阅读历史">${icon('close', 13)}</button>
+        <button type="button" class="card-remove-btn" ${dataAttr} aria-label="${actionLabel} ${esc(item.title)}" title="${actionLabel}">${icon('close', 13)}</button>
       </div>`;
     })
     .join('')}</div>`;
+}
+
+const READER_MODE_OPTIONS: ReadonlyArray<readonly [AppSettings['reader_mode'], string]> = [
+  ['single', '单页'], ['double-rtl', '双页 · 日漫'], ['double-ltr', '双页 · 左至右'], ['webtoon', '条漫长图'],
+];
+const FIT_MODE_OPTIONS: ReadonlyArray<readonly [AppSettings['fit_mode'], string]> = [
+  ['contain', '适应窗口'], ['width', '适应宽度'], ['original', '原始尺寸'],
+];
+const META_TTL_OPTIONS: ReadonlyArray<readonly [number, string]> = [
+  [5, '5 分钟'], [15, '15 分钟（推荐）'], [30, '30 分钟'], [60, '60 分钟'],
+];
+const DISK_CAP_OPTIONS: ReadonlyArray<readonly [number, string]> = [
+  [256, '256 MB'], [512, '512 MB'], [1024, '1 GB（推荐）'], [2048, '2 GB'], [4096, '4 GB'],
+];
+const MEM_CAP_OPTIONS: ReadonlyArray<readonly [number, string]> = [
+  [64, '64 MB（省内存）'], [96, '96 MB（推荐）'], [192, '192 MB（流畅）'],
+];
+
+function renderSelectOptions<T extends string | number>(
+  opts: ReadonlyArray<readonly [T, string]>,
+  current: T,
+): string {
+  return opts
+    .map(([v, label]) => `<option value="${v}"${current === v ? ' selected' : ''}>${label}</option>`)
+    .join('');
+}
+
+function renderWinControls(btnClass: 'win-btn' | 'reader-hud-btn'): string {
+  return `<button type="button" class="${btnClass}" data-action="win-min" aria-label="最小化窗口" title="最小化">${icon('winMin', 13)}</button>
+    <button type="button" class="${btnClass}" data-action="win-max" aria-label="${winMaximized ? '向下还原窗口' : '最大化窗口'}" title="${winMaximized ? '向下还原' : '最大化'}">${icon(winMaximized ? 'winRestore' : 'winMax', 13)}</button>
+    <button type="button" class="${btnClass} close" data-action="win-close" aria-label="关闭窗口" title="关闭">${icon('winClose', 13)}</button>`;
+}
+
+function renderFavTabSwitch(active: 'cloud_favorites' | 'favorites'): string {
+  const isCloud = active === 'cloud_favorites';
+  return `<div class="segmented" role="tablist" aria-label="收藏来源">
+    <button type="button" role="tab" aria-selected="${isCloud}" class="seg-btn${isCloud ? ' active' : ''}" data-fav-tab="cloud_favorites">云端收藏</button>
+    <button type="button" role="tab" aria-selected="${!isCloud}" class="seg-btn${!isCloud ? ' active' : ''}" data-fav-tab="favorites">本地收藏</button>
+  </div>`;
+}
+
+function formatCacheMeter(): { nums: string; diskPct: number } {
+  const limitBytes = Math.max(1, settings.cache_limit_mb) * 1024 * 1024;
+  const diskPct = Math.min(100, Math.round((cacheStatsData.disk_bytes / limitBytes) * 100));
+  const capLabel =
+    settings.cache_limit_mb >= 1024
+      ? `${(settings.cache_limit_mb / 1024).toFixed(0)} GB`
+      : `${settings.cache_limit_mb} MB`;
+  return {
+    diskPct,
+    nums: `磁盘 ${formatBytes(cacheStatsData.disk_bytes)} / ${capLabel}（${cacheStatsData.disk_files} 项） · 内存 ${formatBytes(cacheStatsData.memory_bytes)} / ${settings.mem_cache_mb} MB`,
+  };
+}
+
+function renderPaginationBar(opts: {
+  ariaLabel: string;
+  page: number;
+  totalPages: number | null;
+  hasPrev: boolean;
+  hasNext: boolean;
+  canLast: boolean;
+  firstAttrs: string;
+  prevAttrs: string;
+  nextAttrs: string;
+  lastAttrs: string;
+  pageAttrs: (n: number) => string;
+  extraHtml?: string;
+}): string {
+  const numbers = buildPageNumbers(opts.page, opts.totalPages, opts.hasNext);
+  const numButtons = numbers
+    .map((item) => {
+      if (item === '...') return `<span class="page-ellipsis" aria-hidden="true">…</span>`;
+      const isCur = item === opts.page;
+      return `<button type="button" class="page-btn${isCur ? ' active' : ''}" ${opts.pageAttrs(item)}${isCur ? ' aria-current="page"' : ''}>${item}</button>`;
+    })
+    .join('');
+
+  return `<nav class="pagination" aria-label="${opts.ariaLabel}">
+    <button type="button" class="page-btn" ${opts.firstAttrs}${opts.page <= 1 ? ' disabled' : ''} title="回到首页">${icon('first', 14)}<span>首页</span></button>
+    <button type="button" class="page-btn icon-only" ${opts.prevAttrs}${!opts.hasPrev ? ' disabled' : ''} aria-label="上一页" title="上一页">${icon('left', 15)}</button>
+    ${numButtons}
+    <button type="button" class="page-btn icon-only" ${opts.nextAttrs}${!opts.hasNext ? ' disabled' : ''} aria-label="下一页" title="下一页">${icon('right', 15)}</button>
+    <button type="button" class="page-btn" ${opts.lastAttrs}${!opts.canLast ? ' disabled' : ''} title="前往尾页"><span>尾页</span>${icon('last', 14)}</button>
+    ${opts.extraHtml ?? ''}
+  </nav>`;
 }
 
 function renderPagination(): string {
@@ -1021,30 +1208,26 @@ function renderPagination(): string {
   const totalPages = estimateTotalPages(catalog);
   if (!hasPrev && !hasNext && currentPage <= 1) return '';
 
-  const numbers = buildPageNumbers(currentPage, totalPages, hasNext);
-  const numButtons = numbers
-    .map((item) => {
-      if (item === '...') return `<span class="page-ellipsis" aria-hidden="true">…</span>`;
-      const isCur = item === currentPage;
-      return `<button type="button" class="page-btn${isCur ? ' active' : ''}" data-page-go="${item}"${isCur ? ' aria-current="page"' : ''}>${item}</button>`;
-    })
-    .join('');
-
   const canLast = Boolean(catalog.last) && hasNext && (totalPages === null || currentPage < totalPages);
-
-  return `<nav class="pagination" aria-label="画廊分页">
-    <button type="button" class="page-btn" data-action="page-first-cat"${currentPage <= 1 ? ' disabled' : ''} title="回到首页">${icon('first', 14)}<span>首页</span></button>
-    <button type="button" class="page-btn icon-only" data-action="page-prev-cat"${!hasPrev ? ' disabled' : ''} aria-label="上一页" title="上一页">${icon('left', 15)}</button>
-    ${numButtons}
-    <button type="button" class="page-btn icon-only" data-action="page-next-cat"${!hasNext ? ' disabled' : ''} aria-label="下一页" title="下一页">${icon('right', 15)}</button>
-    <button type="button" class="page-btn" data-action="page-last-cat"${!canLast ? ' disabled' : ''} title="前往尾页"><span>尾页</span>${icon('last', 14)}</button>
-    <form id="page-jump-form" class="page-jump-form">
+  return renderPaginationBar({
+    ariaLabel: '画廊分页',
+    page: currentPage,
+    totalPages,
+    hasPrev,
+    hasNext,
+    canLast,
+    firstAttrs: 'data-action="page-first-cat"',
+    prevAttrs: 'data-action="page-prev-cat"',
+    nextAttrs: 'data-action="page-next-cat"',
+    lastAttrs: 'data-action="page-last-cat"',
+    pageAttrs: (n) => `data-page-go="${n}"`,
+    extraHtml: `<form id="page-jump-form" class="page-jump-form">
       <label class="page-jump-label" for="page-jump-input">跳至</label>
       <input id="page-jump-input" class="page-jump-input" name="page" type="number" min="1"${totalPages ? ` max="${totalPages}"` : ''} value="${currentPage}" aria-label="输入目标页码" />
       ${totalPages ? `<span class="page-jump-label">/ ${totalPages}</span>` : ''}
       <button type="submit" class="page-jump-go">前往</button>
-    </form>
-  </nav>`;
+    </form>`,
+  });
 }
 
 function renderCatalogView(): string {
@@ -1060,13 +1243,7 @@ function renderCatalogView(): string {
     );
   }
 
-  const favSwitch =
-    section === 'cloud_favorites'
-      ? `<div class="segmented" role="tablist" aria-label="收藏来源">
-          <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-fav-tab="cloud_favorites">云端收藏</button>
-          <button type="button" role="tab" aria-selected="false" class="seg-btn" data-fav-tab="favorites">本地收藏</button>
-        </div>`
-      : '';
+  const favSwitch = section === 'cloud_favorites' ? renderFavTabSwitch('cloud_favorites') : '';
 
   const showStrip = Boolean(favSwitch || pills.length > 0);
   const stripHtml = showStrip
@@ -1127,7 +1304,7 @@ function renderCatalogView(): string {
     </div>`;
   }
 
-  return `${stripHtml}${folderBarHtml}${renderCards(catalog.galleries)}${renderPagination()}`;
+  return `${stripHtml}${folderBarHtml}${renderCards(catalog.galleries, 16, section === 'cloud_favorites' ? 'cloud-fav' : false)}${renderPagination()}`;
 }
 
 function renderDetailView(): string {
@@ -1266,22 +1443,20 @@ let localHistoryPage = 1;
 
 function renderLocalPagination(kind: 'favorites' | 'history', page: number, totalPages: number): string {
   if (totalPages <= 1) return '';
-  const numbers = buildPageNumbers(page, totalPages, page < totalPages);
-  const numButtons = numbers
-    .map((item) => {
-      if (item === '...') return `<span class="page-ellipsis" aria-hidden="true">…</span>`;
-      const isCur = item === page;
-      return `<button type="button" class="page-btn${isCur ? ' active' : ''}" data-local-kind="${kind}" data-local-page="${item}"${isCur ? ' aria-current="page"' : ''}>${item}</button>`;
-    })
-    .join('');
-
-  return `<nav class="pagination" aria-label="本地列表分页">
-    <button type="button" class="page-btn" data-local-kind="${kind}" data-local-page="1"${page <= 1 ? ' disabled' : ''} title="回到首页">${icon('first', 14)}<span>首页</span></button>
-    <button type="button" class="page-btn icon-only" data-local-kind="${kind}" data-local-page="${Math.max(1, page - 1)}"${page <= 1 ? ' disabled' : ''} aria-label="上一页" title="上一页">${icon('left', 15)}</button>
-    ${numButtons}
-    <button type="button" class="page-btn icon-only" data-local-kind="${kind}" data-local-page="${Math.min(totalPages, page + 1)}"${page >= totalPages ? ' disabled' : ''} aria-label="下一页" title="下一页">${icon('right', 15)}</button>
-    <button type="button" class="page-btn" data-local-kind="${kind}" data-local-page="${totalPages}"${page >= totalPages ? ' disabled' : ''} title="前往尾页"><span>尾页</span>${icon('last', 14)}</button>
-  </nav>`;
+  const attrs = (p: number) => `data-local-kind="${kind}" data-local-page="${p}"`;
+  return renderPaginationBar({
+    ariaLabel: '本地列表分页',
+    page,
+    totalPages,
+    hasPrev: page > 1,
+    hasNext: page < totalPages,
+    canLast: page < totalPages,
+    firstAttrs: attrs(1),
+    prevAttrs: attrs(Math.max(1, page - 1)),
+    nextAttrs: attrs(Math.min(totalPages, page + 1)),
+    lastAttrs: attrs(totalPages),
+    pageAttrs: attrs,
+  });
 }
 
 function renderLocalCollection(kind: 'favorites' | 'history'): string {
@@ -1301,10 +1476,7 @@ function renderLocalCollection(kind: 'favorites' | 'history'): string {
   const stripHtml =
     kind === 'favorites'
       ? `<div class="view-strip">
-          <div class="segmented" role="tablist" aria-label="收藏来源">
-            <button type="button" role="tab" aria-selected="false" class="seg-btn" data-fav-tab="cloud_favorites">云端收藏</button>
-            <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-fav-tab="favorites">本地收藏</button>
-          </div>
+          ${renderFavTabSwitch('favorites')}
           <span class="view-strip-meta">共 ${list.length.toLocaleString()} 部${pageHint}</span>
         </div>`
       : list.length > 0
@@ -1323,7 +1495,7 @@ function renderLocalCollection(kind: 'favorites' | 'history'): string {
       <button type="button" class="btn prominent" data-nav="front">浏览首页画廊</button>
     </div>`;
   }
-  return `${stripHtml}${renderCards(pageSlice.map((e) => e.gallery), 16, kind === 'history')}${renderLocalPagination(kind, page, totalPages)}`;
+  return `${stripHtml}${renderCards(pageSlice.map((e) => e.gallery), 16, kind === 'history' ? 'history' : false)}${renderLocalPagination(kind, page, totalPages)}`;
 }
 
 const DL_STATUS_MAP: Record<string, string> = {
@@ -1484,22 +1656,14 @@ function renderSettingsView(): string {
               <span class="row-title">外观主题</span>
               <span class="row-desc">跟随 Windows 系统或固定浅色 / 深色</span>
             </div>
-            <div class="segmented" role="group" aria-label="外观主题">
-              <button type="button" class="seg-btn ${settings.theme === 'system' ? 'active' : ''}" aria-pressed="${settings.theme === 'system'}" data-theme-choice="system">跟随系统</button>
-              <button type="button" class="seg-btn ${settings.theme === 'light' ? 'active' : ''}" aria-pressed="${settings.theme === 'light'}" data-theme-choice="light">浅色</button>
-              <button type="button" class="seg-btn ${settings.theme === 'dark' ? 'active' : ''}" aria-pressed="${settings.theme === 'dark'}" data-theme-choice="dark">深色</button>
-            </div>
+            ${renderSegmentedGroup('外观主题', 'data-theme-choice', settings.theme, [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']])}
           </div>
           <div class="inset-row">
             <div class="row-copy">
               <span class="row-title">图片画质与原图保护</span>
               <span class="row-desc" id="quality-desc">${esc(imageQualityDesc(settings.image_quality))}</span>
             </div>
-            <div class="segmented" role="group" aria-label="图片画质">
-              <button type="button" class="seg-btn ${settings.image_quality === 'standard' ? 'active' : ''}" aria-pressed="${settings.image_quality === 'standard'}" data-quality-choice="standard">标准</button>
-              <button type="button" class="seg-btn ${settings.image_quality === 'prefer_original' ? 'active' : ''}" aria-pressed="${settings.image_quality === 'prefer_original'}" data-quality-choice="prefer_original">优先原图</button>
-              <button type="button" class="seg-btn ${settings.image_quality === 'strict_original' ? 'active' : ''}" aria-pressed="${settings.image_quality === 'strict_original'}" data-quality-choice="strict_original">严格原图</button>
-            </div>
+            ${renderSegmentedGroup('图片画质', 'data-quality-choice', settings.image_quality, [['standard', '标准'], ['prefer_original', '优先原图'], ['strict_original', '严格原图']])}
           </div>
           <div class="inset-row">
             <div class="row-copy">
@@ -1507,17 +1671,8 @@ function renderSettingsView(): string {
               <span class="row-desc">阅读器顶部胶囊内也可随时切换</span>
             </div>
             <div class="actions">
-              <select id="s-reader-mode" name="reader_mode" class="ui-select w-md">
-                <option value="single" ${settings.reader_mode === 'single' ? 'selected' : ''}>单页</option>
-                <option value="double-rtl" ${settings.reader_mode === 'double-rtl' ? 'selected' : ''}>双页 · 日漫</option>
-                <option value="double-ltr" ${settings.reader_mode === 'double-ltr' ? 'selected' : ''}>双页 · 左至右</option>
-                <option value="webtoon" ${settings.reader_mode === 'webtoon' ? 'selected' : ''}>条漫长图</option>
-              </select>
-              <select id="s-fit-mode" name="fit_mode" class="ui-select w-sm">
-                <option value="contain" ${settings.fit_mode === 'contain' ? 'selected' : ''}>适应窗口</option>
-                <option value="width" ${settings.fit_mode === 'width' ? 'selected' : ''}>适应宽度</option>
-                <option value="original" ${settings.fit_mode === 'original' ? 'selected' : ''}>原始尺寸</option>
-              </select>
+              <select id="s-reader-mode" name="reader_mode" class="ui-select w-md">${renderSelectOptions(READER_MODE_OPTIONS, settings.reader_mode)}</select>
+              <select id="s-fit-mode" name="fit_mode" class="ui-select w-sm">${renderSelectOptions(FIT_MODE_OPTIONS, settings.fit_mode)}</select>
             </div>
           </div>
           <div class="inset-row">
@@ -1538,36 +1693,21 @@ function renderSettingsView(): string {
               <label class="row-title" for="s-meta-ttl">列表与详情缓存</label>
               <span class="row-desc">减少重复请求，点顶部刷新可强制拉取最新</span>
             </div>
-            <select id="s-meta-ttl" name="meta_cache_minutes" class="ui-select w-md">
-              <option value="5" ${settings.meta_cache_minutes === 5 ? 'selected' : ''}>5 分钟</option>
-              <option value="15" ${settings.meta_cache_minutes === 15 ? 'selected' : ''}>15 分钟（推荐）</option>
-              <option value="30" ${settings.meta_cache_minutes === 30 ? 'selected' : ''}>30 分钟</option>
-              <option value="60" ${settings.meta_cache_minutes === 60 ? 'selected' : ''}>60 分钟</option>
-            </select>
+            <select id="s-meta-ttl" name="meta_cache_minutes" class="ui-select w-md">${renderSelectOptions(META_TTL_OPTIONS, settings.meta_cache_minutes)}</select>
           </div>
           <div class="inset-row">
             <div class="row-copy">
               <label class="row-title" for="s-disk-cap">磁盘缓存上限</label>
               <span class="row-desc">超限时自动 LRU 清理，不影响离线下载</span>
             </div>
-            <select id="s-disk-cap" name="cache_limit_mb" class="ui-select w-md">
-              <option value="256" ${settings.cache_limit_mb === 256 ? 'selected' : ''}>256 MB</option>
-              <option value="512" ${settings.cache_limit_mb === 512 ? 'selected' : ''}>512 MB</option>
-              <option value="1024" ${settings.cache_limit_mb === 1024 ? 'selected' : ''}>1 GB（推荐）</option>
-              <option value="2048" ${settings.cache_limit_mb === 2048 ? 'selected' : ''}>2 GB</option>
-              <option value="4096" ${settings.cache_limit_mb === 4096 ? 'selected' : ''}>4 GB</option>
-            </select>
+            <select id="s-disk-cap" name="cache_limit_mb" class="ui-select w-md">${renderSelectOptions(DISK_CAP_OPTIONS, settings.cache_limit_mb)}</select>
           </div>
           <div class="inset-row">
             <div class="row-copy">
               <label class="row-title" for="s-mem-cap">内存缓存上限</label>
               <span class="row-desc">封面与阅读页热缓存，二次访问即开</span>
             </div>
-            <select id="s-mem-cap" name="mem_cache_mb" class="ui-select w-md">
-              <option value="64" ${settings.mem_cache_mb === 64 ? 'selected' : ''}>64 MB（省内存）</option>
-              <option value="96" ${settings.mem_cache_mb === 96 ? 'selected' : ''}>96 MB（推荐）</option>
-              <option value="192" ${settings.mem_cache_mb === 192 ? 'selected' : ''}>192 MB（流畅）</option>
-            </select>
+            <select id="s-mem-cap" name="mem_cache_mb" class="ui-select w-md">${renderSelectOptions(MEM_CAP_OPTIONS, settings.mem_cache_mb)}</select>
           </div>
           <div class="inset-row">
             <div class="row-copy">
@@ -1580,12 +1720,11 @@ function renderSettingsView(): string {
             </div>
           </div>
           ${(() => {
-            const limitBytes = Math.max(1, settings.cache_limit_mb) * 1024 * 1024;
-            const diskPct = Math.min(100, Math.round((cacheStatsData.disk_bytes / limitBytes) * 100));
+            const { nums, diskPct } = formatCacheMeter();
             return `<div class="inset-row column">
               <div class="cache-meter-head">
                 <span class="row-title">缓存占用</span>
-                <span id="cache-meter-nums" class="cache-meter-nums">磁盘 ${formatBytes(cacheStatsData.disk_bytes)} / ${settings.cache_limit_mb >= 1024 ? `${(settings.cache_limit_mb / 1024).toFixed(0)} GB` : `${settings.cache_limit_mb} MB`}（${cacheStatsData.disk_files} 项） · 内存 ${formatBytes(cacheStatsData.memory_bytes)} / ${settings.mem_cache_mb} MB</span>
+                <span id="cache-meter-nums" class="cache-meter-nums">${nums}</span>
               </div>
               <div id="cache-meter-bar" class="progress-bar" role="progressbar" aria-label="磁盘缓存占比" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${diskPct}">
                 <div id="cache-meter-fill" class="progress-bar-fill" style="width:${diskPct}%"></div>
@@ -1634,20 +1773,7 @@ function renderSettingsView(): string {
 
       let updateBand = '';
       if (updateInstalling) {
-        const pct = updateProgress?.percent ?? 0;
-        const nums =
-          updateProgress && updateProgress.total > 0
-            ? `${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)} (${pct}%)`
-            : `${pct}%`;
-        updateBand = `<div class="sync-band">
-          <div class="update-progress-head">
-            <strong id="update-progress-msg">${esc(updateProgress?.message || '正在准备下载…')}</strong>
-            <span id="update-progress-nums">${esc(nums)}</span>
-          </div>
-          <div class="progress-bar" role="progressbar" aria-label="更新下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
-            <div id="update-progress-fill" class="progress-bar-fill${updateProgress?.stage === 'installing' ? ' done' : ''}" style="width:${pct}%"></div>
-          </div>
-        </div>`;
+        updateBand = `<div class="sync-band">${renderProgressBlock('update', '更新下载进度', updateProgress, '正在准备下载…', 'installing')}</div>`;
       } else if (updateError) {
         updateBand = `<div class="sync-band">
           <div class="update-err-row">
@@ -1672,10 +1798,7 @@ function renderSettingsView(): string {
               <span class="row-title">启动时自动检测更新</span>
               <span class="row-desc">后台静默查询 GitHub 新版本，不影响启动速度</span>
             </div>
-            <div class="segmented" role="group" aria-label="启动时自动检测更新">
-              <button type="button" class="seg-btn ${settings.auto_check_updates ? 'active' : ''}" aria-pressed="${settings.auto_check_updates}" data-auto-update="true">开启</button>
-              <button type="button" class="seg-btn ${!settings.auto_check_updates ? 'active' : ''}" aria-pressed="${!settings.auto_check_updates}" data-auto-update="false">关闭</button>
-            </div>
+            ${renderSegmentedGroup('启动时自动检测更新', 'data-auto-update', String(settings.auto_check_updates), [['true', '开启'], ['false', '关闭']])}
           </div>
           <div class="inset-row">
             <div class="row-copy">
@@ -1776,12 +1899,16 @@ function toggleSidebarInPlace() {
   if (btn) btn.setAttribute('aria-expanded', String(!sidebarCollapsed));
 }
 
-function syncSiteUiInPlace() {
-  document.querySelectorAll<HTMLButtonElement>('[data-site]').forEach((el) => {
-    const active = el.dataset.site === settings.site;
+function syncSegmented(attr: string, activeVal: string) {
+  document.querySelectorAll<HTMLButtonElement>(`[${attr}]`).forEach((el) => {
+    const active = el.getAttribute(attr) === activeVal;
     el.classList.toggle('active', active);
     el.setAttribute('aria-pressed', String(active));
   });
+}
+
+function syncSiteUiInPlace() {
+  syncSegmented('data-site', settings.site);
 }
 
 function syncThemeUiInPlace() {
@@ -1792,11 +1919,7 @@ function syncThemeUiInPlace() {
     btn.title = tm.title;
     btn.innerHTML = icon(tm.iconName, 15);
   }
-  document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]').forEach((el) => {
-    const active = el.dataset.themeChoice === settings.theme;
-    el.classList.toggle('active', active);
-    el.setAttribute('aria-pressed', String(active));
-  });
+  syncSegmented('data-theme-choice', settings.theme);
 }
 
 function syncWindowControlsInPlace() {
@@ -1810,20 +1933,7 @@ function syncWindowControlsInPlace() {
 
 function syncSidebarDownloadBadge() {
   const activeCount = [...downloads.values()].filter((d) => d.status === 'downloading').length;
-  const navBtn = document.querySelector<HTMLButtonElement>('.nav-item[data-nav="downloads"]');
-  if (!navBtn) return;
-  const existing = navBtn.querySelector('.nav-count');
-  if (activeCount > 0) {
-    if (existing) existing.textContent = String(activeCount);
-    else {
-      const badge = document.createElement('span');
-      badge.className = 'nav-count';
-      badge.textContent = String(activeCount);
-      navBtn.appendChild(badge);
-    }
-  } else {
-    existing?.remove();
-  }
+  syncCountBadge(document.querySelector('.nav-item[data-nav="downloads"]'), 'nav-count', activeCount);
 }
 
 function syncSidebarUpdateDot() {
@@ -1843,28 +1953,33 @@ function syncSidebarUpdateDot() {
 }
 
 function syncAutoUpdateUiInPlace() {
-  document.querySelectorAll<HTMLButtonElement>('[data-auto-update]').forEach((el) => {
-    const active = (el.dataset.autoUpdate === 'true') === settings.auto_check_updates;
-    el.classList.toggle('active', active);
-    el.setAttribute('aria-pressed', String(active));
-  });
+  syncSegmented('data-auto-update', String(settings.auto_check_updates));
 }
 
-function patchUpdateProgressInPlace(ev: UpdateProgressEvent) {
-  const fill = document.querySelector<HTMLDivElement>('#update-progress-fill');
-  const msg = document.querySelector<HTMLElement>('#update-progress-msg');
-  const nums = document.querySelector<HTMLElement>('#update-progress-nums');
+function patchProgressInPlace(
+  prefix: 'update' | 'archive',
+  ev: { stage: string; downloaded: number; total: number; percent: number; message: string },
+  doneStage: string,
+  onMissing: () => void,
+) {
+  const fill = document.querySelector<HTMLDivElement>(`#${prefix}-progress-fill`);
+  const msg = document.querySelector<HTMLElement>(`#${prefix}-progress-msg`);
+  const nums = document.querySelector<HTMLElement>(`#${prefix}-progress-nums`);
   if (!fill || !msg || !nums) {
-    if (view === 'settings') renderShell(false, false);
+    onMissing();
     return;
   }
   fill.style.width = `${ev.percent}%`;
-  fill.classList.toggle('done', ev.stage === 'installing');
+  fill.classList.toggle('done', ev.stage === doneStage);
   msg.textContent = ev.message;
   nums.textContent =
     ev.total > 0
       ? `${formatBytes(ev.downloaded)} / ${formatBytes(ev.total)} (${ev.percent}%)`
-      : `${ev.percent}%`;
+      : prefix === 'archive'
+        ? ev.downloaded > 0
+          ? formatBytes(ev.downloaded)
+          : ''
+        : `${ev.percent}%`;
 }
 
 async function runUpdateCheck(silent = false) {
@@ -1950,58 +2065,74 @@ function defaultCloudFavSlots(): CloudFavSlot[] {
   }));
 }
 
-function ensureCloudFavDialog(): HTMLDialogElement {
-  let dialog = document.querySelector<HTMLDialogElement>('#cloud-fav-modal');
+function ensureModalDialog(opts: {
+  id: string;
+  titleId: string;
+  isBusy: () => boolean;
+  onClose: () => HTMLElement | null;
+  setup: (dialog: HTMLDialogElement) => void;
+}): HTMLDialogElement {
+  let dialog = document.querySelector<HTMLDialogElement>(`#${opts.id}`);
   if (!dialog) {
     dialog = document.createElement('dialog');
-    dialog.id = 'cloud-fav-modal';
+    dialog.id = opts.id;
     dialog.setAttribute('closedby', 'any');
-    dialog.setAttribute('aria-labelledby', 'cloud-fav-title');
+    dialog.setAttribute('aria-labelledby', opts.titleId);
     document.body.appendChild(dialog);
-
     dialog.addEventListener('cancel', (e) => {
-      if (cloudFavDialog?.saving) e.preventDefault();
+      if (opts.isBusy()) e.preventDefault();
     });
-
     dialog.addEventListener('close', () => {
-      const opener = cloudFavDialog?.opener ?? null;
-      cloudFavDialog = null;
+      const opener = opts.onClose();
       if (opener && opener.isConnected) opener.focus({ preventScroll: true });
     });
-
-    attachDialogBackdropFallback(dialog, () => !cloudFavDialog?.saving);
-
-    dialog.addEventListener('click', (e) => {
-      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
-      if (!btn || !cloudFavDialog || cloudFavDialog.saving) return;
-      if (btn.dataset.favSlotPick !== undefined) {
-        cloudFavDialog.selectedSlot = Number(btn.dataset.favSlotPick);
-        cloudFavDialog.userPickedSlot = true;
-        dialog!.querySelectorAll<HTMLButtonElement>('[data-fav-slot-pick]').forEach((el) => {
-          const on = Number(el.dataset.favSlotPick) === cloudFavDialog!.selectedSlot;
-          el.classList.toggle('selected', on);
-          el.setAttribute('aria-checked', String(on));
-        });
-        return;
-      }
-      if (btn.dataset.favAction === 'close') {
-        dialog!.close();
-        return;
-      }
-      if (btn.dataset.favAction === 'remove') {
-        void submitCloudFavUpdate(true);
-      }
-    });
-
-    dialog.addEventListener('submit', (e) => {
-      e.preventDefault();
-      if (!cloudFavDialog || cloudFavDialog.saving) return;
-      const input = dialog!.querySelector<HTMLInputElement>('#cloud-fav-note');
-      if (input) cloudFavDialog.note = input.value;
-      void submitCloudFavUpdate(false);
-    });
+    attachDialogBackdropFallback(dialog, () => !opts.isBusy());
+    opts.setup(dialog);
   }
   return dialog;
+}
+
+function ensureCloudFavDialog(): HTMLDialogElement {
+  return ensureModalDialog({
+    id: 'cloud-fav-modal',
+    titleId: 'cloud-fav-title',
+    isBusy: () => Boolean(cloudFavDialog?.saving),
+    onClose: () => {
+      const opener = cloudFavDialog?.opener ?? null;
+      cloudFavDialog = null;
+      return opener;
+    },
+    setup: (dialog) => {
+      dialog.addEventListener('click', (e) => {
+        const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
+        if (!btn || !cloudFavDialog || cloudFavDialog.saving) return;
+        if (btn.dataset.favSlotPick !== undefined) {
+          cloudFavDialog.selectedSlot = Number(btn.dataset.favSlotPick);
+          cloudFavDialog.userPickedSlot = true;
+          dialog.querySelectorAll<HTMLButtonElement>('[data-fav-slot-pick]').forEach((el) => {
+            const on = Number(el.dataset.favSlotPick) === cloudFavDialog!.selectedSlot;
+            el.classList.toggle('selected', on);
+            el.setAttribute('aria-checked', String(on));
+          });
+          return;
+        }
+        if (btn.dataset.favAction === 'close') {
+          dialog.close();
+          return;
+        }
+        if (btn.dataset.favAction === 'remove') {
+          void submitCloudFavUpdate(true);
+        }
+      });
+      dialog.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (!cloudFavDialog || cloudFavDialog.saving) return;
+        const input = dialog.querySelector<HTMLInputElement>('#cloud-fav-note');
+        if (input) cloudFavDialog.note = input.value;
+        void submitCloudFavUpdate(false);
+      });
+    },
+  });
 }
 
 function renderCloudFavDialogBody() {
@@ -2010,7 +2141,11 @@ function renderCloudFavDialogBody() {
   const st = cloudFavDialog;
   dialog.setAttribute('closedby', st.saving ? 'none' : 'any');
   const slots = st.options?.slots ?? defaultCloudFavSlots();
-  const isFavorited = st.options?.current_slot !== null && st.options?.current_slot !== undefined;
+  const detailKnownFav =
+    detail && detail.gallery.url === st.url && detail.cloud_fav_slot !== null;
+  const isFavorited = st.options
+    ? st.options.current_slot !== null && st.options.current_slot !== undefined
+    : Boolean(detailKnownFav || view === 'cloud_favorites');
 
   dialog.innerHTML = `<h1 id="cloud-fav-title">云端收藏</h1>
     <p class="row-desc modal-subtitle" title="${esc(st.title)}">${esc(st.title)}</p>
@@ -2053,13 +2188,7 @@ async function openCloudFavModal(
   title: string,
   opener: HTMLElement | null = null,
 ) {
-  if (!session.logged_in) {
-    showStatus('云端收藏需要先登录 E-Hentai 账号', {
-      label: '前往登录',
-      onClick: () => openSettingsPage(),
-    });
-    return;
-  }
+  if (!requireLoginFor('云端收藏')) return;
   const seq = ++cloudFavSeq;
   const preSlot = detail && detail.gallery.url === galleryUrl && detail.cloud_fav_slot !== null
     ? detail.cloud_fav_slot
@@ -2162,11 +2291,7 @@ function imageQualityDesc(q: AppSettings['image_quality']): string {
 }
 
 function syncQualityUiInPlace() {
-  document.querySelectorAll<HTMLButtonElement>('[data-quality-choice]').forEach((el) => {
-    const active = el.dataset.qualityChoice === settings.image_quality;
-    el.classList.toggle('active', active);
-    el.setAttribute('aria-pressed', String(active));
-  });
+  syncSegmented('data-quality-choice', settings.image_quality);
   const desc = document.querySelector<HTMLElement>('#quality-desc');
   if (desc) desc.textContent = imageQualityDesc(settings.image_quality);
 }
@@ -2227,13 +2352,12 @@ function patchQuotaRowInPlace() {
 }
 
 function patchCacheMeterInPlace() {
-  const nums = document.querySelector<HTMLElement>('#cache-meter-nums');
+  const numsEl = document.querySelector<HTMLElement>('#cache-meter-nums');
   const fill = document.querySelector<HTMLDivElement>('#cache-meter-fill');
   const bar = document.querySelector<HTMLDivElement>('#cache-meter-bar');
-  if (!nums || !fill || !bar) return;
-  const limitBytes = Math.max(1, settings.cache_limit_mb) * 1024 * 1024;
-  const diskPct = Math.min(100, Math.round((cacheStatsData.disk_bytes / limitBytes) * 100));
-  nums.textContent = `磁盘 ${formatBytes(cacheStatsData.disk_bytes)} / ${settings.cache_limit_mb >= 1024 ? `${(settings.cache_limit_mb / 1024).toFixed(0)} GB` : `${settings.cache_limit_mb} MB`}（${cacheStatsData.disk_files} 项） · 内存 ${formatBytes(cacheStatsData.memory_bytes)} / ${settings.mem_cache_mb} MB`;
+  if (!numsEl || !fill || !bar) return;
+  const { nums, diskPct } = formatCacheMeter();
+  numsEl.textContent = nums;
   fill.style.width = `${diskPct}%`;
   bar.setAttribute('aria-valuenow', String(diskPct));
 }
@@ -2270,69 +2394,40 @@ async function refreshImageQuota(silent = false) {
 }
 
 function ensureArchiveDialog(): HTMLDialogElement {
-  let dialog = document.querySelector<HTMLDialogElement>('#archive-modal');
-  if (!dialog) {
-    dialog = document.createElement('dialog');
-    dialog.id = 'archive-modal';
-    dialog.setAttribute('closedby', 'any');
-    dialog.setAttribute('aria-labelledby', 'archive-modal-title');
-    document.body.appendChild(dialog);
-
-    dialog.addEventListener('cancel', (e) => {
-      if (archiveDialog?.downloading) e.preventDefault();
-    });
-
-    dialog.addEventListener('close', () => {
+  return ensureModalDialog({
+    id: 'archive-modal',
+    titleId: 'archive-modal-title',
+    isBusy: () => Boolean(archiveDialog?.downloading),
+    onClose: () => {
       const opener = archiveDialog?.opener ?? null;
       archiveDialog = null;
-      if (opener && opener.isConnected) opener.focus({ preventScroll: true });
-    });
-
-    attachDialogBackdropFallback(dialog, () => !archiveDialog?.downloading);
-
-    dialog.addEventListener('click', (e) => {
-      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
-      if (!btn || !archiveDialog) return;
-      if (btn.dataset.archiveAction === 'close' && !archiveDialog.downloading) {
-        dialog!.close();
-        return;
-      }
-      if (btn.dataset.archiveAction === 'retry' && !archiveDialog.loading) {
-        void openArchiveModal(
-          archiveDialog.url,
-          archiveDialog.gid,
-          archiveDialog.title,
-          archiveDialog.archiverUrl,
-          archiveDialog.opener,
-        );
-        return;
-      }
-      if (btn.dataset.archiveDltype && !archiveDialog.downloading && archiveDialog.info) {
-        const opt = archiveDialog.info.options.find((o) => o.dltype === btn.dataset.archiveDltype);
-        if (opt) void runArchiveDownload(opt);
-      }
-    });
-  }
-  return dialog;
-}
-
-function patchArchiveProgressInPlace(ev: ArchiveProgressEvent) {
-  const fill = document.querySelector<HTMLDivElement>('#archive-progress-fill');
-  const msg = document.querySelector<HTMLElement>('#archive-progress-msg');
-  const nums = document.querySelector<HTMLElement>('#archive-progress-nums');
-  if (!fill || !msg || !nums) {
-    renderArchiveDialogBody();
-    return;
-  }
-  fill.style.width = `${ev.percent}%`;
-  fill.classList.toggle('done', ev.stage === 'done');
-  msg.textContent = ev.message;
-  nums.textContent =
-    ev.total > 0
-      ? `${formatBytes(ev.downloaded)} / ${formatBytes(ev.total)} (${ev.percent}%)`
-      : ev.downloaded > 0
-        ? formatBytes(ev.downloaded)
-        : '';
+      return opener;
+    },
+    setup: (dialog) => {
+      dialog.addEventListener('click', (e) => {
+        const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
+        if (!btn || !archiveDialog) return;
+        if (btn.dataset.archiveAction === 'close' && !archiveDialog.downloading) {
+          dialog.close();
+          return;
+        }
+        if (btn.dataset.archiveAction === 'retry' && !archiveDialog.loading) {
+          void openArchiveModal(
+            archiveDialog.url,
+            archiveDialog.gid,
+            archiveDialog.title,
+            archiveDialog.archiverUrl,
+            archiveDialog.opener,
+          );
+          return;
+        }
+        if (btn.dataset.archiveDltype && !archiveDialog.downloading && archiveDialog.info) {
+          const opt = archiveDialog.info.options.find((o) => o.dltype === btn.dataset.archiveDltype);
+          if (opt) void runArchiveDownload(opt);
+        }
+      });
+    },
+  });
 }
 
 function renderArchiveDialogBody() {
@@ -2343,22 +2438,8 @@ function renderArchiveDialogBody() {
 
   let bodyHtml = '';
   if (st.downloading) {
-    const p = st.progress;
-    const pct = p?.percent ?? 0;
-    const nums =
-      p && p.total > 0
-        ? `${formatBytes(p.downloaded)} / ${formatBytes(p.total)} (${pct}%)`
-        : p && p.downloaded > 0
-          ? formatBytes(p.downloaded)
-          : '';
     bodyHtml = `<div class="modal-progress">
-      <div class="update-progress-head">
-        <strong id="archive-progress-msg">${esc(p?.message || '正在向 E-Hentai 申请官方归档…')}</strong>
-        <span id="archive-progress-nums">${esc(nums)}</span>
-      </div>
-      <div class="progress-bar" role="progressbar" aria-label="官方归档下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
-        <div id="archive-progress-fill" class="progress-bar-fill${p?.stage === 'done' ? ' done' : ''}" style="width:${pct}%"></div>
-      </div>
+      ${renderProgressBlock('archive', '官方归档下载进度', st.progress, '正在向 E-Hentai 申请官方归档…', 'done')}
       <p class="row-desc">直接由 E-Hentai 官方归档服务器高速流式写入本地 ZIP，请勿关闭窗口。</p>
     </div>`;
   } else if (st.loading) {
@@ -2410,13 +2491,7 @@ async function openArchiveModal(
   archiverUrl: string | null = null,
   opener: HTMLElement | null = null,
 ) {
-  if (!session.logged_in) {
-    showStatus('官方原图归档需要先登录 E-Hentai 账号', {
-      label: '前往登录',
-      onClick: () => openSettingsPage(),
-    });
-    return;
-  }
+  if (!requireLoginFor('官方原图归档')) return;
   const seq = ++archiveSeq;
   archiveDialog = {
     url: galleryUrl,
@@ -2493,7 +2568,6 @@ async function runArchiveDownload(opt: { dltype: string; dlcheck: string; label:
 
 function renderShell(restoreScroll = false, animate = false) {
   stopReaderTimers();
-  syncWindowTitle();
   ensureFilterPopover();
 
   const activeDownloads = [...downloads.values()].filter((d) => d.status === 'downloading').length;
@@ -2546,8 +2620,6 @@ function renderShell(restoreScroll = false, animate = false) {
         <span class="account-gear" aria-hidden="true">${icon('gear', 15)}${updateInfo?.has_update ? '<span class="update-dot"></span>' : ''}</span>
       </button>
 
-      <div class="sidebar-site-wrap">${siteSegmented}</div>
-
       <div class="sidebar-group">
         <div class="sidebar-group-title">发现</div>
         ${DISCOVER_ITEMS.map(renderNavBtn).join('')}
@@ -2592,11 +2664,7 @@ function renderShell(restoreScroll = false, animate = false) {
         }
         <button type="button" class="icon-btn" data-action="cycle-theme" aria-label="${esc(tm.label)}" title="${esc(tm.title)}">${icon(tm.iconName, 15)}</button>
         <span class="toolbar-divider" aria-hidden="true"></span>
-        <div class="win-controls">
-          <button type="button" class="win-btn" data-action="win-min" aria-label="最小化窗口" title="最小化">${icon('winMin', 13)}</button>
-          <button type="button" class="win-btn" data-action="win-max" aria-label="${winMaximized ? '向下还原窗口' : '最大化窗口'}" title="${winMaximized ? '向下还原' : '最大化'}">${icon(winMaximized ? 'winRestore' : 'winMax', 13)}</button>
-          <button type="button" class="win-btn close" data-action="win-close" aria-label="关闭窗口" title="关闭">${icon('winClose', 13)}</button>
-        </div>
+        <div class="win-controls">${renderWinControls('win-btn')}</div>
       </div>`;
 
   let shell = document.querySelector<HTMLDivElement>('.app-shell');
@@ -2643,7 +2711,6 @@ function renderShell(restoreScroll = false, animate = false) {
     else if (animate && !loading) scroller.scrollTop = 0;
   }
   wireDialogFallbacks();
-  renderStatusToast();
 }
 
 // ---------- Detached Clear-Glass Multi-Mode Reader ----------
@@ -2710,13 +2777,9 @@ function predecodeUpcoming(galleryUrl: string, current: number, total: number) {
   for (let offset = 1; offset <= count; offset++) {
     const p = current + offset;
     if (p > total) break;
-    const url = pageSrc(galleryUrl, p, total, undefined, true);
+    const url = pageSrc(galleryUrl, p, total);
     if (predecodedUrls.has(url)) continue;
-    predecodedUrls.add(url);
-    if (predecodedUrls.size > 40) {
-      const first = predecodedUrls.values().next().value;
-      if (first) predecodedUrls.delete(first);
-    }
+    addBounded(predecodedUrls, url, 40);
     const img = new Image();
     img.decoding = 'async';
     img.src = url;
@@ -2750,11 +2813,16 @@ function startReaderCachePoll() {
     if (view !== 'reader' || !detail) return;
     try {
       const list = await api.cachedPages(detail.gallery.url, detail.total);
+      if (view !== 'reader' || !detail) return;
       readerCachedCount = list.length;
       const textEl = document.querySelector('#reader-cache-text');
       const dotEl = document.querySelector('#reader-cache-dot');
       if (textEl) textEl.textContent = `${readerCachedCount}/${detail.total}`;
       if (dotEl) dotEl.classList.toggle('ready', readerCachedCount >= detail.total);
+      if (readerCachedCount >= detail.total && readerCacheTimer) {
+        window.clearInterval(readerCacheTimer);
+        readerCacheTimer = null;
+      }
     } catch {
       // ignore
     }
@@ -2788,28 +2856,15 @@ function mountReaderDom() {
 
       <div class="reader-hud-right">
         <div class="glass-capsule">
-          <select id="reader-mode-sel" name="reader_mode" class="reader-select" aria-label="阅读模式">
-            <option value="single" ${settings.reader_mode === 'single' ? 'selected' : ''}>单页</option>
-            <option value="double-rtl" ${settings.reader_mode === 'double-rtl' ? 'selected' : ''}>双页 · 日漫</option>
-            <option value="double-ltr" ${settings.reader_mode === 'double-ltr' ? 'selected' : ''}>双页 · 左至右</option>
-            <option value="webtoon" ${settings.reader_mode === 'webtoon' ? 'selected' : ''}>条漫长图</option>
-          </select>
+          <select id="reader-mode-sel" name="reader_mode" class="reader-select" aria-label="阅读模式">${renderSelectOptions(READER_MODE_OPTIONS, settings.reader_mode)}</select>
           <span class="capsule-sep" aria-hidden="true"></span>
-          <select id="reader-fit-sel" name="fit_mode" class="reader-select" aria-label="缩放模式">
-            <option value="contain" ${settings.fit_mode === 'contain' ? 'selected' : ''}>适应窗口</option>
-            <option value="width" ${settings.fit_mode === 'width' ? 'selected' : ''}>适应宽度</option>
-            <option value="original" ${settings.fit_mode === 'original' ? 'selected' : ''}>原始尺寸</option>
-          </select>
+          <select id="reader-fit-sel" name="fit_mode" class="reader-select" aria-label="缩放模式">${renderSelectOptions(FIT_MODE_OPTIONS, settings.fit_mode)}</select>
           <span class="capsule-sep" aria-hidden="true"></span>
           <button type="button" class="reader-hud-btn" data-action="reload-page" aria-label="换源重载当前页" title="换源重载 (R)">${icon('refresh', 14)}</button>
           <button type="button" class="reader-hud-btn" data-action="toggle-fullscreen" aria-label="切换全屏" title="全屏 (F)">${icon('expand', 14)}</button>
         </div>
 
-        <div class="glass-capsule" id="reader-win-capsule"${readerFullscreen ? ' style="display:none"' : ''}>
-          <button type="button" class="reader-hud-btn" data-action="win-min" aria-label="最小化窗口" title="最小化">${icon('winMin', 13)}</button>
-          <button type="button" class="reader-hud-btn" data-action="win-max" aria-label="${winMaximized ? '向下还原窗口' : '最大化窗口'}" title="${winMaximized ? '向下还原' : '最大化'}">${icon(winMaximized ? 'winRestore' : 'winMax', 13)}</button>
-          <button type="button" class="reader-hud-btn close" data-action="win-close" aria-label="关闭窗口" title="关闭">${icon('winClose', 13)}</button>
-        </div>
+        <div class="glass-capsule" id="reader-win-capsule"${readerFullscreen ? ' style="display:none"' : ''}>${renderWinControls('reader-hud-btn')}</div>
       </div>
     </div>
 
@@ -2832,7 +2887,6 @@ function mountReaderDom() {
       </div>
     </div>
   </div>`;
-  renderStatusToast();
 }
 
 function openReaderInlineJump() {
@@ -2969,37 +3023,33 @@ function loadWebtoonSlotImage(
   slot.appendChild(img);
 }
 
-function reloadReaderPage(pageNum: number) {
+function reloadReaderPages(pages: number[], label: string) {
   if (!detail) return;
-  pageReloadNonces.set(pageNum, Date.now());
+  const now = Date.now();
+  for (const p of pages) pageReloadNonces.set(p, now);
   if (settings.reader_mode === 'webtoon') {
-    const slot = document.querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${pageNum}"]`);
-    if (slot) {
-      loadWebtoonSlotImage(slot, detail.gallery.url, pageNum, detail.total);
-    }
+    const p = pages[0];
+    const slot = document.querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${p}"]`);
+    if (slot) loadWebtoonSlotImage(slot, detail.gallery.url, p, detail.total);
   } else {
     updateReaderStage();
   }
-  showStatus(`正在为第 ${pageNum} 页切换 H@H 节点重新加载…`);
+  showStatus(`正在为${label}切换 H@H 节点重新加载…`);
+}
+
+function reloadReaderPage(pageNum: number) {
+  reloadReaderPages([pageNum], `第 ${pageNum} 页`);
 }
 
 function reloadActiveReaderSpread() {
   if (!detail) return;
-  const pages = readerSpreadPages(readerPage, detail.total, settings.reader_mode);
-  const now = Date.now();
-  for (const p of pages) {
-    pageReloadNonces.set(p, now);
-  }
-  if (settings.reader_mode === 'webtoon') {
-    const slot = document.querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${readerPage}"]`);
-    if (slot) {
-      loadWebtoonSlotImage(slot, detail.gallery.url, readerPage, detail.total);
-    }
-  } else {
-    updateReaderStage();
-  }
-  const label = pages.length > 1 ? `第 ${Math.min(...pages)}–${Math.max(...pages)} 页` : `第 ${pages[0]} 页`;
-  showStatus(`正在为${label}切换 H@H 节点重新加载…`);
+  const pages =
+    settings.reader_mode === 'webtoon'
+      ? [readerPage]
+      : readerSpreadPages(readerPage, detail.total, settings.reader_mode);
+  const label =
+    pages.length > 1 ? `第 ${Math.min(...pages)}–${Math.max(...pages)} 页` : `第 ${pages[0]} 页`;
+  reloadReaderPages(pages, label);
 }
 
 function updateReaderStage() {
@@ -3020,7 +3070,6 @@ function updateReaderStage() {
 
   updateReaderHud();
   saveReadProgress(d.gallery, readerPage, d.total);
-  predecodeUpcoming(d.gallery.url, readerSpreadStart(readerPage, d.total, mode), d.total);
 
   if (mode === 'webtoon') {
     stage.classList.add('webtoon-mode');
@@ -3064,21 +3113,28 @@ function updateReaderStage() {
       if (scrollRaf !== null) return;
       scrollRaf = window.requestAnimationFrame(() => {
         scrollRaf = null;
-        if (view !== 'reader' || settings.reader_mode !== 'webtoon' || !detail) return;
+        if (view !== 'reader' || settings.reader_mode !== 'webtoon' || !detail || !slots.length) return;
         const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 8;
         let detected = readerPage;
         if (atBottom) {
           detected = d.total;
         } else {
           const anchorY = stage.scrollTop + Math.min(180, stage.clientHeight * 0.25);
-          for (const slot of slots) {
-            const top = slot.offsetTop;
-            const bottom = top + slot.offsetHeight;
-            if (bottom > anchorY) {
-              detected = Number(slot.dataset.page) || detected;
-              break;
+          // O(log N) binary search for the first slot whose bottom extends past anchorY
+          let lo = 0;
+          let hi = slots.length - 1;
+          let idx = hi;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const slot = slots[mid];
+            if (slot.offsetTop + slot.offsetHeight > anchorY) {
+              idx = mid;
+              hi = mid - 1;
+            } else {
+              lo = mid + 1;
             }
           }
+          detected = Number(slots[idx]?.dataset.page) || detected;
         }
         if (detected !== readerPage) {
           readerPage = detected;
@@ -3096,6 +3152,7 @@ function updateReaderStage() {
         scrollRaf = null;
       }
     };
+    predecodeUpcoming(d.gallery.url, readerPage, d.total);
     return;
   }
 
@@ -3109,6 +3166,7 @@ function updateReaderStage() {
     spread.appendChild(makeReaderImageNode(d.gallery.url, p, d.total));
   }
   stage.appendChild(spread);
+  predecodeUpcoming(d.gallery.url, readerSpreadStart(readerPage, d.total, mode), d.total);
 }
 
 function jumpReaderTo(page: number) {
@@ -3197,7 +3255,7 @@ function navigateToSection(nextSec: Section) {
   }
   ++requestSeq;
   clearSkeletonTimer();
-  saveCurrentTabState();
+  saveTabState();
   section = nextSec;
   view = nextSec;
   settingsNotice = null;
@@ -3206,25 +3264,11 @@ function navigateToSection(nextSec: Section) {
   clearArmedDestructive();
 
   if (isFeedSection(nextSec)) {
-    const saved = tabStates.get(tabKey(settings.site, nextSec));
-    if (saved && saved.catalog) {
-      catalog = saved.catalog;
-      cursor = saved.cursor;
-      currentPage = saved.page;
-      pageHistory = new Map(saved.pageHistory);
-      query = saved.query;
-      restoreExcludedCatsFromMask(saved.excludedMask);
-      if (nextSec === 'cloud_favorites') cloudFavCat = saved.favcat;
-      savedScroll = saved.scrollTop;
+    if (restoreTabState(settings.site, nextSec)) {
       renderShell(true, false);
       return;
     }
-    catalog = null;
-    cursor = null;
-    currentPage = 1;
-    pageHistory = new Map();
-    if (nextSec === 'cloud_favorites') cloudFavCat = null;
-    if (nextSec !== 'front') query = '';
+    resetFeedState(nextSec, true);
     if (nextSec === 'cloud_favorites' && !session.logged_in) {
       renderShell(false, false);
       return;
@@ -3242,7 +3286,7 @@ function openSettingsPage() {
   clearSkeletonTimer();
   loading = false;
   errorText = '';
-  saveCurrentTabState();
+  saveTabState();
   section = 'settings';
   view = 'settings';
   savedScroll = sectionScrolls.get('settings') ?? 0;
@@ -3259,6 +3303,118 @@ function openSettingsPage() {
   }
 }
 
+function resetSessionDerivedState(opts: { clearBrowserSync?: boolean; loggedOut?: boolean } = {}) {
+  if (opts.clearBrowserSync) browserSync = null;
+  if (opts.loggedOut) {
+    cloudFavCat = null;
+    preferredFavSection = 'favorites';
+  } else if (session.logged_in) {
+    preferredFavSection = 'cloud_favorites';
+  }
+  cloudFavSlotsCache = null;
+  imageQuota = null;
+  imageQuotaError = '';
+  tabStates.clear();
+}
+
+async function openExternalUrl(url: string) {
+  try {
+    await api.openExternal(url);
+  } catch (e) {
+    showStatus(errMsg(e));
+  }
+}
+
+async function removeHistoryEntry(url: string) {
+  try {
+    const updated = await api.libraryRemoveHistory(url);
+    if (updated) entries.set(url, updated);
+    else entries.delete(url);
+    showStatus('已从阅读历史移除。');
+    renderShell(false, false);
+  } catch (e) {
+    showStatus(errMsg(e));
+  }
+}
+
+async function quickRemoveCloudFavorite(url: string) {
+  if (!requireLoginFor('移出云端收藏')) return;
+  const prevCatalog = view === 'cloud_favorites' && catalog ? catalog : null;
+  const prevGalleries = prevCatalog ? prevCatalog.galleries : null;
+  if (prevCatalog && prevGalleries) {
+    const nextGalleries = prevGalleries.filter((g) => g.url !== url);
+    if (nextGalleries.length !== prevGalleries.length) {
+      prevCatalog.galleries = nextGalleries;
+      renderShell(false, false);
+    }
+  }
+  tabStates.delete(tabKey('public', 'cloud_favorites'));
+  tabStates.delete(tabKey('private', 'cloud_favorites'));
+  try {
+    await api.cloudFavoriteUpdate({ url, favcat: null, note: '', slotName: '' });
+    if (detail && detail.gallery.url === url) {
+      detail.cloud_fav_slot = null;
+      detail.cloud_fav_name = '';
+      if (view === 'detail') renderShell(false, false);
+    }
+    showStatus('已从云端收藏移除。');
+  } catch (e) {
+    if (prevCatalog && prevGalleries && catalog === prevCatalog) {
+      prevCatalog.galleries = prevGalleries;
+      if (view === 'cloud_favorites') renderShell(false, false);
+    }
+    showStatus(`移出云端收藏失败：${errMsg(e)}`);
+  }
+}
+
+async function toggleLocalFavorite(gallery: Gallery, total: number | null) {
+  const wanted = !entries.get(gallery.url)?.favorite;
+  try {
+    const updated = await api.libraryUpdate({
+      gallery,
+      favorite: wanted,
+      page: null,
+      total,
+    });
+    entries.set(gallery.url, updated);
+    showStatus(wanted ? '已加入本地收藏。' : '已移出本地收藏。');
+    if (view === 'detail' && detail?.gallery.url === gallery.url) {
+      const btn = document.querySelector<HTMLButtonElement>('[data-action="toggle-favorite"]');
+      if (btn) {
+        btn.classList.toggle('fav-active', wanted);
+        const span = btn.querySelector('span');
+        if (span) span.textContent = wanted ? '已本地收藏' : '本地收藏';
+        return;
+      }
+    }
+    if (view === 'favorites' || view === 'detail') renderShell(false, false);
+  } catch (e) {
+    showStatus(errMsg(e));
+  }
+}
+
+async function startGalleryDownload(
+  gallery: Gallery,
+  total: number,
+  statusText: string,
+  rerender: boolean,
+) {
+  try {
+    let pageTotal = total;
+    if (!pageTotal) {
+      const d = await api.detail(gallery.url, 0, false);
+      pageTotal = d.total;
+    }
+    const item = await api.downloadStart(gallery, pageTotal);
+    downloads.set(item.gallery.gid, item);
+    syncSidebarDownloadBadge();
+    if (statusText) showStatus(statusText);
+    if (rerender) renderShell(false, false);
+  } catch (e) {
+    showStatus(errMsg(e));
+  }
+}
+
 // ---------- Event Listeners ----------
 app.addEventListener('submit', async (event) => {
   const form = event.target as HTMLFormElement;
@@ -3272,7 +3428,7 @@ app.addEventListener('submit', async (event) => {
       void openDetail(raw);
       return;
     }
-    saveCurrentTabState();
+    saveTabState();
     query = raw;
     if (!isFeedSection(section) || section === 'popular') section = 'front';
     void loadCatalog(null, false, 1);
@@ -3317,11 +3473,7 @@ app.addEventListener('submit', async (event) => {
         passHash: String(fd.get('passHash') ?? ''),
         igneous: String(fd.get('igneous') ?? ''),
       });
-      if (session.logged_in) preferredFavSection = 'cloud_favorites';
-      cloudFavSlotsCache = null;
-      imageQuota = null;
-      imageQuotaError = '';
-      tabStates.clear();
+      resetSessionDerivedState();
       dialog?.close();
       settingsNotice = {
         kind: session.has_igneous ? 'ok' : 'warn',
@@ -3425,17 +3577,12 @@ app.addEventListener('click', async (event) => {
     void goToCatalogPage(Number(button.dataset.pageGo));
     return;
   }
+  if (button.dataset.removeCloudFav) {
+    void quickRemoveCloudFavorite(button.dataset.removeCloudFav);
+    return;
+  }
   if (button.dataset.removeHistory) {
-    const url = button.dataset.removeHistory;
-    try {
-      const updated = await api.libraryRemoveHistory(url);
-      if (updated) entries.set(url, updated);
-      else entries.delete(url);
-      showStatus('已从阅读历史移除。');
-      renderShell(false, false);
-    } catch (e) {
-      showStatus(errMsg(e));
-    }
+    void removeHistoryEntry(button.dataset.removeHistory);
     return;
   }
   if (button.dataset.open) {
@@ -3443,11 +3590,7 @@ app.addEventListener('click', async (event) => {
     return;
   }
   if (button.dataset.openExternal) {
-    try {
-      await api.openExternal(button.dataset.openExternal);
-    } catch (e) {
-      showStatus(errMsg(e));
-    }
+    void openExternalUrl(button.dataset.openExternal);
     return;
   }
   if (button.dataset.readPage) {
@@ -3466,7 +3609,7 @@ app.addEventListener('click', async (event) => {
     return;
   }
   if (button.dataset.searchTag) {
-    saveCurrentTabState();
+    saveTabState();
     query = button.dataset.searchTag;
     section = 'front';
     void loadCatalog(null, false, 1);
@@ -3520,52 +3663,25 @@ app.addEventListener('click', async (event) => {
     }
     if (view === 'detail') {
       await persistSettingPatch({ site: nextSite });
-      if (isFeedSection(section)) {
-        const saved = tabStates.get(tabKey(nextSite, section));
-        if (saved && saved.catalog) {
-          catalog = saved.catalog;
-          cursor = saved.cursor;
-          currentPage = saved.page;
-          pageHistory = new Map(saved.pageHistory);
-          query = saved.query;
-          restoreExcludedCatsFromMask(saved.excludedMask);
-          if (section === 'cloud_favorites') cloudFavCat = saved.favcat;
-          savedScroll = saved.scrollTop;
-        } else {
-          catalog = null;
-          cursor = null;
-          currentPage = 1;
-          pageHistory = new Map();
-          savedScroll = 0;
-        }
+      if (isFeedSection(section) && !restoreTabState(nextSite, section)) {
+        resetFeedState(section);
+        savedScroll = 0;
       }
       syncSiteUiInPlace();
       showStatus(`已切换为${nextSite === 'private' ? '里站' : '表站'}，返回列表后生效。`);
       return;
     }
-    saveCurrentTabState();
+    saveTabState();
     await persistSettingPatch({ site: nextSite });
     if (isFeedSection(section)) {
-      const saved = tabStates.get(tabKey(nextSite, section));
-      if (saved && saved.catalog) {
+      if (restoreTabState(nextSite, section)) {
         ++requestSeq;
         clearSkeletonTimer();
         loading = false;
         errorText = '';
-        catalog = saved.catalog;
-        cursor = saved.cursor;
-        currentPage = saved.page;
-        pageHistory = new Map(saved.pageHistory);
-        query = saved.query;
-        restoreExcludedCatsFromMask(saved.excludedMask);
-        if (section === 'cloud_favorites') cloudFavCat = saved.favcat;
-        savedScroll = saved.scrollTop;
         renderShell(true, false);
       } else {
-        catalog = null;
-        cursor = null;
-        currentPage = 1;
-        pageHistory = new Map();
+        resetFeedState(section);
         void loadCatalog(null, false, 1);
       }
     } else {
@@ -3693,7 +3809,6 @@ app.addEventListener('click', async (event) => {
       if (!imageQuota || imageQuota.mode !== 'account' || imageQuota.current <= 0) break;
       if (armedDestructive !== 'reset-quota') {
         armDestructive('reset-quota');
-        patchQuotaRowInPlace();
         break;
       }
       clearArmedDestructive();
@@ -3778,13 +3893,7 @@ app.addEventListener('click', async (event) => {
     case 'logout':
       try {
         session = await api.logout();
-        browserSync = null;
-        cloudFavSlotsCache = null;
-        cloudFavCat = null;
-        imageQuota = null;
-        imageQuotaError = '';
-        preferredFavSection = 'favorites';
-        tabStates.clear();
+        resetSessionDerivedState({ clearBrowserSync: true, loggedOut: true });
         if (settings.site === 'private') await persistSettingPatch({ site: 'public' });
         settingsNotice = { kind: 'ok', text: '已退出登录并清除本地会话。' };
         renderShell(false, false);
@@ -3812,7 +3921,6 @@ app.addEventListener('click', async (event) => {
     case 'clear-history':
       if (armedDestructive !== 'clear-history') {
         armDestructive('clear-history');
-        renderShell(false, false);
         break;
       }
       clearArmedDestructive();
@@ -3830,7 +3938,7 @@ app.addEventListener('click', async (event) => {
       try {
         cacheStatsData = await api.pruneCache();
         showStatus('已按设定上限整理完成。');
-        if (view === 'settings') renderShell(false, false);
+        if (view === 'settings') patchCacheMeterInPlace();
       } catch (e) {
         showStatus(errMsg(e));
       }
@@ -3838,7 +3946,6 @@ app.addEventListener('click', async (event) => {
     case 'clear-cache':
       if (armedDestructive !== 'clear-cache') {
         armDestructive('clear-cache');
-        renderShell(false, false);
         break;
       }
       clearArmedDestructive();
@@ -3848,27 +3955,14 @@ app.addEventListener('click', async (event) => {
         prefetchedDetailUrls.clear();
         tabStates.clear();
         showStatus('缓存已清空（离线下载完整保留）。');
-        renderShell(false, false);
+        if (view === 'settings') patchCacheMeterInPlace();
       } catch (e) {
         showStatus(errMsg(e));
       }
       break;
     case 'toggle-favorite':
       if (detail) {
-        const wanted = !entries.get(detail.gallery.url)?.favorite;
-        try {
-          const updated = await api.libraryUpdate({
-            gallery: detail.gallery,
-            favorite: wanted,
-            page: null,
-            total: detail.total,
-          });
-          entries.set(detail.gallery.url, updated);
-          showStatus(wanted ? '已加入本地收藏。' : '已移出本地收藏。');
-          renderShell(false, false);
-        } catch (e) {
-          showStatus(errMsg(e));
-        }
+        await toggleLocalFavorite(detail.gallery, detail.total);
       }
       break;
     case 'share-detail':
@@ -3887,15 +3981,7 @@ app.addEventListener('click', async (event) => {
     }
     case 'start-download':
       if (detail) {
-        try {
-          const item = await api.downloadStart(detail.gallery, detail.total);
-          downloads.set(item.gallery.gid, item);
-          syncSidebarDownloadBadge();
-          showStatus('已开始离线下载全本。');
-          renderShell(false, false);
-        } catch (e) {
-          showStatus(errMsg(e));
-        }
+        await startGalleryDownload(detail.gallery, detail.total, '已开始离线下载全本。', true);
       }
       break;
     case 'pause-download':
@@ -3909,14 +3995,7 @@ app.addEventListener('click', async (event) => {
       const gid = Number(button.dataset.gid);
       const item = downloads.get(gid);
       if (item) {
-        try {
-          const updated = await api.downloadStart(item.gallery, item.total);
-          downloads.set(gid, updated);
-          syncSidebarDownloadBadge();
-          renderShell(false, false);
-        } catch (e) {
-          showStatus(errMsg(e));
-        }
+        await startGalleryDownload(item.gallery, item.total, '', true);
       }
       break;
     }
@@ -3925,7 +4004,6 @@ app.addEventListener('click', async (event) => {
       const key = `del-${gid}`;
       if (armedDestructive !== key) {
         armDestructive(key);
-        renderShell(false, false);
         break;
       }
       clearArmedDestructive();
@@ -4088,25 +4166,64 @@ document.addEventListener('keydown', (event) => {
 
 // ---------- Bootstrap ----------
 async function bootstrap() {
+  // 1. Load fast in-memory config & session first (zero disk walk!) so catalog fetch starts immediately
+  const libraryPromise = api
+    .libraryList()
+    .then((loadedEntries) => {
+      for (const e of loadedEntries) entries.set(e.gallery.url, e);
+    })
+    .catch(() => {});
+  const downloadsPromise = api
+    .downloadList()
+    .then((loadedDownloads) => {
+      for (const d of loadedDownloads) downloads.set(d.gallery.gid, d);
+    })
+    .catch(() => {});
+
   try {
-    const [loadedSettings, loadedSession, loadedEntries, loadedDownloads, loadedCache] =
-      await Promise.all([
-        api.getSettings(),
-        api.getSession(),
-        api.libraryList(),
-        api.downloadList(),
-        api.cacheStats(),
-      ]);
+    const [loadedSettings, loadedSession] = await Promise.all([
+      api.getSettings(),
+      api.getSession(),
+    ]);
     settings = loadedSettings;
     session = loadedSession;
     preferredFavSection = session.logged_in ? 'cloud_favorites' : 'favorites';
-    cacheStatsData = loadedCache;
-    try {
-      const win = getCurrentWindow();
-      const [winTheme, isMax] = await Promise.all([win.theme(), win.isMaximized()]);
-      if (winTheme === 'dark' || winTheme === 'light') osTheme = winTheme;
-      winMaximized = isMax;
-      void win.onResized(async () => {
+    if (settings.site === 'private' && !session.has_igneous) {
+      settings.site = 'public';
+    }
+    applyTheme(settings.theme);
+  } catch (e) {
+    showStatus(`初始化失败：${errMsg(e)}`);
+  }
+
+  // 2. Kick off catalog load immediately — never blocked by window queries or event listen() registrations!
+  const firstCatalog = Promise.all([libraryPromise, downloadsPromise]).then(() =>
+    loadCatalog(null, false, 1),
+  );
+
+  // 3. Register all Tauri window & event listeners concurrently in parallel
+  const win = getCurrentWindow();
+  void Promise.all([
+    win
+      .theme()
+      .then((winTheme) => {
+        if (winTheme === 'dark' || winTheme === 'light') {
+          osTheme = winTheme;
+          if (settings.theme === 'system') applyTheme('system');
+        }
+      })
+      .catch(() => {}),
+    win
+      .isMaximized()
+      .then((isMax) => {
+        if (isMax !== winMaximized) {
+          winMaximized = isMax;
+          syncWindowControlsInPlace();
+        }
+      })
+      .catch(() => {}),
+    win
+      .onResized(async () => {
         try {
           const nextMax = await win.isMaximized();
           if (nextMax !== winMaximized) {
@@ -4116,105 +4233,83 @@ async function bootstrap() {
         } catch {
           // ignore
         }
-      });
-    } catch {
-      // fallback to defaults
-    }
-    applyTheme(settings.theme);
-    for (const e of loadedEntries) entries.set(e.gallery.url, e);
-    for (const d of loadedDownloads) downloads.set(d.gallery.gid, d);
+      })
+      .catch(() => {}),
+    listen<SessionSummary>('auth-updated', (event) => {
+      session = event.payload;
+      resetSessionDerivedState({ clearBrowserSync: true });
+      settingsNotice = {
+        kind: session.has_igneous ? 'ok' : 'warn',
+        text: session.ex_message || '账号同步成功！',
+      };
+      showStatus(
+        session.has_igneous
+          ? '同步成功，表站与里站均已解锁！'
+          : '表站登录态已同步成功；里站状态请查看账号页面说明。',
+      );
+      if (view !== 'reader') {
+        renderShell(false, false);
+        if (view === 'settings' && session.logged_in) void refreshImageQuota(true);
+      }
+    }),
+    listen<DownloadItem>('download-progress', (event) => {
+      const item = event.payload;
+      const prev = downloads.get(item.gallery.gid);
+      downloads.set(item.gallery.gid, item);
+      syncSidebarDownloadBadge();
 
-    if (settings.site === 'private' && !session.has_igneous) {
-      settings.site = 'public';
-    }
-  } catch (e) {
-    showStatus(`初始化失败：${errMsg(e)}`);
-  }
-
-  await listen<SessionSummary>('auth-updated', (event) => {
-    session = event.payload;
-    if (session.logged_in) preferredFavSection = 'cloud_favorites';
-    browserSync = null;
-    cloudFavSlotsCache = null;
-    imageQuota = null;
-    imageQuotaError = '';
-    tabStates.clear();
-    settingsNotice = {
-      kind: session.has_igneous ? 'ok' : 'warn',
-      text: session.ex_message || '账号同步成功！',
-    };
-    showStatus(
-      session.has_igneous
-        ? '同步成功，表站与里站均已解锁！'
-        : '表站登录态已同步成功；里站状态请查看账号页面说明。',
-    );
-    if (view !== 'reader') {
-      renderShell(false, false);
-      if (view === 'settings' && session.logged_in) void refreshImageQuota(true);
-    }
-  });
-
-  await listen<DownloadItem>('download-progress', (event) => {
-    const item = event.payload;
-    const prev = downloads.get(item.gallery.gid);
-    downloads.set(item.gallery.gid, item);
-    syncSidebarDownloadBadge();
-
-    if (view === 'downloads') {
-      const row = document.querySelector<HTMLDivElement>(`.download-row[data-dl-gid="${item.gallery.gid}"]`);
-      const sameLayout =
-        row &&
-        prev &&
-        prev.status === item.status &&
-        (prev.completed > 0) === (item.completed > 0);
-      if (sameLayout) {
-        const pct = item.total > 0 ? Math.min(100, Math.round((item.completed / item.total) * 100)) : 0;
-        const fill = row.querySelector<HTMLDivElement>('.progress-bar-fill');
-        if (fill) fill.style.width = `${pct}%`;
-        const line = row.querySelector<HTMLDivElement>('.download-status-line');
-        if (line) {
-          line.innerHTML = renderDownloadStatusInner(item, pct);
+      if (view === 'downloads') {
+        const row = document.querySelector<HTMLDivElement>(
+          `.download-row[data-dl-gid="${item.gallery.gid}"]`,
+        );
+        const sameLayout =
+          row &&
+          prev &&
+          prev.status === item.status &&
+          (prev.completed > 0) === (item.completed > 0);
+        if (sameLayout) {
+          const pct = item.total > 0 ? Math.min(100, Math.round((item.completed / item.total) * 100)) : 0;
+          const fill = row.querySelector<HTMLDivElement>('.progress-bar-fill');
+          if (fill) fill.style.width = `${pct}%`;
+          const line = row.querySelector<HTMLDivElement>('.download-status-line');
+          if (line) line.innerHTML = renderDownloadStatusInner(item, pct);
+          return;
         }
-        return;
+        renderShell(false, false);
+      } else if (view === 'detail' && detail?.gallery.gid === item.gallery.gid) {
+        const btn = document.querySelector<HTMLButtonElement>('#detail-dl-btn');
+        if (btn && prev && prev.status === 'downloading' && item.status === 'downloading') {
+          btn.textContent = `下载中 ${item.completed}/${item.total} · 暂停`;
+          return;
+        }
+        renderShell(false, false);
       }
-      renderShell(false, false);
-    } else if (view === 'detail' && detail?.gallery.gid === item.gallery.gid) {
-      const btn = document.querySelector<HTMLButtonElement>('#detail-dl-btn');
-      if (btn && prev && prev.status === 'downloading' && item.status === 'downloading') {
-        btn.textContent = `下载中 ${item.completed}/${item.total} · 暂停`;
-        return;
+    }),
+    listen<number>('download-removed', (event) => {
+      downloads.delete(event.payload);
+      syncSidebarDownloadBadge();
+      if (view === 'downloads') renderShell(false, false);
+    }),
+    listen<'light' | 'dark'>('os-theme-changed', (event) => {
+      osTheme = event.payload === 'dark' ? 'dark' : 'light';
+      if (settings.theme === 'system') {
+        applyTheme('system');
+        if (view !== 'reader') syncThemeUiInPlace();
       }
-      renderShell(false, false);
-    }
-  });
-
-  await listen<number>('download-removed', (event) => {
-    downloads.delete(event.payload);
-    syncSidebarDownloadBadge();
-    if (view === 'downloads') renderShell(false, false);
-  });
-
-  await listen<'light' | 'dark'>('os-theme-changed', (event) => {
-    osTheme = event.payload === 'dark' ? 'dark' : 'light';
-    if (settings.theme === 'system') {
-      applyTheme('system');
-      if (view !== 'reader') syncThemeUiInPlace();
-    }
-  });
-
-  await listen<UpdateProgressEvent>('update-progress', (event) => {
-    updateProgress = event.payload;
-    if (view === 'settings') {
-      patchUpdateProgressInPlace(event.payload);
-    }
-  });
-
-  await listen<ArchiveProgressEvent>('archive-progress', (event) => {
-    if (archiveDialog) {
-      archiveDialog.progress = event.payload;
-      patchArchiveProgressInPlace(event.payload);
-    }
-  });
+    }),
+    listen<UpdateProgressEvent>('update-progress', (event) => {
+      updateProgress = event.payload;
+      if (view === 'settings') {
+        patchProgressInPlace('update', event.payload, 'installing', () => renderShell(false, false));
+      }
+    }),
+    listen<ArchiveProgressEvent>('archive-progress', (event) => {
+      if (archiveDialog) {
+        archiveDialog.progress = event.payload;
+        patchProgressInPlace('archive', event.payload, 'done', renderArchiveDialogBody);
+      }
+    }),
+  ]);
 
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (ev) => {
     osTheme = ev.matches ? 'dark' : 'light';
@@ -4232,11 +4327,7 @@ async function bootstrap() {
     if (hoverPrefetchTimer !== null) window.clearTimeout(hoverPrefetchTimer);
     hoverPrefetchTimer = window.setTimeout(() => {
       hoverPrefetchTimer = null;
-      if (prefetchedDetailUrls.size > 64) {
-        const first = prefetchedDetailUrls.values().next().value;
-        if (first) prefetchedDetailUrls.delete(first);
-      }
-      prefetchedDetailUrls.add(url);
+      addBounded(prefetchedDetailUrls, url, 64);
       void api.prefetchDetail(url).catch(() => {
         prefetchedDetailUrls.delete(url);
       });
@@ -4255,7 +4346,6 @@ async function bootstrap() {
   initContextMenu();
   ensureFilterPopover();
 
-  const firstCatalog = loadCatalog(null, false, 1);
   await Promise.race([
     firstCatalog,
     new Promise<void>((resolve) => window.setTimeout(resolve, 160)),
@@ -4494,9 +4584,20 @@ function initContextMenu() {
             }
           },
         },
+        ...(view === 'cloud_favorites'
+          ? [
+              {
+                kind: 'cmd' as const,
+                label: '移出云端收藏',
+                iconName: 'trash' as const,
+                danger: true,
+                run: () => quickRemoveCloudFavorite(g.url),
+              },
+            ]
+          : []),
         {
           kind: 'cmd',
-          label: '云端收藏 / 管理分类…',
+          label: view === 'cloud_favorites' ? '更改云端分类…' : '云端收藏 / 管理分类…',
           iconName: 'cloud',
           run: () => openCloudFavModal(g.url, g.title, card),
         },
@@ -4504,21 +4605,7 @@ function initContextMenu() {
           kind: 'cmd',
           label: isFav ? '移出本地收藏' : '加入本地收藏',
           iconName: 'bookmark',
-          run: async () => {
-            try {
-              const updated = await api.libraryUpdate({
-                gallery: g,
-                favorite: !isFav,
-                page: null,
-                total: g.pages || null,
-              });
-              entries.set(g.url, updated);
-              showStatus(!isFav ? '已加入本地收藏。' : '已移出本地收藏。');
-              if (view === 'favorites') renderShell(false, false);
-            } catch (e) {
-              showStatus(errMsg(e));
-            }
-          },
+          run: () => toggleLocalFavorite(g, g.pages || null),
         },
       ];
 
@@ -4534,21 +4621,7 @@ function initContextMenu() {
           kind: 'cmd',
           label: '离线下载全本',
           iconName: 'download',
-          run: async () => {
-            try {
-              let total = g.pages;
-              if (!total) {
-                const d = await api.detail(g.url, 0, false);
-                total = d.total;
-              }
-              const item = await api.downloadStart(g, total);
-              downloads.set(item.gallery.gid, item);
-              syncSidebarDownloadBadge();
-              showStatus('已开始后台并发离线下载。');
-            } catch (e) {
-              showStatus(errMsg(e));
-            }
-          },
+          run: () => startGalleryDownload(g, g.pages, '已开始后台并发离线下载。', false),
         });
       }
 
@@ -4576,13 +4649,7 @@ function initContextMenu() {
           kind: 'cmd',
           label: '在浏览器打开',
           iconName: 'globe',
-          run: async () => {
-            try {
-              await api.openExternal(g.url);
-            } catch (e) {
-              showStatus(errMsg(e));
-            }
-          },
+          run: () => openExternalUrl(g.url),
         },
       );
 
@@ -4594,17 +4661,7 @@ function initContextMenu() {
             label: '移出阅读历史',
             iconName: 'trash',
             danger: true,
-            run: async () => {
-              try {
-                const updated = await api.libraryRemoveHistory(g.url);
-                if (updated) entries.set(g.url, updated);
-                else entries.delete(g.url);
-                showStatus('已从阅读历史移除。');
-                renderShell(false, false);
-              } catch (e) {
-                showStatus(errMsg(e));
-              }
-            },
+            run: () => removeHistoryEntry(g.url),
           },
         );
       }

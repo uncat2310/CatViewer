@@ -6,14 +6,13 @@ import UserNotifications
 
 enum DownloadTaskStatus: Equatable, Sendable {
     case idle
-    case queued
     case running
     case paused
     case completed
     case failed(String)
 
     var isActive: Bool {
-        self == .queued || self == .running
+        self == .running
     }
 }
 
@@ -47,6 +46,11 @@ struct ArchiveDownloadItem: Codable, Equatable, Identifiable, Sendable {
     var totalBytes: Int64
     var fileName: String
     var addedAt: TimeInterval
+    var fileReady: Bool = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, galleryKey, galleryTitle, optionType, sizeHint, status, bytesWritten, totalBytes, fileName, addedAt
+    }
 
     var isOriginal: Bool { optionType == "org" }
     var kindLabel: String { isOriginal ? "原图归档" : "重采样归档" }
@@ -68,7 +72,6 @@ final class BackgroundSessionCoordinator {
 
     func registerSystemCompletionHandler(_ handler: @escaping () -> Void, for identifier: String) {
         pendingCompletionHandlers[identifier] = handler
-        downloadManager?.reconnectBackgroundArchiveSession()
     }
 
     func finishSystemEvents(for identifier: String) {
@@ -84,6 +87,9 @@ private final class ArchiveSessionDelegateBridge: NSObject, URLSessionDownloadDe
     var onError: (@Sendable (String, Error) -> Void)?
     var onEventsComplete: (@Sendable () -> Void)?
 
+    private let throttleLock = NSLock()
+    private var lastProgressEmit: [String: CFAbsoluteTime] = [:]
+
     func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
@@ -92,7 +98,22 @@ private final class ArchiveSessionDelegateBridge: NSObject, URLSessionDownloadDe
         totalBytesExpectedToWrite: Int64
     ) {
         guard let id = downloadTask.taskDescription, !id.isEmpty else { return }
-        onProgress?(id, totalBytesWritten, totalBytesExpectedToWrite)
+        let now = CFAbsoluteTimeGetCurrent()
+        let isComplete = totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite
+        let shouldEmit: Bool = throttleLock.withLock {
+            if isComplete {
+                lastProgressEmit.removeValue(forKey: id)
+                return true
+            }
+            if let last = lastProgressEmit[id], now - last < 0.25 {
+                return false
+            }
+            lastProgressEmit[id] = now
+            return true
+        }
+        if shouldEmit {
+            onProgress?(id, totalBytesWritten, totalBytesExpectedToWrite)
+        }
     }
 
     func urlSession(
@@ -101,6 +122,7 @@ private final class ArchiveSessionDelegateBridge: NSObject, URLSessionDownloadDe
         didFinishDownloadingTo location: URL
     ) {
         guard let id = downloadTask.taskDescription, !id.isEmpty else { return }
+        _ = throttleLock.withLock { lastProgressEmit.removeValue(forKey: id) }
         // Must copy synchronously before returning, because URLSession deletes `location` immediately after this callback!
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent("catviewer_bg_\(UUID().uuidString).zip")
@@ -127,6 +149,7 @@ private final class ArchiveSessionDelegateBridge: NSObject, URLSessionDownloadDe
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error, let id = task.taskDescription, !id.isEmpty else { return }
+        _ = throttleLock.withLock { lastProgressEmit.removeValue(forKey: id) }
         onError?(id, error)
     }
 
@@ -140,12 +163,8 @@ private final class ArchiveSessionDelegateBridge: NSObject, URLSessionDownloadDe
 final class DownloadManager {
     private(set) var progressByKey: [String: DownloadProgressSnapshot] = [:]
     private(set) var archiveItems: [String: ArchiveDownloadItem] = [:]
-
-    var totalActiveDownloadCount: Int {
-        let galleryActive = progressByKey.values.filter { $0.status.isActive }.count
-        let archiveActive = archiveItems.values.filter { $0.status.isActive }.count
-        return galleryActive + archiveActive
-    }
+    /// Updated only on status transitions so RootView never re-renders during byte/page progress ticks.
+    private(set) var totalActiveDownloadCount: Int = 0
 
     var sortedArchiveItems: [ArchiveDownloadItem] {
         archiveItems.values.sorted { $0.addedAt > $1.addedAt }
@@ -182,10 +201,8 @@ final class DownloadManager {
         let fm = FileManager.default
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         self.archivesDir = docs.appendingPathComponent("Archives", isDirectory: true)
-        try? fm.createDirectory(at: archivesDir, withIntermediateDirectories: true)
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CatViewer", isDirectory: true)
-        try? fm.createDirectory(at: support, withIntermediateDirectories: true)
         self.archiveMetadataURL = support.appendingPathComponent("archive_downloads.json")
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -197,12 +214,23 @@ final class DownloadManager {
         pathMonitor.start(queue: DispatchQueue(label: "org.ehviewer.ios.netmonitor"))
 
         configureBackgroundArchiveSession()
-        loadArchiveMetadata()
         BackgroundSessionCoordinator.shared.downloadManager = self
+        Task { [weak self] in
+            await self?.loadArchiveMetadataAsync()
+        }
     }
 
     deinit {
         pathMonitor.cancel()
+    }
+
+    private func recomputeActiveCount() {
+        let galleryActive = progressByKey.values.reduce(0) { $0 + ($1.status.isActive ? 1 : 0) }
+        let archiveActive = archiveItems.values.reduce(0) { $0 + ($1.status.isActive ? 1 : 0) }
+        let next = galleryActive + archiveActive
+        if totalActiveDownloadCount != next {
+            totalActiveDownloadCount = next
+        }
     }
 
     // MARK: - Background Archive URLSession Setup
@@ -211,10 +239,12 @@ final class DownloadManager {
         archiveBridge.onProgress = { [weak self] id, written, expected in
             Task { @MainActor in
                 guard let self, var item = self.archiveItems[id] else { return }
+                let wasActive = item.status.isActive
                 item.status = .downloading
                 item.bytesWritten = written
                 if expected > 0 { item.totalBytes = expected }
                 self.archiveItems[id] = item
+                if !wasActive { self.recomputeActiveCount() }
             }
         }
         archiveBridge.onFinished = { [weak self] id, stagedURL in
@@ -227,12 +257,10 @@ final class DownloadManager {
                 guard let self else { return }
                 self.activeArchiveTasks.removeValue(forKey: id)
                 guard var item = self.archiveItems[id] else { return }
-                if error.isCancellationError {
-                    item.status = .failed("下载已取消。")
-                } else {
-                    item.status = .failed(error.userMessage)
-                }
+                item.status = .failed(error.isCancellationError ? "下载已取消。" : error.userMessage)
+                item.fileReady = false
                 self.archiveItems[id] = item
+                self.recomputeActiveCount()
                 self.saveArchiveMetadata()
             }
         }
@@ -253,14 +281,10 @@ final class DownloadManager {
         self.archiveSession = URLSession(configuration: config, delegate: archiveBridge, delegateQueue: nil)
     }
 
-    func reconnectBackgroundArchiveSession() {
-        _ = archiveSession
-    }
-
+    /// Zero-I/O accessor backed by cached `item.fileReady` so SwiftUI `body` never calls `FileManager.fileExists`.
     func archiveFileURL(for item: ArchiveDownloadItem) -> URL? {
-        guard item.status == .completed, !item.fileName.isEmpty else { return nil }
-        let url = archivesDir.appendingPathComponent(item.fileName)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        guard item.status == .completed, item.fileReady, !item.fileName.isEmpty else { return nil }
+        return archivesDir.appendingPathComponent(item.fileName)
     }
 
     func archiveItem(galleryKey: String, optionType: String) -> ArchiveDownloadItem? {
@@ -295,9 +319,11 @@ final class DownloadManager {
             bytesWritten: 0,
             totalBytes: 0,
             fileName: fileName,
-            addedAt: Date().timeIntervalSince1970
+            addedAt: Date().timeIntervalSince1970,
+            fileReady: false
         )
         archiveItems[id] = initial
+        recomputeActiveCount()
         saveArchiveMetadata()
 
         do {
@@ -324,7 +350,9 @@ final class DownloadManager {
         } catch {
             if var item = archiveItems[id] {
                 item.status = .failed(error.userMessage)
+                item.fileReady = false
                 archiveItems[id] = item
+                recomputeActiveCount()
                 saveArchiveMetadata()
             }
             throw error
@@ -336,7 +364,9 @@ final class DownloadManager {
         activeArchiveTasks.removeValue(forKey: id)
         if var item = archiveItems[id], item.status.isActive {
             item.status = .failed("已取消下载")
+            item.fileReady = false
             archiveItems[id] = item
+            recomputeActiveCount()
             saveArchiveMetadata()
         }
     }
@@ -346,92 +376,152 @@ final class DownloadManager {
         activeArchiveTasks.removeValue(forKey: id)
         if let item = archiveItems.removeValue(forKey: id), !item.fileName.isEmpty {
             let url = archivesDir.appendingPathComponent(item.fileName)
-            try? FileManager.default.removeItem(at: url)
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
+        recomputeActiveCount()
         saveArchiveMetadata()
     }
 
     private func completeBackgroundArchive(id: String, stagedURL: URL) {
         activeArchiveTasks.removeValue(forKey: id)
-        let fm = FileManager.default
-        guard var item = archiveItems[id] else {
-            try? fm.removeItem(at: stagedURL)
+        guard let existing = archiveItems[id] else {
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: stagedURL)
+            }
             return
         }
-        let dest = archivesDir.appendingPathComponent(item.fileName)
-        do {
-            try fm.createDirectory(at: archivesDir, withIntermediateDirectories: true)
-            try? fm.removeItem(at: dest)
-            try fm.moveItem(at: stagedURL, to: dest)
-            let finalSize = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            item.status = .completed
-            if finalSize > 0 {
-                item.bytesWritten = finalSize
-                item.totalBytes = finalSize
-            }
-            archiveItems[id] = item
-            saveArchiveMetadata()
-            postArchiveCompletionNotification(item: item)
-        } catch {
-            try? fm.removeItem(at: stagedURL)
-            item.status = .failed("保存归档文件失败：\(error.localizedDescription)")
-            archiveItems[id] = item
-            saveArchiveMetadata()
-        }
-    }
+        let dir = archivesDir
+        let dest = dir.appendingPathComponent(existing.fileName)
+        Task { [weak self] in
+            let outcome: Result<Int64, Error> = await Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                do {
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try? fm.removeItem(at: dest)
+                    try fm.moveItem(at: stagedURL, to: dest)
+                    let finalSize = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                    return .success(finalSize)
+                } catch {
+                    try? fm.removeItem(at: stagedURL)
+                    return .failure(error)
+                }
+            }.value
 
-    private func loadArchiveMetadata() {
-        let fm = FileManager.default
-        if let data = try? Data(contentsOf: archiveMetadataURL),
-           let decoded = try? JSONDecoder().decode([ArchiveDownloadItem].self, from: data) {
-            for var item in decoded {
-                if item.status == .completed {
-                    let fileURL = archivesDir.appendingPathComponent(item.fileName)
-                    if !fm.fileExists(atPath: fileURL.path) {
-                        continue
-                    }
-                } else if item.status == .resolving {
-                    item.status = .failed("上次下载已中断，请重新开始。")
+            guard let self, var item = self.archiveItems[id] else { return }
+            switch outcome {
+            case let .success(finalSize):
+                item.status = .completed
+                item.fileReady = true
+                if finalSize > 0 {
+                    item.bytesWritten = finalSize
+                    item.totalBytes = finalSize
                 }
-                archiveItems[item.id] = item
-            }
-        }
-        // Reconcile any active background URLSession tasks that survived app suspension/relaunch
-        archiveSession.getTasksWithCompletionHandler { [weak self] _, _, downloadTasks in
-            Task { @MainActor in
-                guard let self else { return }
-                var liveIDs = Set<String>()
-                for task in downloadTasks {
-                    guard let id = task.taskDescription, !id.isEmpty else { continue }
-                    liveIDs.insert(id)
-                    self.activeArchiveTasks[id] = task
-                    if var item = self.archiveItems[id] {
-                        item.status = .downloading
-                        item.bytesWritten = task.countOfBytesReceived
-                        if task.countOfBytesExpectedToReceive > 0 {
-                            item.totalBytes = task.countOfBytesExpectedToReceive
-                        }
-                        self.archiveItems[id] = item
-                    }
-                }
-                for (id, var item) in self.archiveItems where item.status == .downloading && !liveIDs.contains(id) {
-                    let fileURL = self.archivesDir.appendingPathComponent(item.fileName)
-                    if FileManager.default.fileExists(atPath: fileURL.path) {
-                        item.status = .completed
-                    } else {
-                        item.status = .failed("后台传输已结束，请重新下载。")
-                    }
-                    self.archiveItems[id] = item
-                }
+                self.archiveItems[id] = item
+                self.recomputeActiveCount()
+                self.saveArchiveMetadata()
+                self.postArchiveCompletionNotification(item: item)
+            case let .failure(error):
+                item.status = .failed("保存归档文件失败：\(error.localizedDescription)")
+                item.fileReady = false
+                self.archiveItems[id] = item
+                self.recomputeActiveCount()
                 self.saveArchiveMetadata()
             }
         }
     }
 
+    private func loadArchiveMetadataAsync() async {
+        let metaURL = archiveMetadataURL
+        let dir = archivesDir
+        let loaded: [String: ArchiveDownloadItem] = await Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: metaURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard let data = try? Data(contentsOf: metaURL),
+                  let decoded = try? JSONDecoder().decode([ArchiveDownloadItem].self, from: data)
+            else { return [:] }
+            var map: [String: ArchiveDownloadItem] = [:]
+            for var item in decoded {
+                if item.status == .completed {
+                    let fileURL = dir.appendingPathComponent(item.fileName)
+                    if !fm.fileExists(atPath: fileURL.path) {
+                        continue
+                    }
+                    item.fileReady = true
+                } else if item.status == .resolving {
+                    item.status = .failed("上次下载已中断，请重新开始。")
+                    item.fileReady = false
+                } else {
+                    item.fileReady = false
+                }
+                map[item.id] = item
+            }
+            return map
+        }.value
+
+        for (id, item) in loaded where archiveItems[id] == nil {
+            archiveItems[id] = item
+        }
+        recomputeActiveCount()
+
+        // Reconcile any active background URLSession tasks that survived app suspension/relaunch
+        let downloadTasks: [URLSessionDownloadTask] = await withCheckedContinuation { cont in
+            archiveSession.getTasksWithCompletionHandler { _, _, tasks in
+                cont.resume(returning: tasks)
+            }
+        }
+        var liveIDs = Set<String>()
+        for task in downloadTasks {
+            guard let id = task.taskDescription, !id.isEmpty else { continue }
+            liveIDs.insert(id)
+            activeArchiveTasks[id] = task
+            if var item = archiveItems[id] {
+                item.status = .downloading
+                item.fileReady = false
+                item.bytesWritten = task.countOfBytesReceived
+                if task.countOfBytesExpectedToReceive > 0 {
+                    item.totalBytes = task.countOfBytesExpectedToReceive
+                }
+                archiveItems[id] = item
+            }
+        }
+        let staleCandidates = archiveItems.values.filter { $0.status == .downloading && !liveIDs.contains($0.id) }
+        if !staleCandidates.isEmpty {
+            let existingIDs: Set<String> = await Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                var ready = Set<String>()
+                for item in staleCandidates {
+                    if fm.fileExists(atPath: dir.appendingPathComponent(item.fileName).path) {
+                        ready.insert(item.id)
+                    }
+                }
+                return ready
+            }.value
+            for item in staleCandidates {
+                guard var current = archiveItems[item.id], current.status == .downloading else { continue }
+                if existingIDs.contains(item.id) {
+                    current.status = .completed
+                    current.fileReady = true
+                } else {
+                    current.status = .failed("后台传输已结束，请重新下载。")
+                    current.fileReady = false
+                }
+                archiveItems[item.id] = current
+            }
+        }
+        recomputeActiveCount()
+        saveArchiveMetadata()
+    }
+
     private func saveArchiveMetadata() {
         let snapshot = Array(archiveItems.values)
-        if let data = try? JSONEncoder().encode(snapshot) {
-            try? data.write(to: archiveMetadataURL, options: .atomic)
+        let metaURL = archiveMetadataURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: metaURL, options: .atomic)
+            }
         }
     }
 
@@ -452,18 +542,28 @@ final class DownloadManager {
     // MARK: - Multi-Page Offline Gallery Downloads + Background Resilience
 
     func refreshInitialCounts(records: [String: DownloadRecord]) {
-        for (key, rec) in records {
-            let count = store.downloadedCount(for: rec)
-            let done = rec.gallery.pages > 0 && count >= rec.gallery.pages
-            var snap = progressByKey[key] ?? DownloadProgressSnapshot()
-            snap.completedPages = count
-            if done {
-                snap.status = .completed
-                snap.bytesPerSec = 0
-            } else if !snap.status.isActive {
-                snap.status = .paused
+        guard !records.isEmpty else { return }
+        let storeRef = store
+        Task { [weak self] in
+            let counts: [(String, Int, Int)] = await Task.detached(priority: .utility) {
+                records.map { key, rec in
+                    (key, storeRef.downloadedCount(for: rec), rec.gallery.pages)
+                }
+            }.value
+            guard let self else { return }
+            for (key, count, total) in counts {
+                let done = total > 0 && count >= total
+                var snap = self.progressByKey[key] ?? DownloadProgressSnapshot()
+                snap.completedPages = count
+                if done {
+                    snap.status = .completed
+                    snap.bytesPerSec = 0
+                } else if !snap.status.isActive {
+                    snap.status = .paused
+                }
+                self.progressByKey[key] = snap
             }
-            progressByKey[key] = snap
+            self.recomputeActiveCount()
         }
     }
 
@@ -473,24 +573,25 @@ final class DownloadManager {
         pausedByBackgroundRecords.removeValue(forKey: key)
         if activeTasks[key] != nil { return }
 
+        let knownCompleted = progressByKey[key]?.completedPages ?? 0
         let prefs = preferencesProvider()
         if prefs.wifiOnlyDownload && !isOnWiFi {
             progressByKey[key] = DownloadProgressSnapshot(
                 status: .failed("当前非 Wi-Fi 网络，已在设置中开启「仅在 Wi-Fi 下离线下载」。"),
-                completedPages: store.downloadedCount(for: record),
+                completedPages: knownCompleted,
                 bytesPerSec: 0
             )
+            recomputeActiveCount()
             return
         }
 
-        let currentCount = store.downloadedCount(for: record)
-        if currentCount >= record.gallery.pages {
-            progressByKey[key] = DownloadProgressSnapshot(status: .completed, completedPages: currentCount, bytesPerSec: 0)
+        if progressByKey[key]?.status == .completed && knownCompleted >= record.gallery.pages {
             return
         }
 
         beginBackgroundGraceIfNeeded()
-        progressByKey[key] = DownloadProgressSnapshot(status: .running, completedPages: currentCount, bytesPerSec: 0)
+        progressByKey[key] = DownloadProgressSnapshot(status: .running, completedPages: knownCompleted, bytesPerSec: 0)
+        recomputeActiveCount()
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -508,6 +609,7 @@ final class DownloadManager {
             snap.bytesPerSec = 0
             progressByKey[key] = snap
         }
+        recomputeActiveCount()
         endBackgroundGraceIfIdle()
     }
 
@@ -517,6 +619,7 @@ final class DownloadManager {
         activeTasks[key]?.cancel()
         activeTasks.removeValue(forKey: key)
         progressByKey.removeValue(forKey: key)
+        recomputeActiveCount()
         endBackgroundGraceIfIdle()
     }
 
@@ -568,6 +671,7 @@ final class DownloadManager {
         let quality = record.quality
         let prefs = preferencesProvider()
         let session = sessionProvider()
+        let storeRef = store
 
         let effectiveWorkers: Int = {
             switch quality {
@@ -577,24 +681,38 @@ final class DownloadManager {
             }
         }()
 
-        var missing: [Int] = []
-        var completed = 0
-        for p in 1...total {
-            let dest = store.pageFileURL(gallery: gallery, page: p, quality: quality)
-            let size = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if size > 0 {
-                completed += 1
-            } else {
-                missing.append(p)
+        // Scan existing downloaded pages off the MainActor to avoid blocking UI on large galleries.
+        var (missing, completed): ([Int], Int) = await Task.detached(priority: .utility) {
+            var missingPages: [Int] = []
+            var doneCount = 0
+            for p in 1...total {
+                let dest = storeRef.pageFileURL(gallery: gallery, page: p, quality: quality)
+                let size = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                if size > 0 {
+                    doneCount += 1
+                } else {
+                    missingPages.append(p)
+                }
             }
+            return (missingPages, doneCount)
+        }.value
+
+        if Task.isCancelled {
+            activeTasks.removeValue(forKey: key)
+            recomputeActiveCount()
+            endBackgroundGraceIfIdle()
+            return
         }
 
         if missing.isEmpty {
             progressByKey[key] = DownloadProgressSnapshot(status: .completed, completedPages: total, bytesPerSec: 0)
             activeTasks.removeValue(forKey: key)
+            recomputeActiveCount()
             endBackgroundGraceIfIdle()
             return
         }
+
+        progressByKey[key] = DownloadProgressSnapshot(status: .running, completedPages: completed, bytesPerSec: 0)
 
         var windowBytes: Int64 = 0
         var windowStart = Date()
@@ -635,23 +753,17 @@ final class DownloadManager {
 
             var iterator = missing.makeIterator()
             try await withThrowingTaskGroup(of: Int64.self) { group in
-                for _ in 0..<min(effectiveWorkers, missing.count) {
-                    if let nextPage = iterator.next() {
-                        let dest = store.pageFileURL(gallery: gallery, page: nextPage, quality: quality)
-                        group.addTask {
-                            try Task.checkCancellation()
-                            return try await self.repository.downloadPageTo(
-                                gallery: gallery,
-                                number: nextPage,
-                                quality: quality,
-                                target: dest,
-                                session: session,
-                                metaMinutes: prefs.metaMinutes
-                            )
-                        }
+                func enqueueNext() {
+                    guard let nextPage = iterator.next() else { return }
+                    let dest = store.pageFileURL(gallery: gallery, page: nextPage, quality: quality)
+                    group.addTask {
+                        try Task.checkCancellation()
+                        return try await self.repository.downloadPageTo(
+                            gallery: gallery, number: nextPage, quality: quality, target: dest, session: session, metaMinutes: prefs.metaMinutes
+                        )
                     }
                 }
-
+                for _ in 0..<min(effectiveWorkers, missing.count) { enqueueNext() }
                 while let bytes = try await group.next() {
                     completed += 1
                     emit(completedCount: completed, addedBytes: bytes)
@@ -659,25 +771,14 @@ final class DownloadManager {
                         group.cancelAll()
                         throw CatError("已切换到非 Wi-Fi 网络，下载已暂停。")
                     }
-                    if let nextPage = iterator.next() {
-                        let dest = store.pageFileURL(gallery: gallery, page: nextPage, quality: quality)
-                        group.addTask {
-                            try Task.checkCancellation()
-                            return try await self.repository.downloadPageTo(
-                                gallery: gallery,
-                                number: nextPage,
-                                quality: quality,
-                                target: dest,
-                                session: session,
-                                metaMinutes: prefs.metaMinutes
-                            )
-                        }
-                    }
+                    enqueueNext()
                 }
             }
 
             if store.record(for: key) != nil {
-                let finalCount = store.downloadedCount(for: record)
+                let finalCount = await Task.detached(priority: .utility) {
+                    storeRef.downloadedCount(for: record)
+                }.value
                 progressByKey[key] = DownloadProgressSnapshot(
                     status: finalCount >= total ? .completed : .paused,
                     completedPages: finalCount,
@@ -686,7 +787,9 @@ final class DownloadManager {
             }
         } catch {
             if store.record(for: key) != nil {
-                let finalCount = store.downloadedCount(for: record)
+                let finalCount = await Task.detached(priority: .utility) {
+                    storeRef.downloadedCount(for: record)
+                }.value
                 if Task.isCancelled || error.isCancellationError {
                     progressByKey[key] = DownloadProgressSnapshot(status: .paused, completedPages: finalCount, bytesPerSec: 0)
                 } else {
@@ -700,6 +803,7 @@ final class DownloadManager {
         }
 
         activeTasks.removeValue(forKey: key)
+        recomputeActiveCount()
         endBackgroundGraceIfIdle()
     }
 
@@ -716,6 +820,7 @@ final class DownloadManager {
                 progressByKey[key] = snap
             }
         }
+        recomputeActiveCount()
         scheduleBackgroundContinuationIfNeeded()
         endBackgroundGraceIfIdle()
     }

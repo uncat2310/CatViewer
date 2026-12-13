@@ -533,7 +533,6 @@ pub async fn open_login_window(
             let mut pass_hash = String::new();
             let mut igneous = String::new();
             let mut sk = String::new();
-            let mut uconfig = String::new();
 
             let mut all_cookies = window.cookies().unwrap_or_default();
             if all_cookies.is_empty() {
@@ -564,9 +563,6 @@ pub async fn open_login_window(
                     "sk" if sk.is_empty() => {
                         sk = val;
                     }
-                    "uconfig" if uconfig.is_empty() => {
-                        uconfig = val;
-                    }
                     _ => {}
                 }
             }
@@ -577,8 +573,6 @@ pub async fn open_login_window(
                     ipb_pass_hash: pass_hash,
                     igneous,
                     sk,
-                    uconfig,
-                    display_name: String::new(),
                     ex_status: String::new(),
                     ex_message: String::new(),
                 };
@@ -694,8 +688,6 @@ pub async fn import_cookies(
             ig
         },
         sk,
-        uconfig: String::new(),
-        display_name: String::new(),
         ex_status: String::new(),
         ex_message: String::new(),
     };

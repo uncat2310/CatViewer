@@ -8,6 +8,7 @@ struct LibraryView: View {
     @State private var localSearch = ""
     @State private var visibleLocalCount = 60
     @State private var showClearHistoryConfirm = false
+    @State private var managingCloudGallery: Gallery?
 
     private var shelf: Shelf { appState.selectedShelf }
     private var cloud: BrowseState { appState.cloudState }
@@ -82,12 +83,7 @@ struct LibraryView: View {
                     }
                     .accessibilityLabel("清空阅读历史")
                 }
-                Button {
-                    appState.updatePreferences { $0.compactCatalog.toggle() }
-                } label: {
-                    Image(systemName: appState.preferences.compactCatalog ? "square.grid.2x2" : "list.bullet")
-                }
-                .accessibilityLabel(appState.preferences.compactCatalog ? "切换为封面网格" : "切换为详细列表")
+                CatalogLayoutToggleButton()
             }
         }
         .alert("清空阅读历史？", isPresented: $showClearHistoryConfirm) {
@@ -98,16 +94,16 @@ struct LibraryView: View {
         } message: {
             Text("将清除所有阅读进度记录，不影响本地收藏与离线下载。")
         }
-        .onChange(of: shelf) { _, _ in
-            visibleLocalCount = 60
-        }
-        .onChange(of: localSearch) { _, _ in
-            visibleLocalCount = 60
-        }
+        .onChange(of: shelf) { _, _ in visibleLocalCount = 60 }
+        .onChange(of: localSearch) { _, _ in visibleLocalCount = 60 }
         .onAppear {
             if shelf == .cloud && appState.session.connected {
                 appState.ensureCloudLoaded()
             }
+        }
+        .sheet(item: $managingCloudGallery) { gallery in
+            CloudFavoritesSheet(gallery: gallery)
+                .environment(appState)
         }
     }
 
@@ -144,80 +140,33 @@ struct LibraryView: View {
                         }
                     }
 
-                    // Cloud Search Field
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(CatTheme.inkSecondary)
-                        TextField("搜索云端收藏", text: $cloudSearch)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.search)
-                            .onSubmit {
-                                appState.submitSearch(cloudSearch, isCloud: true)
-                            }
-                        if !cloudSearch.isEmpty {
-                            Button {
-                                cloudSearch = ""
-                                appState.submitSearch("", isCloud: true)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(CatTheme.inkSecondary)
-                            }
-                            .accessibilityLabel("清除搜索")
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 38)
-                    .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
+                    InlineSearchField(
+                        placeholder: "搜索云端收藏",
+                        text: $cloudSearch,
+                        onSubmit: { appState.submitSearch(cloudSearch, isCloud: true) },
+                        onClear: { appState.submitSearch("", isCloud: true) }
                     )
 
-                    if let error = cloud.result.error, cloud.result.value == nil {
-                        ContentUnavailableView {
-                            Label("云端收藏加载失败", systemImage: "exclamationmark.icloud")
-                        } description: {
-                            Text(error)
-                        } actions: {
-                            Button("重试") {
-                                appState.loadCatalog(cloud.request, fresh: true)
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                        .padding(.top, 36)
-                    } else if let catalog = cloud.result.value, catalog.galleries.isEmpty {
-                        ContentUnavailableView(
-                            "暂无云端收藏",
-                            systemImage: "star.slash",
-                            description: Text("在画廊详情点击「云端收藏」即可同步至此。")
-                        )
-                        .padding(.top, 36)
-                    } else {
-                        GalleryGridView(
-                            galleries: cloud.result.value?.galleries ?? [],
-                            compact: appState.preferences.compactCatalog,
-                            isLoadingEmpty: cloud.result.value == nil && cloud.result.busy
-                        ) { gallery in
-                            appState.openDetail(gallery)
-                        }
-
-                        if let catalog = cloud.result.value, !catalog.galleries.isEmpty {
-                            PaginationCapsule(
-                                catalog: catalog,
-                                currentPage: cloud.pageIndex,
-                                busy: cloud.result.busy,
-                                onMove: { appState.moveCatalog(isCloud: true, direction: $0) },
-                                onJump: { appState.jumpCatalog(isCloud: true, targetPage: $0) }
-                            )
-                        }
-                    }
+                    CatalogContentView(
+                        result: cloud.result,
+                        pageIndex: cloud.pageIndex,
+                        errorTitle: "云端收藏加载失败",
+                        errorIcon: "exclamationmark.icloud",
+                        emptyTitle: "暂无云端收藏",
+                        emptyIcon: "star.slash",
+                        emptyDescription: "在画廊详情点击「云端收藏」即可同步至此。",
+                        onRemoveCloudFavorite: { appState.removeCloudFavorite($0) },
+                        onManageCloudFavorite: { managingCloudGallery = $0 },
+                        onRetry: { appState.loadCatalog(cloud.request, fresh: true) },
+                        onMove: { appState.moveCatalog(isCloud: true, direction: $0) },
+                        onJump: { appState.jumpCatalog(isCloud: true, targetPage: $0) }
+                    )
                 }
                 .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
                 .padding(.vertical, 10)
             }
             .refreshable {
-                appState.loadCatalog(cloud.request, fresh: true)
+                await appState.refreshCatalog(cloud.request)
             }
         }
     }
@@ -262,28 +211,10 @@ struct LibraryView: View {
             ScrollView {
                 LazyVStack(spacing: 12) {
                     if totalRaw > 24 || !localSearch.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .foregroundStyle(CatTheme.inkSecondary)
-                            TextField(shelf == .local ? "筛选 \(totalRaw) 条本地收藏…" : "筛选 \(totalRaw) 条阅读历史…", text: $localSearch)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                            if !localSearch.isEmpty {
-                                Button {
-                                    localSearch = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(CatTheme.inkSecondary)
-                                }
-                                .accessibilityLabel("清除筛选")
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 38)
-                        .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
+                        InlineSearchField(
+                            placeholder: shelf == .local ? "筛选 \(totalRaw) 条本地收藏…" : "筛选 \(totalRaw) 条阅读历史…",
+                            text: $localSearch,
+                            clearLabel: "清除筛选"
                         )
                     }
 

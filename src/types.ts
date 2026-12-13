@@ -153,7 +153,6 @@ export interface SessionSummary {
   has_pass_hash: boolean;
   has_igneous: boolean;
   igneous_preview: string;
-  display_name: string;
   ex_status: 'unlocked' | 'mystery' | 'none' | 'error' | string;
   ex_message: string;
 }

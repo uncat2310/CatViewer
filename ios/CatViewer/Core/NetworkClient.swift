@@ -107,9 +107,14 @@ actor NetworkClient {
         session auth: Session
     ) async throws -> String {
         let body: Data? = form.map { pairs in
-            var comps = URLComponents()
-            comps.queryItems = pairs.map { URLQueryItem(name: $0.0, value: $0.1) }
-            return Data((comps.percentEncodedQuery ?? "").utf8)
+            var allowed = CharacterSet.alphanumerics
+            allowed.insert(charactersIn: "-._*")
+            let encoded = pairs.map { key, val -> String in
+                let ek = (key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key).replacingOccurrences(of: "%20", with: "+")
+                let ev = (val.addingPercentEncoding(withAllowedCharacters: allowed) ?? val).replacingOccurrences(of: "%20", with: "+")
+                return "\(ek)=\(ev)"
+            }.joined(separator: "&")
+            return Data(encoded.utf8)
         }
         let (data, _) = try await requestData(
             start: url,
@@ -191,11 +196,6 @@ actor NetworkClient {
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw CatError("封面加载失败。")
         }
-        return data
-    }
-
-    func fetchBinary(_ url: URL, auth: Session, timeout: TimeInterval = 180) async throws -> Data {
-        let (data, _) = try await requestData(start: url, auth: auth, allowImages: true, timeout: timeout)
         return data
     }
 

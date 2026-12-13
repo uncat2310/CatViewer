@@ -24,17 +24,14 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +40,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -69,13 +65,17 @@ fun DownloadsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
     val cbz = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.comicbook+zip"), exported)
 
     val list = remember(records) { records.values.toList().asReversed() }
-    val activeCount = list.count { r ->
-        val st = work[r.gallery.key]?.state
-        st in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED)
-    }
-    val doneCount = list.count { r ->
-        val c = maxOf(counts[r.gallery.key] ?: 0, work[r.gallery.key]?.progress?.getInt("completed", 0) ?: 0)
-        r.gallery.pages > 0 && c >= r.gallery.pages
+    val (activeCount, doneCount) = remember(list, work, counts) {
+        var active = 0
+        var done = 0
+        for (r in list) {
+            val key = r.gallery.key
+            val info = work[key]
+            if (isActiveDownload(info?.state)) active++
+            val c = maxOf(counts[key] ?: 0, info?.progress?.getInt("completed", 0) ?: 0)
+            if (r.gallery.pages > 0 && c >= r.gallery.pages) done++
+        }
+        active to done
     }
     val subtitle = if (list.isEmpty()) null else "下载中 $activeCount · 已完成 $doneCount · 共 ${list.size} 项"
 
@@ -132,16 +132,12 @@ fun DownloadsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
 
     val item = records[remove]
     if (item != null) {
-        AlertDialog(
-            onDismissRequest = { remove = null },
-            title = { Text("移除离线下载？") },
-            text = { Text("将删除「${item.gallery.title}」的本地离线图片文件。") },
-            confirmButton = {
-                TextButton(onClick = { vm.deleteDownload(item); remove = null }) {
-                    Text("移除", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } }
+        ConfirmDialog(
+            title = "移除离线下载？",
+            body = "将删除「${item.gallery.title}」的本地离线图片文件。",
+            confirmLabel = "移除",
+            onDismiss = { remove = null },
+            onConfirm = { vm.deleteDownload(item); remove = null }
         )
     }
 }
@@ -166,7 +162,7 @@ private fun DownloadCard(
     val gallery = data.gallery
     val total = gallery.pages
     val finished = total > 0 && count >= total
-    val active = work?.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED)
+    val active = isActiveDownload(work?.state)
     val failed = work?.state == WorkInfo.State.FAILED && !finished
     val errorMsg = if (failed) work?.outputData?.getString("error") else null
 
@@ -217,12 +213,10 @@ private fun DownloadCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    LinearProgressIndicator(
-                        progress = { (count.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
-                        color = barColor,
-                        trackColor = colors.surfaceContainerHigh,
-                        drawStopIndicator = {}
+                    SlimProgressBar(
+                        progress = count.toFloat() / total.coerceAtLeast(1),
+                        modifier = Modifier.fillMaxWidth(),
+                        color = barColor
                     )
                 }
                 Box {

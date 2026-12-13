@@ -3,7 +3,7 @@ use scraper::{ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::OnceLock,
+    sync::LazyLock,
 };
 use url::Url;
 
@@ -299,8 +299,19 @@ pub fn make_page_url(base: &Url, gid: u64, page: usize, ptoken: &str) -> Url {
     Url::parse(&format!("https://{host}/s/{ptoken}/{gid}-{page}")).expect("valid page url")
 }
 
-fn select(css: &str) -> Selector {
-    Selector::parse(css).expect("static selector")
+macro_rules! sel {
+    ($css:expr) => {{
+        static S: LazyLock<Selector> =
+            LazyLock::new(|| Selector::parse($css).expect("static selector"));
+        &*S
+    }};
+}
+
+macro_rules! re {
+    ($pat:expr) => {{
+        static R: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).expect("static regex"));
+        &*R
+    }};
 }
 
 fn clean_text(element: ElementRef) -> String {
@@ -311,8 +322,8 @@ fn clean_text(element: ElementRef) -> String {
         .join(" ")
 }
 
-fn text(root: ElementRef, css: &str) -> String {
-    root.select(&select(css))
+fn text(root: ElementRef, selector: &Selector) -> String {
+    root.select(selector)
         .next()
         .map(clean_text)
         .unwrap_or_default()
@@ -342,11 +353,7 @@ fn style_image(base: &Url, style: &str) -> Option<String> {
 }
 
 fn parse_rating_from_style(style: &str) -> f32 {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"background-position\s*:\s*(-?\d+)px\s+(-?\d+)px").expect("regex")
-    });
-    let Some(caps) = re.captures(style) else {
+    let Some(caps) = re!(r"background-position\s*:\s*(-?\d+)px\s+(-?\d+)px").captures(style) else {
         return 0.0;
     };
     let x: i32 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
@@ -359,18 +366,16 @@ fn parse_rating_from_style(style: &str) -> f32 {
 }
 
 fn parse_exact_pages_text(s: &str) -> usize {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^\s*(\d+)\s*pages?\s*$").expect("regex"));
-    re.captures(s)
+    re!(r"^\s*(\d+)\s*pages?\s*$")
+        .captures(s)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse().ok())
         .unwrap_or(0)
 }
 
 fn parse_pages_text(s: &str) -> usize {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"\b(\d+)\s*pages?\b").expect("regex"));
-    re.captures(s)
+    re!(r"\b(\d+)\s*pages?\b")
+        .captures(s)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse().ok())
         .unwrap_or(0)
@@ -410,9 +415,9 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
     let mut seen = HashSet::new();
     let mut galleries = Vec::new();
 
-    for card in root.select(&select(".itg tr, .itg .gl1t, .itg .gl1e, .itg .gl1m")) {
+    for card in root.select(sel!(".itg tr, .itg .gl1t, .itg .gl1e, .itg .gl1m")) {
         let Some((anchor, url)) = card
-            .select(&select("a[href]"))
+            .select(sel!("a[href]"))
             .filter_map(|a| Some((a, gallery_url(base.join(a.attr("href")?).ok()?)?)))
             .next()
         else {
@@ -421,7 +426,7 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
         let Some((gid, token)) = parse_gallery_id_token(&url) else {
             continue;
         };
-        let mut title = text(card, ".glink");
+        let mut title = text(card, sel!(".glink"));
         if title.is_empty() {
             title = clean_text(anchor);
         }
@@ -429,25 +434,25 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             continue;
         }
         let cover = card
-            .select(&select(".glthumb img, .gl3t img, .gl1e img, img"))
+            .select(sel!(".glthumb img, .gl3t img, .gl1e img, img"))
             .find_map(|el| image_element(base, el));
 
-        let category = text(card, ".cn, .cs");
+        let category = text(card, sel!(".cn, .cs"));
         let posted = card
-            .select(&select("[id^='posted_']"))
+            .select(sel!("[id^='posted_']"))
             .next()
             .map(clean_text)
             .unwrap_or_default();
 
         let rating = card
-            .select(&select(".ir[style]"))
+            .select(sel!(".ir[style]"))
             .next()
             .and_then(|el| el.attr("style"))
             .map(parse_rating_from_style)
             .unwrap_or(0.0);
 
         let pages = card
-            .select(&select(".gl4c div, .gl5t div, .gl3e div, td div, td"))
+            .select(sel!(".gl4c div, .gl5t div, .gl3e div, td div, td"))
             .find_map(|el| {
                 if el.children().any(|n| n.value().is_element()) {
                     return None;
@@ -457,7 +462,7 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
                 (n > 0).then_some(n)
             })
             .or_else(|| {
-                card.select(&select(".gl4c div, .gl5t div, .gl3e div, td"))
+                card.select(sel!(".gl4c div, .gl5t div, .gl3e div, td"))
                     .find_map(|el| {
                         let t = clean_text(el);
                         let n = parse_pages_text(&t);
@@ -467,14 +472,14 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             .unwrap_or(0);
 
         let uploader = card
-            .select(&select(".gl4c a, .gl3e a[href*='uploader']"))
+            .select(sel!(".gl4c a, .gl3e a[href*='uploader']"))
             .next()
             .map(clean_text)
             .unwrap_or_default();
 
         let mut tags = Vec::new();
         let mut language = String::new();
-        for tag_el in card.select(&select(".gt, .gtl")) {
+        for tag_el in card.select(sel!(".gt, .gtl")) {
             let full = tag_el
                 .attr("title")
                 .map(|s| s.trim().to_string())
@@ -507,50 +512,44 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
         });
     }
 
-    let full_text_lower = clean_text(root).to_ascii_lowercase();
-    let empty_ok = root.select(&select(".itg, .ido, .dms, .searchtext")).next().is_some()
-        && (full_text_lower.contains("no hits found")
-            || full_text_lower.contains("no unfiltered results")
-            || full_text_lower.contains("you do not have any favorites"));
+    if galleries.is_empty() {
+        let full_text_lower = clean_text(root).to_ascii_lowercase();
+        let empty_ok = root
+            .select(sel!(".itg, .ido, .dms, .searchtext"))
+            .next()
+            .is_some()
+            && (full_text_lower.contains("no hits found")
+                || full_text_lower.contains("no unfiltered results")
+                || full_text_lower.contains("you do not have any favorites"));
 
-    if galleries.is_empty() && !empty_ok {
-        return Err(page_error(
-            root,
-            "找不到画廊列表。站点可能要求登录、IP 受限或页面结构已变化。",
-        ));
+        if !empty_ok {
+            return Err(page_error(
+                root,
+                "找不到画廊列表。站点可能要求登录、IP 受限或页面结构已变化。",
+            ));
+        }
     }
 
-    let cursor = |css: &str| {
-        root.select(&select(css))
+    let cursor = |selector: &Selector| {
+        root.select(selector)
             .filter_map(|a| base.join(a.attr("href")?).ok())
             .find(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
             .map(Into::into)
     };
+    let ptt_link = |label: &str| {
+        root.select(sel!(".ptt td a[href]"))
+            .find(|a| clean_text(*a) == label)
+            .and_then(|a| base.join(a.attr("href")?).ok())
+            .filter(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
+            .map(Into::into)
+    };
 
-    let first = cursor("#dfirst[href], #ufirst[href]").or_else(|| {
-        root.select(&select(".ptt td a[href]"))
-            .find(|a| clean_text(*a) == "1")
-            .and_then(|a| base.join(a.attr("href")?).ok())
-            .filter(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
-            .map(Into::into)
-    });
-    let next = cursor("#dnext[href], #unext[href]").or_else(|| {
-        root.select(&select(".ptt td a[href]"))
-            .find(|a| clean_text(*a) == ">")
-            .and_then(|a| base.join(a.attr("href")?).ok())
-            .filter(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
-            .map(Into::into)
-    });
-    let previous = cursor("#dprev[href], #uprev[href]").or_else(|| {
-        root.select(&select(".ptt td a[href]"))
-            .find(|a| clean_text(*a) == "<")
-            .and_then(|a| base.join(a.attr("href")?).ok())
-            .filter(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
-            .map(Into::into)
-    });
-    let last = cursor("#dlast[href], #ulast[href]");
+    let first = cursor(sel!("#dfirst[href], #ufirst[href]")).or_else(|| ptt_link("1"));
+    let next = cursor(sel!("#dnext[href], #unext[href]")).or_else(|| ptt_link(">"));
+    let previous = cursor(sel!("#dprev[href], #uprev[href]")).or_else(|| ptt_link("<"));
+    let last = cursor(sel!("#dlast[href], #ulast[href]"));
 
-    let total_hint = text(root, ".searchtext");
+    let total_hint = text(root, sel!(".searchtext"));
     let total_results = parse_total_results(&total_hint);
     let fav_folders = if base.path().contains("favorites.php") {
         parse_fav_folders(root)
@@ -572,11 +571,10 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
 }
 
 fn parse_fav_folders(root: ElementRef) -> Vec<CloudFavFolder> {
-    static RE_CAT: OnceLock<Regex> = OnceLock::new();
-    let re = RE_CAT.get_or_init(|| Regex::new(r"favcat=(\d+)").expect("regex"));
+    let re = re!(r"favcat=(\d+)");
     let mut folders = BTreeMap::new();
 
-    for fp in root.select(&select(".fp")) {
+    for fp in root.select(sel!(".fp")) {
         let Some(onclick) = fp.attr("onclick") else {
             continue;
         };
@@ -591,7 +589,7 @@ fn parse_fav_folders(root: ElementRef) -> Vec<CloudFavFolder> {
 
         let mut count = 0usize;
         let mut name = String::new();
-        for div in fp.select(&select("div")) {
+        for div in fp.select(sel!("div")) {
             if div.children().any(|n| n.value().is_element()) {
                 continue;
             }
@@ -624,11 +622,7 @@ fn parse_fav_folders(root: ElementRef) -> Vec<CloudFavFolder> {
 }
 
 fn parse_fav_slot_from_style(style: &str) -> Option<u8> {
-    static RE_POS: OnceLock<Regex> = OnceLock::new();
-    let re = RE_POS.get_or_init(|| {
-        Regex::new(r"background-position\s*:\s*(-?\d+)(?:px)?\s+(-?\d+)(?:px)?").expect("regex")
-    });
-    let y: i32 = re
+    let y: i32 = re!(r"background-position\s*:\s*(-?\d+)(?:px)?\s+(-?\d+)(?:px)?")
         .captures(style)?
         .get(2)?
         .as_str()
@@ -653,7 +647,7 @@ pub fn parse_fav_popup(source: &str) -> Result<CloudFavOptions, String> {
     }
 
     let mut label_by_id: BTreeMap<String, String> = BTreeMap::new();
-    for lbl in root.select(&select("label[for]")) {
+    for lbl in root.select(sel!("label[for]")) {
         if let Some(for_id) = lbl.attr("for") {
             let txt = clean_text(lbl);
             if !txt.is_empty() {
@@ -666,7 +660,7 @@ pub fn parse_fav_popup(source: &str) -> Result<CloudFavOptions, String> {
     let mut checked_slot: Option<u8> = None;
     let mut has_favdel = false;
 
-    for input in root.select(&select("input[name='favcat']")) {
+    for input in root.select(sel!("input[name='favcat']")) {
         let Some(val) = input.attr("value") else {
             continue;
         };
@@ -737,14 +731,14 @@ pub fn parse_fav_popup(source: &str) -> Result<CloudFavOptions, String> {
         .collect();
 
     let apply_val = root
-        .select(&select("input[name='apply']"))
+        .select(sel!("input[name='apply']"))
         .next()
         .and_then(|el| el.attr("value"))
         .unwrap_or_default();
     let is_favorited = has_favdel || apply_val.eq_ignore_ascii_case("apply changes");
 
     let note = root
-        .select(&select("textarea[name='favnote']"))
+        .select(sel!("textarea[name='favnote']"))
         .next()
         .map(|el| el.text().collect::<String>())
         .unwrap_or_default();
@@ -758,11 +752,8 @@ pub fn parse_fav_popup(source: &str) -> Result<CloudFavOptions, String> {
 }
 
 fn parse_total_results(hint: &str) -> Option<u64> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"(?i)found\s+(?:about\s+)?([\d,]+)\s+results?").expect("regex")
-    });
-    re.captures(hint)
+    re!(r"(?i)found\s+(?:about\s+)?([\d,]+)\s+results?")
+        .captures(hint)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().replace(',', "").parse::<u64>().ok())
 }
@@ -770,18 +761,8 @@ fn parse_total_results(hint: &str) -> Option<u64> {
 type SpriteStyle = (Option<String>, Option<i32>, Option<i32>, Option<u32>, Option<u32>);
 
 fn parse_sprite_style(base: &Url, style: &str) -> SpriteStyle {
-    static RE_POS: OnceLock<Regex> = OnceLock::new();
-    static RE_W: OnceLock<Regex> = OnceLock::new();
-    static RE_H: OnceLock<Regex> = OnceLock::new();
-
     let url = style_image(base, style);
-    let pos_re = RE_POS.get_or_init(|| {
-        Regex::new(r"url\([^)]+\)\s+(-?\d+)(?:px)?\s+(-?\d+)(?:px)?").expect("regex")
-    });
-    let w_re = RE_W.get_or_init(|| Regex::new(r"width\s*:\s*(\d+)px").expect("regex"));
-    let h_re = RE_H.get_or_init(|| Regex::new(r"height\s*:\s*(\d+)px").expect("regex"));
-
-    let (sx, sy) = pos_re
+    let (sx, sy) = re!(r"url\([^)]+\)\s+(-?\d+)(?:px)?\s+(-?\d+)(?:px)?")
         .captures(style)
         .map(|c| {
             (
@@ -790,11 +771,11 @@ fn parse_sprite_style(base: &Url, style: &str) -> SpriteStyle {
             )
         })
         .unwrap_or((None, None));
-    let w = w_re
+    let w = re!(r"width\s*:\s*(\d+)px")
         .captures(style)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<u32>().ok());
-    let h = h_re
+    let h = re!(r"height\s*:\s*(\d+)px")
         .captures(style)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<u32>().ok());
@@ -804,7 +785,7 @@ fn parse_sprite_style(base: &Url, style: &str) -> SpriteStyle {
 
 pub fn parse_previews(root: ElementRef, base: &Url) -> BTreeMap<usize, PreviewItem> {
     let mut map = BTreeMap::new();
-    for a in root.select(&select("#gdt a[href]")) {
+    for a in root.select(sel!("#gdt a[href]")) {
         let Some(href) = a.attr("href") else { continue };
         let Ok(url) = base.join(href) else { continue };
         let Some((page, ptoken)) = parse_page_url(&url, base) else {
@@ -818,7 +799,7 @@ pub fn parse_previews(root: ElementRef, base: &Url) -> BTreeMap<usize, PreviewIt
         let mut width = None;
         let mut height = None;
 
-        if let Some(div) = a.select(&select("div[style*='url(']")).next() {
+        if let Some(div) = a.select(sel!("div[style*='url(']")).next() {
             if let Some(style) = div.attr("style") {
                 let (u, x, y, w, h) = parse_sprite_style(base, style);
                 thumb_url = u;
@@ -827,7 +808,7 @@ pub fn parse_previews(root: ElementRef, base: &Url) -> BTreeMap<usize, PreviewIt
                 width = w;
                 height = h;
             }
-        } else if let Some(img) = a.select(&select("img")).next() {
+        } else if let Some(img) = a.select(sel!("img")).next() {
             thumb_url = image_element(base, img);
         } else if let Some(parent) = a.parent().and_then(ElementRef::wrap)
             && let Some(style) = parent.attr("style")
@@ -863,7 +844,7 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
     }
     let document = Html::parse_document(source);
     let root = document.root_element();
-    let title = text(root, "#gn");
+    let title = text(root, sel!("#gn"));
     let previews = parse_previews(root, base);
     if title.is_empty() {
         return Err(page_error(
@@ -879,8 +860,8 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
     let mut total = 0usize;
     let mut favorited_count = String::new();
 
-    for row in root.select(&select("#gdd tr")) {
-        let cells: Vec<_> = row.select(&select("td")).map(clean_text).collect();
+    for row in root.select(sel!("#gdd tr")) {
+        let cells: Vec<_> = row.select(sel!("td")).map(clean_text).collect();
         let [label, value] = cells.as_slice() else {
             continue;
         };
@@ -905,33 +886,33 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
         total = previews.last_key_value().map_or(0, |(&n, _)| n);
     }
 
-    let rating_label = text(root, "#rating_label");
+    let rating_label = text(root, sel!("#rating_label"));
     let rating = rating_label
         .split_whitespace()
         .last()
         .and_then(|s| s.parse::<f32>().ok())
         .unwrap_or(0.0);
-    let rating_count = text(root, "#rating_count");
+    let rating_count = text(root, sel!("#rating_count"));
 
     let cover = root
-        .select(&select("#gd1 [style]"))
+        .select(sel!("#gd1 [style]"))
         .find_map(|el| style_image(base, el.attr("style")?))
         .or_else(|| {
-            root.select(&select("#gd1 img"))
+            root.select(sel!("#gd1 img"))
                 .find_map(|el| image_element(base, el))
         });
 
     let mut tag_groups = Vec::new();
     let mut flat_tags = Vec::new();
-    for row in root.select(&select("#taglist tr")) {
+    for row in root.select(sel!("#taglist tr")) {
         let ns_raw = row
-            .select(&select("td.tc"))
+            .select(sel!("td.tc"))
             .next()
             .map(clean_text)
             .unwrap_or_default();
         let ns = ns_raw.trim_end_matches(':').to_string();
         let tags: Vec<String> = row
-            .select(&select("td:nth-child(2) a"))
+            .select(sel!("td:nth-child(2) a"))
             .map(clean_text)
             .filter(|s| !s.is_empty())
             .collect();
@@ -968,14 +949,14 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
         1
     };
 
-    let uploader = text(root, "#gdn");
-    let category = text(root, "#gdc .cn, #gdc .cs, #gdc");
+    let uploader = text(root, sel!("#gdn"));
+    let category = text(root, sel!("#gdc .cn, #gdc .cs, #gdc"));
 
-    let raw_fav_link = text(root, "#favoritelink");
+    let raw_fav_link = text(root, sel!("#favoritelink"));
     let (cloud_fav_slot, cloud_fav_name) =
         if !raw_fav_link.is_empty() && !raw_fav_link.eq_ignore_ascii_case("add to favorites") {
             let slot = root
-                .select(&select("#fav[style]"))
+                .select(sel!("#fav[style]"))
                 .next()
                 .and_then(|el| el.attr("style"))
                 .and_then(parse_fav_slot_from_style)
@@ -1002,7 +983,7 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
             language,
             tags: flat_tags,
         },
-        original_title: text(root, "#gj"),
+        original_title: text(root, sel!("#gj")),
         file_size,
         rating_count,
         favorited_count,
@@ -1019,12 +1000,7 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
 }
 
 pub fn extract_archiver_url(base: &Url, source: &str) -> Option<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r#"['"](https?://(?:e-hentai|exhentai)\.org/archiver\.php\?[^'"]+|/?archiver\.php\?[^'"]+)['"]"#)
-            .expect("regex")
-    });
-    let raw = re
+    let raw = re!(r#"['"](https?://(?:e-hentai|exhentai)\.org/archiver\.php\?[^'"]+|/?archiver\.php\?[^'"]+)['"]"#)
         .captures(source)
         .and_then(|c| c.get(1))
         .map(|m| unescape_html_basic(m.as_str()))?;
@@ -1033,11 +1009,6 @@ pub fn extract_archiver_url(base: &Url, source: &str) -> Option<String> {
 }
 
 pub fn parse_image_limits(source: &str) -> Result<ImageQuotaInfo, String> {
-    static RE_LIMIT: OnceLock<Regex> = OnceLock::new();
-    static RE_REGEN: OnceLock<Regex> = OnceLock::new();
-    static RE_RESET: OnceLock<Regex> = OnceLock::new();
-    static RE_UNLOCK: OnceLock<Regex> = OnceLock::new();
-
     if source.trim().is_empty() {
         return Err("站点返回了空页面，请检查登录状态或代理。".into());
     }
@@ -1051,23 +1022,17 @@ pub fn parse_image_limits(source: &str) -> Result<ImageQuotaInfo, String> {
 
     // Prefer the first .homebox (Image Limits section) when available so later boxes don't interfere
     let box_text = root
-        .select(&select(".homebox"))
+        .select(sel!(".homebox"))
         .next()
         .map(clean_text)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| full.clone());
     let box_lower = box_text.to_ascii_lowercase();
 
-    let limit_re = RE_LIMIT.get_or_init(|| {
-        Regex::new(r"(?i)(?:currently\s+at|has\s+used)\s+([\d,]+)\s+towards\s+a\s+limit\s+of\s+([\d,]+)")
-            .expect("regex")
-    });
-    let regen_re = RE_REGEN
-        .get_or_init(|| Regex::new(r"(?i)rate\s+of\s+([\d,]+)\s+per\s+minute").expect("regex"));
-    let reset_re = RE_RESET
-        .get_or_init(|| Regex::new(r"(?i)reset\s+cost\s*:\s*([\d,]+)\s*gp").expect("regex"));
-    let unlock_re = RE_UNLOCK
-        .get_or_init(|| Regex::new(r"(?i)spending\s+([\d,]+)\s*gp").expect("regex"));
+    let limit_re = re!(r"(?i)(?:currently\s+at|has\s+used)\s+([\d,]+)\s+towards\s+a\s+limit\s+of\s+([\d,]+)");
+    let regen_re = re!(r"(?i)rate\s+of\s+([\d,]+)\s+per\s+minute");
+    let reset_re = re!(r"(?i)reset\s+cost\s*:\s*([\d,]+)\s*gp");
+    let unlock_re = re!(r"(?i)spending\s+([\d,]+)\s*gp");
 
     // Case 1: Account-tied numeric quota ("currently at X towards a limit of Y")
     if let Some(caps) = limit_re.captures(&box_text).or_else(|| limit_re.captures(&full)) {
@@ -1162,7 +1127,6 @@ pub fn parse_image_limits(source: &str) -> Result<ImageQuotaInfo, String> {
 }
 
 pub fn parse_archiver_page(archiver_url: &str, source: &str) -> Result<ArchiveInfo, String> {
-    static RE_FUNDS: OnceLock<Regex> = OnceLock::new();
     if source.trim().is_empty() {
         return Err("归档页面返回为空，请检查登录态或代理设置。".into());
     }
@@ -1174,20 +1138,16 @@ pub fn parse_archiver_page(archiver_url: &str, source: &str) -> Result<ArchiveIn
         return Err("官方原图归档下载需要先登录 E-Hentai 账号。".into());
     }
 
-    let funds_re = RE_FUNDS.get_or_init(|| {
-        Regex::new(r"(?i)current\s+funds\s*:\s*([\d,]+\s*GP(?:\s+[\d,]+\s*Credits)?|[\d,]+\s*Credits)")
-            .expect("regex")
-    });
-    let funds = funds_re
+    let funds = re!(r"(?i)current\s+funds\s*:\s*([\d,]+\s*GP(?:\s+[\d,]+\s*Credits)?|[\d,]+\s*Credits)")
         .captures(&full)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().trim().replace("  ", " · "))
         .unwrap_or_default();
 
     let mut options = Vec::new();
-    for form in root.select(&select("form")) {
+    for form in root.select(sel!("form")) {
         let Some(dltype) = form
-            .select(&select("input[name='dltype']"))
+            .select(sel!("input[name='dltype']"))
             .next()
             .and_then(|el| el.attr("value"))
             .map(|v| v.trim().to_ascii_lowercase())
@@ -1197,7 +1157,7 @@ pub fn parse_archiver_page(archiver_url: &str, source: &str) -> Result<ArchiveIn
         };
 
         let dlcheck = form
-            .select(&select("input[name='dlcheck']"))
+            .select(sel!("input[name='dlcheck']"))
             .next()
             .and_then(|el| el.attr("value"))
             .map(|v| v.trim().to_string())
@@ -1215,7 +1175,7 @@ pub fn parse_archiver_page(archiver_url: &str, source: &str) -> Result<ArchiveIn
             .parent()
             .and_then(ElementRef::wrap)
             .and_then(|p| {
-                if p.select(&select("strong")).next().is_some() {
+                if p.select(sel!("strong")).next().is_some() {
                     Some(p)
                 } else {
                     p.parent().and_then(ElementRef::wrap)
@@ -1224,7 +1184,7 @@ pub fn parse_archiver_page(archiver_url: &str, source: &str) -> Result<ArchiveIn
 
         let mut strongs: Vec<String> = container
             .map(|c| {
-                c.select(&select("strong"))
+                c.select(sel!("strong"))
                     .map(clean_text)
                     .filter(|s| !s.is_empty())
                     .collect()
@@ -1283,7 +1243,6 @@ pub fn parse_archiver_page(archiver_url: &str, source: &str) -> Result<ArchiveIn
 }
 
 pub fn parse_archiver_download_url(base: &Url, source: &str) -> Result<Url, String> {
-    static RE_LOC: OnceLock<Regex> = OnceLock::new();
     if source.trim().is_empty() {
         return Err("归档服务器返回空响应，请重试。".into());
     }
@@ -1291,15 +1250,13 @@ pub fn parse_archiver_download_url(base: &Url, source: &str) -> Result<Url, Stri
     let root = document.root_element();
 
     let raw_link = root
-        .select(&select("#continue a[href], a[href*='/archive/']"))
+        .select(sel!("#continue a[href], a[href*='/archive/']"))
         .next()
         .and_then(|a| a.attr("href"))
         .map(unescape_html_basic)
         .or_else(|| {
-            let re = RE_LOC.get_or_init(|| {
-                Regex::new(r#"document\.location\s*=\s*["']([^"']+)["']"#).expect("regex")
-            });
-            re.captures(source)
+            re!(r#"document\.location\s*=\s*["']([^"']+)["']"#)
+                .captures(source)
                 .and_then(|c| c.get(1))
                 .map(|m| unescape_html_basic(m.as_str()))
         });
@@ -1330,20 +1287,15 @@ pub fn parse_archiver_download_url(base: &Url, source: &str) -> Result<Url, Stri
 }
 
 fn nl_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"return\s+nl\('([^']+)'\)"#).expect("nl regex"))
+    re!(r#"return\s+nl\('([^']+)'\)"#)
 }
 
 fn origin_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"href="([^"]+fullimg[^"]*)""#).expect("origin regex"))
+    re!(r#"href="([^"]+fullimg[^"]*)""#)
 }
 
 pub fn parse_image_page(base: &Url, source: &str) -> Result<ImagePageInfo, String> {
-    static RE_SHOWKEY: OnceLock<Regex> = OnceLock::new();
-
-    let showkey_re = RE_SHOWKEY
-        .get_or_init(|| Regex::new(r#"var\s+showkey\s*=\s*"([0-9a-zA-Z_-]+)""#).expect("showkey regex"));
+    let showkey_re = re!(r#"var\s+showkey\s*=\s*"([0-9a-zA-Z_-]+)""#);
     let nl_re = nl_regex();
     let origin_re = origin_regex();
 
@@ -1351,7 +1303,7 @@ pub fn parse_image_page(base: &Url, source: &str) -> Result<ImagePageInfo, Strin
     let root = document.root_element();
 
     let img_str = root
-        .select(&select("#img"))
+        .select(sel!("#img"))
         .find_map(|el| image_element(base, el))
         .ok_or_else(|| page_error(root, "未找到本页图片链接。"))?;
 
@@ -1384,9 +1336,7 @@ pub fn parse_image_page(base: &Url, source: &str) -> Result<ImagePageInfo, Strin
 }
 
 pub fn parse_showpage_api(base: &Url, json_text: &str) -> Result<ImagePageInfo, String> {
-    static RE_IMG: OnceLock<Regex> = OnceLock::new();
-
-    let img_re = RE_IMG.get_or_init(|| Regex::new(r#"<img[^>]*src="([^"]+)""#).expect("img regex"));
+    let img_re = re!(r#"<img[^>]*src="([^"]+)""#);
     let nl_re = nl_regex();
     let origin_re = origin_regex();
 
@@ -1451,11 +1401,11 @@ fn unescape_html_basic(s: &str) -> String {
 }
 
 fn page_error(root: ElementRef, fallback: &str) -> String {
-    let title = text(root, "title").to_ascii_lowercase();
+    let title = text(root, sel!("title")).to_ascii_lowercase();
     if title.contains("just a moment") || title.contains("access denied") {
         return "站点触发 Cloudflare 验证或拒绝访问，请稍后重试或切换代理节点。".into();
     }
-    let detail = text(root, ".d > p");
+    let detail = text(root, sel!(".d > p"));
     if !detail.is_empty() && detail.chars().count() <= 240 {
         return format!("{fallback} ({detail})");
     }

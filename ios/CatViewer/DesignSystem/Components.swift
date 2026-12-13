@@ -1,6 +1,33 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Shared View Modifiers
+
+extension View {
+    func catCard(cornerRadius: CGFloat = 14, fill: Color = CatTheme.surface) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return self
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+    }
+
+    func shareFileSheet(url: Binding<URL?>, detents: Set<PresentationDetent> = []) -> some View {
+        sheet(isPresented: Binding(
+            get: { url.wrappedValue != nil },
+            set: { if !$0 { url.wrappedValue = nil } }
+        )) {
+            if let fileURL = url.wrappedValue {
+                if detents.isEmpty {
+                    ShareSheet(items: [fileURL])
+                } else {
+                    ShareSheet(items: [fileURL])
+                        .presentationDetents(detents)
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Brand Icon
 
 struct BrandCatAvatar: View {
@@ -21,7 +48,7 @@ struct BrandCatAvatar: View {
     }
 }
 
-// MARK: - Status Pill & Category Dot
+// MARK: - Status Pill, Category Dot & Rating Badge
 
 struct CategoryDot: View {
     let color: Color
@@ -58,18 +85,179 @@ struct StatusPill: View {
     }
 }
 
+struct RatingBadge: View {
+    let rating: String
+    var count: String? = nil
+    var spacing: CGFloat = 2
+    var iconFont: Font = .caption2
+    var textColor: Color = CatTheme.inkSecondary
+
+    var body: some View {
+        if !rating.isEmpty && rating != "0.0" {
+            HStack(spacing: spacing) {
+                Image(systemName: "star.fill")
+                    .font(iconFont)
+                    .foregroundStyle(CatTheme.star)
+                let suffix = (count?.isEmpty == false) ? " (\(count!))" : ""
+                Text("\(rating)\(suffix)")
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(textColor)
+            }
+        }
+    }
+}
+
 struct CoverOverlayBadge: View {
     let text: String
     var compact: Bool = false
 
     var body: some View {
         Text(text)
-            .font((compact ? Font.caption2 : Font.caption2).weight(.semibold))
+            .font(.caption2.weight(.semibold))
             .monospacedDigit()
             .foregroundStyle(CatTheme.badgeInk)
             .padding(.horizontal, compact ? 6 : 7)
             .padding(.vertical, compact ? 2 : 3)
             .background(CatTheme.badgeBackdrop, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
+// MARK: - Shared Toolbar & Search Controls
+
+struct CatalogLayoutToggleButton: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        Button {
+            appState.updatePreferences { $0.compactCatalog.toggle() }
+        } label: {
+            Image(systemName: appState.preferences.compactCatalog ? "square.grid.2x2" : "list.bullet")
+        }
+        .accessibilityLabel(appState.preferences.compactCatalog ? "切换为封面网格" : "切换为详细列表")
+    }
+}
+
+struct InlineSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+    var clearLabel: String = "清除搜索"
+    var onSubmit: (() -> Void)? = nil
+    var onClear: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(CatTheme.inkSecondary)
+            TextField(placeholder, text: $text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(onSubmit != nil ? .search : .done)
+                .onSubmit { onSubmit?() }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    onClear?()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(CatTheme.inkSecondary)
+                }
+                .accessibilityLabel(clearLabel)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .catCard(cornerRadius: 11)
+    }
+}
+
+// MARK: - Shared Catalog Content View (Browse, Cloud Favorites & Scoped Tag Search)
+
+struct CatalogContentView<ExtraErrorActions: View>: View {
+    @Environment(AppState.self) private var appState
+
+    let result: LoadState<Catalog>
+    let pageIndex: Int
+    var errorTitle: String = "加载失败"
+    var errorIcon: String = "wifi.exclamationmark"
+    var emptyTitle: String = "没有找到画廊"
+    var emptyIcon: String = "magnifyingglass"
+    var emptyDescription: String = "试试调整搜索关键词或放宽分类筛选条件。"
+    var showFooterError: Bool = false
+    var onRemoveCloudFavorite: ((Gallery) -> Void)? = nil
+    var onManageCloudFavorite: ((Gallery) -> Void)? = nil
+    let onRetry: () -> Void
+    let onMove: (String) -> Void
+    let onJump: (Int) -> Void
+    @ViewBuilder let extraErrorActions: () -> ExtraErrorActions
+
+    init(
+        result: LoadState<Catalog>, pageIndex: Int,
+        errorTitle: String = "加载失败", errorIcon: String = "wifi.exclamationmark",
+        emptyTitle: String = "没有找到画廊", emptyIcon: String = "magnifyingglass",
+        emptyDescription: String = "试试调整搜索关键词或放宽分类筛选条件。",
+        showFooterError: Bool = false,
+        onRemoveCloudFavorite: ((Gallery) -> Void)? = nil,
+        onManageCloudFavorite: ((Gallery) -> Void)? = nil,
+        onRetry: @escaping () -> Void, onMove: @escaping (String) -> Void, onJump: @escaping (Int) -> Void,
+        @ViewBuilder extraErrorActions: @escaping () -> ExtraErrorActions = { EmptyView() }
+    ) {
+        self.result = result; self.pageIndex = pageIndex
+        self.errorTitle = errorTitle; self.errorIcon = errorIcon
+        self.emptyTitle = emptyTitle; self.emptyIcon = emptyIcon; self.emptyDescription = emptyDescription
+        self.showFooterError = showFooterError
+        self.onRemoveCloudFavorite = onRemoveCloudFavorite
+        self.onManageCloudFavorite = onManageCloudFavorite
+        self.onRetry = onRetry; self.onMove = onMove; self.onJump = onJump
+        self.extraErrorActions = extraErrorActions
+    }
+
+    var body: some View {
+        if let error = result.error, result.value == nil {
+            ContentUnavailableView {
+                Label(errorTitle, systemImage: errorIcon)
+            } description: {
+                Text(error)
+            } actions: {
+                Button("重试", action: onRetry)
+                    .buttonStyle(.borderedProminent)
+                extraErrorActions()
+            }
+            .padding(.top, 36)
+        } else if let catalog = result.value, catalog.galleries.isEmpty {
+            ContentUnavailableView(
+                emptyTitle,
+                systemImage: emptyIcon,
+                description: Text(emptyDescription)
+            )
+            .padding(.top, 36)
+        } else {
+            GalleryGridView(
+                galleries: result.value?.galleries ?? [],
+                compact: appState.preferences.compactCatalog,
+                isLoadingEmpty: result.value == nil && result.busy,
+                onRemoveCloudFavorite: onRemoveCloudFavorite,
+                onManageCloudFavorite: onManageCloudFavorite
+            ) { gallery in
+                appState.openDetail(gallery)
+            }
+
+            if let catalog = result.value, !catalog.galleries.isEmpty {
+                if showFooterError, let error = result.error {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(CatTheme.destructive)
+                        .padding(.top, 4)
+                }
+                PaginationCapsule(
+                    catalog: catalog,
+                    currentPage: pageIndex,
+                    busy: result.busy,
+                    onMove: onMove,
+                    onJump: onJump
+                )
+            }
+        }
     }
 }
 
@@ -88,8 +276,7 @@ struct CachedCoverView: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let memKey = urlString.isEmpty ? "" : "cover:\(urlString):\(Int(maxPixelSize))"
-        let displayImage = image ?? (memKey.isEmpty ? nil : appState.imageCache.memoryImage(for: memKey))
+        let displayImage = image ?? appState.imageCache.cachedCover(urlString: urlString, maxPixelSize: maxPixelSize)
         ZStack {
             CatTheme.surfaceTertiary
 
@@ -130,8 +317,7 @@ struct CachedCoverView: View {
                 failed = false
                 return
             }
-            let memKey = "cover:\(urlString):\(Int(maxPixelSize))"
-            if let hit = appState.imageCache.memoryImage(for: memKey) {
+            if let hit = appState.imageCache.cachedCover(urlString: urlString, maxPixelSize: maxPixelSize) {
                 image = hit
                 failed = false
                 return
@@ -140,7 +326,8 @@ struct CachedCoverView: View {
                 urlString: urlString,
                 maxPixelSize: maxPixelSize,
                 network: appState.network,
-                session: appState.session
+                session: appState.session,
+                priority: .userInitiated
             )
             if !Task.isCancelled {
                 image = loaded
@@ -183,11 +370,7 @@ struct ResumeReadingCard: View {
                     .foregroundStyle(CatTheme.inkSecondary)
             }
             .padding(10)
-            .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(CatTheme.hairline, lineWidth: 0.5)
-            )
+            .catCard()
         }
         .buttonStyle(.plain)
         .accessibilityLabel("继续阅读 \(entry.gallery.title)，第 \(entry.page) 页")
