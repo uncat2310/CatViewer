@@ -1,0 +1,188 @@
+import XCTest
+@testable import CatViewer
+
+final class CatViewerCoreTests: XCTestCase {
+
+    func testHTMLDocumentEntitiesAndLineBreaks() {
+        let html = #"""
+        <div id="root">
+            <p class="lead">Cats &amp; Dogs &#39;2026&#39; &#x3042;</p>
+            <div class="c6">Line 1<br>Line 2<br/>Line 3</div>
+            <script>var x = "<div>ignored</div>";</script>
+        </div>
+        """#
+        let doc = HTMLDocument.parse(html)
+        XCTAssertEqual(doc.first(class: "lead")?.text, "Cats & Dogs '2026' あ")
+        XCTAssertEqual(doc.first(class: "c6")?.textWithLineBreaks, "Line 1\nLine 2\nLine 3")
+        XCTAssertFalse(doc.text.contains("ignored"))
+    }
+
+    func testGalleryAddressValidation() {
+        XCTAssertEqual(
+            galleryAddress("https://e-hentai.org/g/123456/abcdef0123/?p=2#top")?.absoluteString,
+            "https://e-hentai.org/g/123456/abcdef0123/"
+        )
+        XCTAssertEqual(
+            galleryAddress("https://exhentai.org/g/999999/0123456789")?.absoluteString,
+            "https://exhentai.org/g/999999/0123456789/"
+        )
+        XCTAssertNil(galleryAddress("http://e-hentai.org/g/123456/abcdef0123/"))
+        XCTAssertNil(galleryAddress("https://evil.example/g/123456/abcdef0123/"))
+        XCTAssertNil(galleryAddress("https://e-hentai.org/g/123456/short/"))
+    }
+
+    func testSessionCookiesAndExHentaiScoping() throws {
+        let session = try Session.fromCookies("ipb_member_id=424242; ipb_pass_hash=abcd1234efgh5678; igneous=pass999; sk=key123")
+        XCTAssertTrue(session.connected)
+        XCTAssertTrue(session.privateReady)
+
+        let ehHeader = session.cookieHeader(for: URL(string: "https://e-hentai.org/")!)
+        XCTAssertNotNil(ehHeader)
+        XCTAssertFalse(ehHeader!.contains("igneous="))
+        XCTAssertTrue(ehHeader!.contains("ipb_member_id=424242"))
+
+        let exHeader = session.cookieHeader(for: URL(string: "https://exhentai.org/")!)
+        XCTAssertNotNil(exHeader)
+        XCTAssertTrue(exHeader!.contains("igneous=pass999"))
+
+        XCTAssertNil(session.cookieHeader(for: URL(string: "https://example.com/")!))
+    }
+
+    func testPublicIPLiteralFiltering() {
+        XCTAssertTrue(isPublicIPLiteral("8.8.8.8"))
+        XCTAssertTrue(isPublicIPLiteral("1.1.1.1"))
+        XCTAssertFalse(isPublicIPLiteral("127.0.0.1"))
+        XCTAssertFalse(isPublicIPLiteral("10.0.0.1"))
+        XCTAssertFalse(isPublicIPLiteral("192.168.1.5"))
+        XCTAssertFalse(isPublicIPLiteral("169.254.1.1"))
+        XCTAssertFalse(isPublicIPLiteral("::1"))
+        XCTAssertFalse(isPublicIPLiteral("fc00::1"))
+    }
+
+    func testCatalogHTMLParsing() throws {
+        let base = URL(string: "https://e-hentai.org/")!
+        let html = #"""
+        <div class="searchtext">Found 42 results.</div>
+        <table class="itg">
+          <tr>
+            <td class="gl1c"><div class="cn">Manga</div></td>
+            <td class="gl2c">
+              <div class="glthumb"><img data-src="https://ehgt.org/t/aa/bb/cover.jpg" /></div>
+              <div id="posted_1001">2026-12-01 12:00</div>
+              <div class="ir" style="background-position: -16px -1px"></div>
+            </td>
+            <td class="gl3c">
+              <a href="https://e-hentai.org/g/1001/abcdef0123/">
+                <div class="glink">[Artist] Sample Book &amp; More</div>
+              </a>
+              <div class="gt" title="language:chinese">chinese</div>
+            </td>
+            <td class="gl4c"><div>64 pages</div></td>
+          </tr>
+        </table>
+        <a id="dnext" href="https://e-hentai.org/?next=1001">Next</a>
+        """#
+
+        let catalog = try HTMLParser.catalog(base: base, html: html)
+        XCTAssertEqual(catalog.galleries.count, 1)
+        let g = catalog.galleries[0]
+        XCTAssertEqual(g.gid, "1001")
+        XCTAssertEqual(g.title, "[Artist] Sample Book & More")
+        XCTAssertEqual(g.categoryLabel, "漫画")
+        XCTAssertEqual(g.languageLabel, "中文")
+        XCTAssertEqual(g.pages, 64)
+        XCTAssertEqual(g.rating, "4.0")
+        XCTAssertEqual(catalog.next?.absoluteString, "https://e-hentai.org/?next=1001")
+    }
+
+    func testDetailHTMLParsing() throws {
+        let base = URL(string: "https://e-hentai.org/g/1001/abcdef0123/")!
+        let html = #"""
+        <h1 id="gn">Sample Gallery</h1>
+        <h1 id="gj">サンプル</h1>
+        <div id="gd1"><div style="background:transparent url(https://ehgt.org/t/aa/bb/cover.jpg) 0 0 no-repeat"></div></div>
+        <div id="gdc"><div class="cs">Doujinshi</div></div>
+        <div id="gdn"><a href="#">CatUploader</a></div>
+        <div id="gdd"><table>
+          <tr><td>Posted:</td><td>2026-12-10 08:30</td></tr>
+          <tr><td>Language:</td><td>Chinese TR</td></tr>
+          <tr><td>File Size:</td><td>128.4 MiB</td></tr>
+          <tr><td>Length:</td><td>40 pages</td></tr>
+        </table></div>
+        <div id="rating_label">Average: 4.85</div>
+        <div id="rating_count">312</div>
+        <div id="favcount">120 times</div>
+        <div id="taglist"><table>
+          <tr><td class="tc">artist:</td><td><a href="#">neko_sensei</a></td></tr>
+        </table></div>
+        <div id="gdt">
+          <a href="https://e-hentai.org/s/1122334455/1001-1">
+            <div style="width:100px; height:140px; background:transparent url(https://ehgt.org/m/sheet.jpg) -200px 0px no-repeat"></div>
+          </a>
+        </div>
+        <div id="cdiv">
+          <div class="c1">
+            <div class="c3">Posted on 10 December 2026 by <a href="#">ReaderOne</a></div>
+            <div class="c6">Great artwork!<br>Loved page 12.</div>
+          </div>
+        </div>
+        <script>popUp('https://e-hentai.org/archiver.php?gid=1001&amp;token=abcdef0123&amp;or=xyz', 480, 320)</script>
+        """#
+
+        let detail = try HTMLParser.detail(base: base, html: html)
+        XCTAssertEqual(detail.gallery.title, "Sample Gallery")
+        XCTAssertEqual(detail.originalTitle, "サンプル")
+        XCTAssertEqual(detail.uploader, "CatUploader")
+        XCTAssertEqual(detail.size, "128.4 MiB")
+        XCTAssertEqual(detail.favoritedCount, "120 次")
+        XCTAssertEqual(detail.tags.first?.namespace, "artist")
+        XCTAssertEqual(detail.tags.first?.tags, ["neko_sensei"])
+        XCTAssertEqual(detail.comments.first?.author, "ReaderOne")
+        XCTAssertEqual(detail.comments.first?.text, "Great artwork!\nLoved page 12.")
+        XCTAssertEqual(detail.previews[1]?.sprite, SpriteRect(x: 200, y: 0, width: 100, height: 140))
+        XCTAssertNotNil(detail.archive)
+    }
+
+    func testLanguageTokenHelpers() {
+        XCTAssertEqual(extractLanguageToken(from: "artist:neko language:chinese"), "chinese")
+        XCTAssertEqual(applyLanguageToken(to: "artist:neko language:chinese", language: "japanese"), "artist:neko language:japanese")
+        XCTAssertEqual(applyLanguageToken(to: "language:english", language: nil), "")
+    }
+
+    func testReaderPageOrderAndRetryRules() {
+        XCTAssertEqual(readerPageOrder(page: 3, total: 10, stride: 1, ahead: 3, backwards: false), [3, 4, 5, 6, 2])
+        XCTAssertEqual(readerPageOrder(page: 5, total: 10, stride: 2, ahead: 2, backwards: false), [5, 6, 7, 8, 4])
+
+        let now = Date()
+        XCTAssertTrue(shouldAutoRetryPrefetch(errorMessage: "连接超时", attempts: 0, now: now, nextRetryAt: now, urgent: true))
+        XCTAssertFalse(shouldAutoRetryPrefetch(errorMessage: "图片配额已用完", attempts: 0, now: now, nextRetryAt: now, urgent: true))
+    }
+
+    func testSemVerComparison() {
+        XCTAssertTrue(AppUpdater.isNewer(current: "2.1.3", latest: "2.2.0"))
+        XCTAssertTrue(AppUpdater.isNewer(current: "2.1.3-beta.1", latest: "2.1.3"))
+        XCTAssertFalse(AppUpdater.isNewer(current: "2.1.3", latest: "2.1.3"))
+        XCTAssertFalse(AppUpdater.isNewer(current: "2.2.0", latest: "2.1.9"))
+    }
+
+    func testZipWriterProducesValidArchive() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let sampleFile = tmpDir.appendingPathComponent("00001.jpg")
+        let jpegBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46])
+        try jpegBytes.write(to: sampleFile)
+
+        let outZip = tmpDir.appendingPathComponent("test.cbz")
+        try ZipWriter.write(entries: [.init(filename: "00001.jpg", fileURL: sampleFile)], to: outZip)
+
+        let archive = try Data(contentsOf: outZip)
+        XCTAssertGreaterThan(archive.count, 60)
+        // Verify PK0304 local header magic
+        XCTAssertEqual([UInt8](archive.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
+        // Verify EOCD signature exists near end
+        let eocdSig = Data([0x50, 0x4B, 0x05, 0x06])
+        XCTAssertNotNil(archive.range(of: eocdSig))
+    }
+}

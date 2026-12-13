@@ -1237,10 +1237,43 @@ function renderDetailView(): string {
     </section></div>`;
 }
 
+const LOCAL_PAGE_SIZE = 60;
+let localFavPage = 1;
+let localHistoryPage = 1;
+
+function renderLocalPagination(kind: 'favorites' | 'history', page: number, totalPages: number): string {
+  if (totalPages <= 1) return '';
+  const numbers = buildPageNumbers(page, totalPages, page < totalPages);
+  const numButtons = numbers
+    .map((item) => {
+      if (item === '...') return `<span class="page-ellipsis" aria-hidden="true">…</span>`;
+      const isCur = item === page;
+      return `<button type="button" class="page-btn${isCur ? ' active' : ''}" data-local-kind="${kind}" data-local-page="${item}"${isCur ? ' aria-current="page"' : ''}>${item}</button>`;
+    })
+    .join('');
+
+  return `<nav class="pagination" aria-label="本地列表分页">
+    <button type="button" class="page-btn" data-local-kind="${kind}" data-local-page="1"${page <= 1 ? ' disabled' : ''} title="回到首页">${icon('first', 14)}<span>首页</span></button>
+    <button type="button" class="page-btn icon-only" data-local-kind="${kind}" data-local-page="${Math.max(1, page - 1)}"${page <= 1 ? ' disabled' : ''} aria-label="上一页" title="上一页">${icon('left', 15)}</button>
+    ${numButtons}
+    <button type="button" class="page-btn icon-only" data-local-kind="${kind}" data-local-page="${Math.min(totalPages, page + 1)}"${page >= totalPages ? ' disabled' : ''} aria-label="下一页" title="下一页">${icon('right', 15)}</button>
+    <button type="button" class="page-btn" data-local-kind="${kind}" data-local-page="${totalPages}"${page >= totalPages ? ' disabled' : ''} title="前往尾页"><span>尾页</span>${icon('last', 14)}</button>
+  </nav>`;
+}
+
 function renderLocalCollection(kind: 'favorites' | 'history'): string {
   const list = [...entries.values()]
     .filter((e) => (kind === 'favorites' ? e.favorite : e.page > 0))
     .sort((a, b) => b.visited - a.visited);
+
+  const totalPages = Math.max(1, Math.ceil(list.length / LOCAL_PAGE_SIZE));
+  let page = kind === 'favorites' ? localFavPage : localHistoryPage;
+  page = Math.min(Math.max(1, page), totalPages);
+  if (kind === 'favorites') localFavPage = page;
+  else localHistoryPage = page;
+
+  const pageSlice = list.slice((page - 1) * LOCAL_PAGE_SIZE, page * LOCAL_PAGE_SIZE);
+  const pageHint = totalPages > 1 ? ` · 第 ${page}/${totalPages} 页` : '';
 
   const stripHtml =
     kind === 'favorites'
@@ -1249,11 +1282,11 @@ function renderLocalCollection(kind: 'favorites' | 'history'): string {
             <button type="button" role="tab" aria-selected="false" class="seg-btn" data-fav-tab="cloud_favorites">云端收藏</button>
             <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-fav-tab="favorites">本地收藏</button>
           </div>
-          <span class="view-strip-meta">共 ${list.length} 部</span>
+          <span class="view-strip-meta">共 ${list.length.toLocaleString()} 部${pageHint}</span>
         </div>`
       : list.length > 0
         ? `<div class="view-strip">
-            <span class="view-strip-meta">共 ${list.length} 条记录</span>
+            <span class="view-strip-meta">共 ${list.length.toLocaleString()} 条记录${pageHint}</span>
             <button type="button" class="btn destructive ${armedDestructive === 'clear-history' ? 'armed' : ''}" data-action="clear-history">${icon('trash', 14)}<span>${
               armedDestructive === 'clear-history' ? '确认清空历史？' : '清空历史'
             }</span></button>
@@ -1267,7 +1300,7 @@ function renderLocalCollection(kind: 'favorites' | 'history'): string {
       <button type="button" class="btn prominent" data-nav="front">浏览首页画廊</button>
     </div>`;
   }
-  return `${stripHtml}${renderCards(list.map((e) => e.gallery), 16, kind === 'history')}`;
+  return `${stripHtml}${renderCards(pageSlice.map((e) => e.gallery), 16, kind === 'history')}${renderLocalPagination(kind, page, totalPages)}`;
 }
 
 const DL_STATUS_MAP: Record<string, string> = {
@@ -3247,6 +3280,13 @@ app.addEventListener('click', async (event) => {
   }
   if (button.dataset.overviewPage !== undefined && detail) {
     void openDetail(detail.gallery.url, Number(button.dataset.overviewPage));
+    return;
+  }
+  if (button.dataset.localPage !== undefined && button.dataset.localKind) {
+    const nextPage = Math.max(1, Number(button.dataset.localPage) || 1);
+    if (button.dataset.localKind === 'favorites') localFavPage = nextPage;
+    else localHistoryPage = nextPage;
+    renderShell(false, true);
     return;
   }
   if (button.dataset.searchTag) {

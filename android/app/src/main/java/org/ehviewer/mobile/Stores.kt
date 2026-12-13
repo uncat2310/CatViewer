@@ -210,12 +210,18 @@ class SessionStore(context: Context) {
 
 class LibraryStore(context: Context) {
     private val appContext = context.applicationContext
-    private val prefs by lazy { appContext.getSharedPreferences("library", Context.MODE_PRIVATE) }
+    private val legacyPrefs by lazy { appContext.getSharedPreferences("library", Context.MODE_PRIVATE) }
+    private val storageFile by lazy { File(appContext.filesDir, "library_v2.json") }
+    private val persistScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val diskWriteLock = Any()
     private val _entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
     val entries = _entries.asStateFlow()
+    private val _latestResume = MutableStateFlow<Entry?>(null)
+    val latestResume = _latestResume.asStateFlow()
     private val ready = CompletableDeferred<Unit>()
     private val removedKeys = mutableSetOf<String>()
     private var historyClearedBeforeLoad = false
+    private var persistJob: kotlinx.coroutines.Job? = null
     @Volatile private var preloadStarted = false
 
     fun preload(scope: CoroutineScope) {
@@ -236,37 +242,36 @@ class LibraryStore(context: Context) {
     }
 
     private fun loadFromDisk() {
-        val loaded = prefs.all.mapNotNull { (_, raw) ->
-            runCatching {
-                val json = JSONObject(raw as String)
-                val gallery = Gallery.fromJson(json.getJSONObject("gallery"))
-                if (gallery.cover.startsWith("file:///android_asset/")) null
-                else Entry(gallery, json.getInt("page"), json.getLong("timestamp"), json.getBoolean("favorite"))
-            }.getOrNull()
-        }.associateBy { it.gallery.key }
+        val loaded: Map<String, Entry>
+        var migratedFromLegacy = false
+        if (storageFile.isFile) {
+            loaded = readJsonFile(storageFile)
+        } else {
+            loaded = readLegacyPrefs()
+            migratedFromLegacy = loaded.isNotEmpty()
+        }
+        var shouldPersist = migratedFromLegacy
+        val snapshotToWrite: Map<String, Entry>
         synchronized(this) {
-            if (!ready.isCompleted) {
-                val inMemory = _entries.value
-                if (historyClearedBeforeLoad) {
-                    prefs.edit {
-                        loaded.forEach { (key, entry) ->
-                            if (key in removedKeys || key in inMemory) return@forEach
-                            if (entry.favorite) {
-                                val kept = entry.copy(page = 0, timestamp = 0)
-                                val encoded = JSONObject().put("gallery", kept.gallery.toJson())
-                                    .put("page", 0).put("timestamp", 0L).put("favorite", true)
-                                putString(key, encoded.toString())
-                            } else {
-                                remove(key)
-                            }
-                        }
-                    }
-                }
-                _entries.value = mergePreloadedLibrary(loaded, inMemory, removedKeys, historyClearedBeforeLoad)
-                removedKeys.clear()
-                historyClearedBeforeLoad = false
-                ready.complete(Unit)
+            if (ready.isCompleted) return
+            val inMemory = _entries.value
+            if (historyClearedBeforeLoad || inMemory.isNotEmpty() || removedKeys.isNotEmpty()) {
+                shouldPersist = true
             }
+            val merged = mergePreloadedLibrary(loaded, inMemory, removedKeys, historyClearedBeforeLoad)
+            _entries.value = merged
+            _latestResume.value = findLatestResume(merged)
+            removedKeys.clear()
+            historyClearedBeforeLoad = false
+            snapshotToWrite = merged
+            ready.complete(Unit)
+        }
+        if (shouldPersist) {
+            writeJsonFile(storageFile, snapshotToWrite)
+        }
+        if (migratedFromLegacy) {
+            // Free the legacy multi-MB SharedPreferences XML so Android QueuedWork never ANRs on onStop().
+            runCatching { legacyPrefs.edit { clear() } }
         }
     }
 
@@ -274,18 +279,31 @@ class LibraryStore(context: Context) {
     fun progress(gallery: Gallery, page: Int) {
         val before = _entries.value[gallery.key]
         if (before?.page == page && before.gallery == gallery) return
-        put(Entry(gallery, page, System.currentTimeMillis(), before?.favorite == true))
+        val next = Entry(gallery, page, System.currentTimeMillis(), before?.favorite == true)
+        put(next)
+        if (page > 0) {
+            val cur = _latestResume.value
+            if (cur == null || next.timestamp >= cur.timestamp) {
+                _latestResume.value = next
+            }
+        }
     }
 
     @Synchronized
     fun favorite(gallery: Gallery) {
-        val before = _entries.value[gallery.key] ?: Entry(gallery)
-        put(before.copy(favorite = !before.favorite))
+        val before = _entries.value[gallery.key] ?: Entry(gallery, timestamp = System.currentTimeMillis())
+        val nextFav = !before.favorite
+        val ts = if (nextFav && before.timestamp == 0L) System.currentTimeMillis() else before.timestamp
+        put(before.copy(favorite = nextFav, timestamp = ts))
     }
 
     @Synchronized
     fun removeProgress(gallery: Gallery) {
-        _entries.value[gallery.key]?.let { put(it.copy(page = 0, timestamp = 0)) }
+        val existing = _entries.value[gallery.key] ?: return
+        put(existing.copy(page = 0, timestamp = if (existing.favorite) existing.timestamp else 0L))
+        if (_latestResume.value?.gallery?.key == gallery.key) {
+            _latestResume.value = findLatestResume(_entries.value)
+        }
     }
 
     @Synchronized
@@ -293,36 +311,100 @@ class LibraryStore(context: Context) {
         if (!ready.isCompleted) historyClearedBeforeLoad = true
         val current = _entries.value
         val next = linkedMapOf<String, Entry>()
-        prefs.edit {
-            current.forEach { (key, entry) ->
-                if (entry.favorite) {
-                    val kept = entry.copy(page = 0, timestamp = 0)
-                    val encoded = JSONObject().put("gallery", kept.gallery.toJson())
-                        .put("page", 0).put("timestamp", 0L).put("favorite", true)
-                    putString(key, encoded.toString())
-                    next[key] = kept
-                } else {
-                    if (!ready.isCompleted) removedKeys.add(key)
-                    remove(key)
-                }
+        current.forEach { (key, entry) ->
+            if (entry.favorite) {
+                next[key] = entry.copy(page = 0, timestamp = 0)
+            } else if (!ready.isCompleted) {
+                removedKeys.add(key)
             }
         }
         _entries.value = next
+        _latestResume.value = null
+        schedulePersist(immediate = true)
     }
 
     private fun put(entry: Entry) {
         val key = entry.gallery.key
         if (!entry.favorite && entry.page == 0) {
             if (!ready.isCompleted) removedKeys.add(key)
-            prefs.edit { remove(key) }
             _entries.value = _entries.value - key
-            return
+        } else {
+            removedKeys.remove(key)
+            _entries.value = _entries.value + (key to entry)
         }
-        removedKeys.remove(key)
-        val encoded = JSONObject().put("gallery", entry.gallery.toJson()).put("page", entry.page)
-            .put("timestamp", entry.timestamp).put("favorite", entry.favorite)
-        prefs.edit { putString(key, encoded.toString()) }
-        _entries.value = _entries.value + (key to entry)
+        schedulePersist(immediate = false)
+    }
+
+    private fun schedulePersist(immediate: Boolean) {
+        persistJob?.cancel()
+        persistJob = persistScope.launch {
+            if (!immediate) kotlinx.coroutines.delay(350L)
+            val snapshot = synchronized(this@LibraryStore) { _entries.value }
+            writeJsonFile(storageFile, snapshot)
+        }
+    }
+
+    private fun readLegacyPrefs(): Map<String, Entry> = legacyPrefs.all.mapNotNull { (_, raw) ->
+        runCatching {
+            val json = JSONObject(raw as String)
+            val gallery = Gallery.fromJson(json.getJSONObject("gallery"))
+            if (gallery.cover.startsWith("file:///android_asset/")) null
+            else Entry(gallery, json.getInt("page"), json.getLong("timestamp"), json.getBoolean("favorite"))
+        }.getOrNull()
+    }.associateBy { it.gallery.key }
+
+    private fun readJsonFile(file: File): Map<String, Entry> = runCatching {
+        val arr = org.json.JSONArray(file.readText())
+        buildMap(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                runCatching {
+                    val gallery = Gallery.fromJson(obj.getJSONObject("gallery"))
+                    if (!gallery.cover.startsWith("file:///android_asset/")) {
+                        val entry = Entry(gallery, obj.optInt("page"), obj.optLong("timestamp"), obj.optBoolean("favorite"))
+                        put(gallery.key, entry)
+                    }
+                }
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    private fun writeJsonFile(file: File, map: Map<String, Entry>) = synchronized(diskWriteLock) {
+        val arr = org.json.JSONArray()
+        map.values.forEach { entry ->
+            arr.put(
+                JSONObject()
+                    .put("gallery", entry.gallery.toJson())
+                    .put("page", entry.page)
+                    .put("timestamp", entry.timestamp)
+                    .put("favorite", entry.favorite)
+            )
+        }
+        val parent = file.parentFile ?: return
+        parent.mkdirs()
+        val temp = File.createTempFile("library-", ".part", parent)
+        try {
+            temp.writeText(arr.toString())
+            java.nio.file.Files.move(
+                temp.toPath(),
+                file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (_: Exception) {
+            // Keep existing file intact on transient IO error.
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun findLatestResume(map: Map<String, Entry>): Entry? {
+        var best: Entry? = null
+        for (entry in map.values) {
+            if (entry.page > 0 && (best == null || entry.timestamp > best.timestamp)) {
+                best = entry
+            }
+        }
+        return best
     }
 }
 

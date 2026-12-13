@@ -4,15 +4,16 @@
 
 # CatViewer
 
-**轻量、极速、苹果质感设计语言的跨端 E-Hentai / ExHentai 阅读器（Windows 桌面端 + Android 移动端）**  
-**A fast, refined, Apple-inspired E-Hentai & ExHentai reader for Windows Desktop & Android**
+**轻量、极速、苹果质感设计语言的跨端 E-Hentai / ExHentai 阅读器（Windows + Android + iOS / iPadOS）**  
+**A fast, refined, Apple-inspired E-Hentai & ExHentai reader for Windows, Android, and iOS / iPadOS**
 
 [![Release](https://img.shields.io/github/v/release/uncat2310/CatViewer?style=flat-square&color=0071e3)](https://github.com/uncat2310/CatViewer/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows%2010%2F11-Tauri%202%20%2B%20Rust-1f2937?style=flat-square)](https://github.com/uncat2310/CatViewer/releases/latest)
 [![Android](https://img.shields.io/badge/Android%208.0%2B-Kotlin%20%2B%20Compose-1d8348?style=flat-square)](android/README.md)
+[![iOS](https://img.shields.io/badge/iOS%20%2F%20iPadOS%2017%2B-Pure%20SwiftUI-f05138?style=flat-square)](ios/README.md)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-157a3c?style=flat-square)](https://www.gnu.org/licenses/gpl-3.0.html)
 
-**[简体中文](#简体中文) · [English](#english) · [Android 端独立文档](android/README.md)**
+**[简体中文](#简体中文) · [English](#english) · [Android 端文档](android/README.md) · [iOS / iPadOS 端文档](ios/README.md)**
 
 </div>
 
@@ -20,14 +21,15 @@
 
 ## 简体中文
 
-**CatViewer**（原 `EhViewer Desktop`）现已升级为统一的双端开源项目，同仓维护：
+**CatViewer**（原 `EhViewer Desktop`）现已升级为统一的三端开源项目，同仓维护：
 
 - **CatViewer Desktop（Windows）**：基于 **Rust + Tauri 2 + TypeScript** 打造的轻量绿色单文件桌面阅读器。
 - **CatViewer Android（Android 8.0+）**：基于 **Kotlin + Jetpack Compose** 原生打造的轻量移动端阅读器（源码位于 [`android/`](android/) 目录，完整说明见 [`android/README.md`](android/README.md)）。
+- **CatViewer iOS / iPadOS（iOS 17.0+）**：基于 **纯 Swift + SwiftUI（零第三方依赖）** 打造的原生 iPhone & iPad 通用阅读器（源码位于 [`ios/`](ios/) 目录，完整说明见 [`ios/README.md`](ios/README.md)）。
 
-双端共用统一克制的视觉语言（清爽白瓷浅色 / 纯正 OLED 深色、统一猫猫品牌徽章与语义配色）、完整表/里站协议、高速预读缓存与 **GitHub Releases 自动检测与一键更新**。
+三端共用统一克制的视觉语言（[`DESIGN.md`](DESIGN.md) 清爽白瓷浅色 / 纯正 OLED 深色、统一猫猫品牌徽章与语义配色）、完整表/里站协议、高速预读缓存与 **GitHub Releases 自动检测更新**。
 
-### 下载使用（双端最新：`v2.1.3`）
+### 下载使用（三端最新：`v2.1.3`）
 
 前往 [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/latest) 直接下载对应平台成品：
 
@@ -35,8 +37,9 @@
 | :--- | :--- | :--- |
 | **Windows (x64)** | `CatViewer-Desktop_2.1.3_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用；支持跨平台 Release 精准检测与设置内一键原地替换更新，数据自动兼容保留于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
 | **Android (8.0+)** | `CatViewer-Android_2.1.3.apk` | **约 2.1 MB 轻量原生安装包** · 沿用同签名无损覆盖升级；冷启动秒开、6 线程后台离线下载（无任务零驻留）、居中打孔全面屏无缝适配、标签跳转多级返回、书库默认云端收藏与子页记忆及内置 GitHub 自动更新 |
+| **iOS / iPadOS (17.0+)** | `CatViewer-iOS_2.1.3.ipa` | **约 1.8 MB 纯 SwiftUI 通用安装包（iPhone & iPad）** · 零第三方依赖；支持 iPhone 底栏 / iPad 侧边栏自适应、四模式阅读器与外接键盘快捷键、Keychain 加密会话、HTTP/SOCKS5 代理、多线程离线下载与 CBZ/ZIP 导出（支持 Sideloadly / AltStore / SideStore / TrollStore 自签安装） |
 
-> **系统要求**：Windows 端需 Windows 10 / 11 (x64) 及 WebView2 Runtime（Win11 自带）；Android 端需 Android 8.0 (API 26) 及以上。
+> **系统要求**：Windows 端需 Windows 10 / 11 (x64) 及 WebView2 Runtime（Win11 自带）；Android 端需 Android 8.0 (API 26) 及以上；iOS / iPadOS 端需 iOS / iPadOS 17.0 及以上。
 
 ### 桌面端界面预览
 
@@ -104,6 +107,8 @@ CatViewer/
 ├── src/               # Windows 桌面端前端 (TypeScript + Vite)
 ├── src-tauri/         # Windows 桌面端后端 (Rust + Tauri 2)
 ├── android/           # Android 移动端原生项目 (Kotlin + Jetpack Compose)
+├── ios/               # iOS / iPadOS 原生项目 (纯 Swift + SwiftUI，零第三方依赖)
+├── DESIGN.md          # 跨端统一设计系统与语义 Token 规范
 └── docs/              # 文档与脱敏界面预览图
 ```
 
@@ -124,6 +129,12 @@ cd android
 # 产物位于 android/app/build/outputs/apk/release/
 ```
 
+**构建 iOS / iPadOS 端**（需要 macOS 与 Xcode 16+，零外部依赖）：
+```bash
+cd ios
+xcodebuild build -project CatViewer.xcodeproj -scheme CatViewer -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO
+```
+
 ---
 
 ## English
@@ -132,10 +143,11 @@ cd android
 
 - **CatViewer Desktop (Windows)**: A fast, portable single-EXE desktop reader built with **Rust, Tauri 2, and TypeScript**.
 - **CatViewer Android (Android 8.0+)**: A lightweight (~2 MB) native mobile reader built with **Kotlin & Jetpack Compose** (located in [`android/`](android/), see [`android/README.md`](android/README.md) for mobile details).
+- **CatViewer iOS & iPadOS (iOS 17.0+)**: A lightweight (~1.8 MB), zero-dependency native universal client for iPhone & iPad built with **pure Swift & SwiftUI** (located in [`ios/`](ios/), see [`ios/README.md`](ios/README.md)).
 
-Both apps share a restrained Apple-inspired design language (Porcelain Light / pure OLED Black Dark, unified cat brand emblem, semantic tokens), high-speed prefetching and failover pipelines, full Cloud & Local Favorites, Official Archive downloads, and built-in **GitHub Releases auto-update**.
+All three clients share a restrained Apple-inspired design language ([`DESIGN.md`](DESIGN.md): Porcelain Light / pure OLED Black Dark, unified cat brand emblem, semantic tokens), high-speed prefetching and failover pipelines, full Cloud & Local Favorites, Official Archive downloads, and built-in **GitHub Releases update checks**.
 
-### Download (Latest: `v2.1.3` for Windows & Android)
+### Download (Latest: `v2.1.3` for Windows, Android & iOS)
 
 Download from [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/latest):
 
@@ -143,6 +155,7 @@ Download from [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/
 | :--- | :--- | :--- |
 | **Windows (x64)** | `CatViewer-Desktop_2.1.3_x64_portable.exe` | **Portable single EXE** — zero install, double-click to run; platform-aware in-app auto-update with atomic swap. Preserves existing `%LOCALAPPDATA%\org.ehviewer.desktop\` data seamlessly. |
 | **Android (8.0+)** | `CatViewer-Android_2.1.3.apk` | **~2.1 MB native APK** — in-place upgrade compatible; instant cold-start SWR snapshots, 6-thread pipeline background downloads (zero idle drain), centered punch-hole full-screen UI, multi-step tag-jump back stack, Cloud-first persistent Library tabs, and built-in GitHub auto-update. |
+| **iOS / iPadOS (17.0+)** | `CatViewer-iOS_2.1.3.ipa` | **~1.8 MB pure SwiftUI universal IPA** — zero third-party dependencies; adaptive iPhone tab bar & iPad sidebar-adaptable navigation, 4-mode reader with iPad keyboard shortcuts, Keychain session storage, HTTP/SOCKS5 proxy, multi-threaded offline downloads, and CBZ/ZIP export. |
 
 ### Highlights
 

@@ -1,0 +1,797 @@
+import Foundation
+import CryptoKit
+
+// MARK: - Core Enums
+
+enum Site: String, CaseIterable, Codable, Identifiable, Sendable {
+    case `public` = "Public"
+    case `private` = "Private"
+
+    var id: String { rawValue }
+    var host: String {
+        switch self {
+        case .public: return "e-hentai.org"
+        case .private: return "exhentai.org"
+        }
+    }
+    var label: String {
+        switch self {
+        case .public: return "表站"
+        case .private: return "里站"
+        }
+    }
+}
+
+enum Channel: String, CaseIterable, Codable, Identifiable, Sendable {
+    case latest = "Latest"
+    case popular = "Popular"
+    case watched = "Watched"
+    case cloud = "Cloud"
+    case top = "Top"
+
+    var id: String { rawValue }
+    var path: String {
+        switch self {
+        case .latest: return ""
+        case .popular: return "popular"
+        case .watched: return "watched"
+        case .cloud: return "favorites.php"
+        case .top: return "toplist.php"
+        }
+    }
+    var label: String {
+        switch self {
+        case .latest: return "最新"
+        case .popular: return "热门"
+        case .watched: return "关注"
+        case .cloud: return "云端收藏"
+        case .top: return "排行榜"
+        }
+    }
+
+    static let browseChannels: [Channel] = [.latest, .popular, .watched, .top]
+}
+
+enum AppSection: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case browse = "Browse"
+    case library = "Library"
+    case downloads = "Downloads"
+    case settings = "Settings"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .browse: return "浏览"
+        case .library: return "书库"
+        case .downloads: return "下载"
+        case .settings: return "设置"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .browse: return "square.grid.2x2.fill"
+        case .library: return "books.vertical.fill"
+        case .downloads: return "arrow.down.circle.fill"
+        case .settings: return "gearshape.fill"
+        }
+    }
+}
+
+enum Shelf: String, CaseIterable, Codable, Identifiable, Sendable {
+    case cloud = "Cloud"
+    case local = "Local"
+    case history = "History"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .cloud: return "云端收藏"
+        case .local: return "本地收藏"
+        case .history: return "阅读历史"
+        }
+    }
+}
+
+enum ReadingMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case single = "Single"
+    case rightToLeft = "RightToLeft"
+    case leftToRight = "LeftToRight"
+    case scroll = "Scroll"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .single: return "单页翻页"
+        case .rightToLeft: return "双页 · 右至左"
+        case .leftToRight: return "双页 · 左至右"
+        case .scroll: return "条漫滚动"
+        }
+    }
+    var shortLabel: String {
+        switch self {
+        case .single: return "单页"
+        case .rightToLeft: return "双页 RTL"
+        case .leftToRight: return "双页 LTR"
+        case .scroll: return "条漫"
+        }
+    }
+    var isDoublePage: Bool { self == .rightToLeft || self == .leftToRight }
+    var isRTL: Bool { self == .rightToLeft }
+}
+
+enum PictureQuality: String, CaseIterable, Codable, Identifiable, Sendable {
+    case standard = "Standard"
+    case preferred = "Preferred"
+    case original = "Original"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .standard: return "标准画质"
+        case .preferred: return "优先原图"
+        case .original: return "严格原图"
+        }
+    }
+    var subtitle: String {
+        switch self {
+        case .standard: return "加载最快，节省图片配额"
+        case .preferred: return "优先加载原图，无原图时自动回退"
+        case .original: return "仅加载未重采样原图，拒绝降级"
+        }
+    }
+}
+
+enum Appearance: String, CaseIterable, Codable, Identifiable, Sendable {
+    case system = "System"
+    case light = "Light"
+    case dark = "Dark"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+}
+
+enum FitMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case screen = "Screen"
+    case width = "Width"
+    case actual = "Actual"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .screen: return "适应屏幕"
+        case .width: return "适应宽度"
+        case .actual: return "原始比例"
+        }
+    }
+}
+
+// MARK: - Preferences
+
+struct Preferences: Codable, Equatable, Sendable {
+    var site: Site = .public
+    var mode: ReadingMode = .single
+    var quality: PictureQuality = .standard
+    var fit: FitMode = .screen
+    var appearance: Appearance = .system
+    var prefetch: Int = 12
+    var downloadParallelism: Int = 6
+    var wifiOnlyDownload: Bool = false
+    var cacheMb: Int = 1024
+    var metaMinutes: Int = 15
+    var proxy: String = ""
+    var compactCatalog: Bool = false
+    var tapZoneFlip: Bool = true
+    var showReaderStatus: Bool = true
+    var autoCheckUpdates: Bool = true
+    var lastShelf: Shelf = .cloud
+
+    func resettingRecommended() -> Preferences {
+        var next = Preferences()
+        next.site = site
+        next.proxy = proxy
+        next.compactCatalog = compactCatalog
+        next.lastShelf = lastShelf
+        return next
+    }
+}
+
+// MARK: - Categories & Quick Filters
+
+struct GalleryCategory: Identifiable, Hashable, Sendable {
+    let name: String
+    let label: String
+    let mask: Int
+    var id: String { name }
+
+    static let all: [GalleryCategory] = [
+        GalleryCategory(name: "Doujinshi", label: "同人志", mask: 2),
+        GalleryCategory(name: "Manga", label: "漫画", mask: 4),
+        GalleryCategory(name: "Artist CG", label: "画师 CG", mask: 8),
+        GalleryCategory(name: "Game CG", label: "游戏 CG", mask: 16),
+        GalleryCategory(name: "Western", label: "西方", mask: 512),
+        GalleryCategory(name: "Non-H", label: "非 H", mask: 256),
+        GalleryCategory(name: "Image Set", label: "图集", mask: 32),
+        GalleryCategory(name: "Cosplay", label: "Cosplay", mask: 64),
+        GalleryCategory(name: "Asian Porn", label: "亚洲", mask: 128),
+        GalleryCategory(name: "Misc", label: "杂项", mask: 1)
+    ]
+
+    static let labelByLower: [String: String] = Dictionary(
+        uniqueKeysWithValues: all.map { ($0.name.lowercased(), $0.label) }
+    )
+
+    static let allMask: Int = all.reduce(0) { $0 | $1.mask }
+    static let mangaPresetExcludeMask: Int = all
+        .filter { !["Doujinshi", "Manga", "Artist CG"].contains($0.name) }
+        .reduce(0) { $0 | $1.mask }
+}
+
+struct ToplistPeriod: Identifiable, Hashable, Sendable {
+    let code: String
+    let label: String
+    var id: String { code }
+
+    static let all: [ToplistPeriod] = [
+        ToplistPeriod(code: "15", label: "昨日"),
+        ToplistPeriod(code: "13", label: "月榜"),
+        ToplistPeriod(code: "12", label: "年榜"),
+        ToplistPeriod(code: "11", label: "总榜")
+    ]
+}
+
+struct QuickLanguage: Identifiable, Hashable, Sendable {
+    let token: String?
+    let label: String
+    var id: String { token ?? "all" }
+
+    static let all: [QuickLanguage] = [
+        QuickLanguage(token: nil, label: "全部"),
+        QuickLanguage(token: "chinese", label: "中文"),
+        QuickLanguage(token: "japanese", label: "日语"),
+        QuickLanguage(token: "english", label: "英语")
+    ]
+}
+
+// MARK: - Gallery & Catalog Domain Models
+
+struct Gallery: Codable, Hashable, Identifiable, Sendable {
+    let url: String
+    let title: String
+    let cover: String
+    let category: String
+    let pages: Int
+    let language: String
+    let rating: String
+    let posted: String
+    let gid: String
+    let key: String
+
+    var id: String { key }
+
+    init(
+        url: String,
+        title: String,
+        cover: String = "",
+        category: String = "",
+        pages: Int = 0,
+        language: String = "",
+        rating: String = "",
+        posted: String = ""
+    ) {
+        let normalized = galleryAddress(url)
+        self.url = normalized?.absoluteString ?? url
+        self.title = title
+        self.cover = cover
+        self.category = category
+        self.pages = pages
+        self.language = language
+        self.rating = rating
+        self.posted = posted
+        let parts = normalized?.pathComponents.filter { $0 != "/" } ?? []
+        let parsedGid = parts.count >= 2 ? parts[1] : ""
+        let host = normalized?.host ?? Site.public.host
+        self.gid = parsedGid
+        self.key = "\(host)_\(parsedGid)"
+    }
+
+    var categoryLabel: String {
+        GalleryCategory.labelByLower[category.lowercased()] ?? category
+    }
+
+    var languageLabel: String {
+        switch language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "chinese": return "中文"
+        case "japanese": return "日语"
+        case "english": return "英语"
+        case "korean": return "韩语"
+        case "russian": return "俄语"
+        case "spanish": return "西语"
+        case "french": return "法语"
+        case "german": return "德语"
+        case "portuguese": return "葡语"
+        case "italian": return "意语"
+        case "vietnamese": return "越语"
+        case "thai": return "泰语"
+        case "speechless", "textless": return "无字"
+        case "text cleaned": return "去字"
+        case "not applicable", "other", "n/a": return ""
+        default: return language
+        }
+    }
+
+    var token: String {
+        guard let u = galleryAddress(url) else { return "" }
+        let parts = u.pathComponents.filter { $0 != "/" }
+        return parts.count >= 3 ? parts[2] : ""
+    }
+}
+
+struct LibraryEntry: Codable, Hashable, Identifiable, Sendable {
+    var gallery: Gallery
+    var page: Int = 0
+    var timestamp: TimeInterval = 0
+    var favorite: Bool = false
+
+    var id: String { gallery.key }
+}
+
+struct FavoriteFolder: Codable, Hashable, Identifiable, Sendable {
+    let slot: Int
+    let label: String
+    var id: Int { slot }
+}
+
+struct Catalog: Codable, Hashable, Sendable {
+    let galleries: [Gallery]
+    let url: URL
+    let first: URL?
+    let previous: URL?
+    let next: URL?
+    let last: URL?
+    let folders: [FavoriteFolder]
+    let resultCount: String
+}
+
+struct CatalogSnapshot: Codable, Sendable {
+    let savedAt: TimeInterval
+    let catalog: Catalog
+}
+
+struct SpriteRect: Codable, Hashable, Sendable {
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+}
+
+struct GalleryPreview: Hashable, Identifiable, Sendable {
+    let page: Int
+    let url: URL
+    let image: String
+    let sprite: SpriteRect?
+    var id: Int { page }
+}
+
+struct GalleryComment: Hashable, Identifiable, Sendable {
+    let id: String
+    let author: String
+    let posted: String
+    let text: String
+
+    init(author: String, posted: String, text: String, index: Int = 0) {
+        self.id = "\(index)_\(author)_\(posted)"
+        self.author = author
+        self.posted = posted
+        self.text = text
+    }
+}
+
+struct TagGroup: Hashable, Identifiable, Sendable {
+    let namespace: String
+    let tags: [String]
+    var id: String { namespace }
+}
+
+struct GalleryDetail: Hashable, Sendable {
+    let gallery: Gallery
+    let originalTitle: String
+    let uploader: String
+    let size: String
+    let favoritedCount: String
+    let ratingCount: String
+    let tags: [TagGroup]
+    let previews: [Int: GalleryPreview]
+    let comments: [GalleryComment]
+    let archive: URL?
+}
+
+struct ImagePage: Hashable, Sendable {
+    let image: URL
+    let original: URL?
+    let retryKey: String?
+    let showKey: String?
+}
+
+struct ImageQuota: Hashable, Sendable {
+    let mode: String // "account" | "ip_unrestricted" | "ip_restricted"
+    let used: Int
+    let limit: Int
+    let resetCost: Int
+    let summary: String
+}
+
+struct ArchiveOption: Hashable, Identifiable, Sendable {
+    let type: String // "org" | "res"
+    let description: String
+    let size: String
+    let cost: String
+    var id: String { type }
+}
+
+struct ArchiveOptions: Hashable, Sendable {
+    let url: URL
+    let options: [ArchiveOption]
+    let balance: String
+}
+
+struct FavoriteOptions: Hashable, Sendable {
+    let folders: [FavoriteFolder]
+    let selected: Int?
+    let note: String
+}
+
+struct DownloadRecord: Codable, Hashable, Identifiable, Sendable {
+    let gallery: Gallery
+    let quality: PictureQuality
+    var addedAt: TimeInterval = Date().timeIntervalSince1970
+    var id: String { gallery.key }
+}
+
+struct ReaderRequest: Hashable, Identifiable, Sendable {
+    let gallery: Gallery
+    let start: Int
+    let offline: Bool
+    var id: String { "\(gallery.key)_\(start)_\(offline)" }
+}
+
+struct CatalogRequest: Hashable, Sendable {
+    var site: Site
+    var channel: Channel = .latest
+    var query: String = ""
+    var exclude: Int = 0
+    var folder: Int? = nil
+    var toplist: String = "15"
+
+    func url() -> URL {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = (channel == .top) ? Site.public.host : site.host
+        components.path = channel.path.isEmpty ? "/" : "/\(channel.path)"
+        var items: [URLQueryItem] = []
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            items.append(URLQueryItem(name: "f_search", value: trimmed))
+        }
+        if exclude != 0 && (channel == .latest || channel == .watched) {
+            items.append(URLQueryItem(name: "f_cats", value: String(exclude)))
+        }
+        if let folder {
+            items.append(URLQueryItem(name: "favcat", value: String(folder)))
+        }
+        if channel == .top {
+            items.append(URLQueryItem(name: "tl", value: toplist))
+        }
+        if !items.isEmpty {
+            components.queryItems = items
+        }
+        return components.url!
+    }
+}
+
+struct LoadState<T: Equatable>: Equatable {
+    var value: T? = nil
+    var busy: Bool = false
+    var error: String? = nil
+}
+
+// MARK: - Session Model
+
+struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
+    var member: String = ""
+    var hash: String = ""
+    var pass: String = ""
+    var accessKey: String = ""
+
+    var connected: Bool {
+        !member.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !hash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var privateReady: Bool {
+        let p = pass.trimmingCharacters(in: .whitespacesAndNewlines)
+        return connected && !p.isEmpty &&
+            p.caseInsensitiveCompare("mystery") != .orderedSame &&
+            p.caseInsensitiveCompare("expired") != .orderedSame
+    }
+
+    var cacheKey: String {
+        sha256Hex("\(member)|\(hash)|\(pass)")
+    }
+
+    func cookieHeader(for url: URL) -> String? {
+        guard connected, url.isCatSite else { return nil }
+        var parts = ["ipb_member_id=\(member)", "ipb_pass_hash=\(hash)"]
+        if url.host?.lowercased() == Site.private.host && privateReady {
+            parts.append("igneous=\(pass)")
+        }
+        if !accessKey.isEmpty {
+            parts.append("sk=\(accessKey)")
+        }
+        return parts.joined(separator: "; ")
+    }
+
+    var description: String {
+        "Session(connected=\(connected), privateReady=\(privateReady))"
+    }
+
+    static func fromCookies(_ raw: String) throws -> Session {
+        var fields: [String: String] = [:]
+        for piece in raw.components(separatedBy: CharacterSet(charactersIn: ";\n\r")) {
+            let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let k = trimmed[..<eq].trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty {
+                fields[k] = v
+            }
+        }
+        let member = fields["ipb_member_id"] ?? ""
+        let hash = fields["ipb_pass_hash"] ?? ""
+        let pass = fields["igneous"] ?? ""
+        let accessKey = fields["sk"] ?? ""
+
+        let memberOk = member.range(of: #"^[0-9]{1,20}$"#, options: .regularExpression) != nil
+        let hashOk = hash.range(of: #"^[a-zA-Z0-9_-]{8,256}$"#, options: .regularExpression) != nil
+        let passOk = pass.isEmpty || pass.range(of: #"^[a-zA-Z0-9_-]{1,256}$"#, options: .regularExpression) != nil
+        let skOk = accessKey.isEmpty || accessKey.range(of: #"^[a-zA-Z0-9_-]{1,256}$"#, options: .regularExpression) != nil
+
+        guard memberOk && hashOk && passOk && skOk else {
+            throw CatError("请检查 ipb_member_id、ipb_pass_hash 和 igneous 的格式。")
+        }
+        return Session(member: member, hash: hash, pass: pass, accessKey: accessKey)
+    }
+}
+
+// MARK: - Error & Helpers
+
+struct CatError: LocalizedError, Sendable {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+extension Error {
+    var userMessage: String {
+        if let cat = self as? CatError { return cat.message }
+        if (self as NSError).code == NSURLErrorCancelled { return "请求已取消。" }
+        if (self as NSError).code == NSURLErrorTimedOut { return "连接超时，请重试或检查代理。" }
+        if (self as NSError).code == NSURLErrorCannotFindHost || (self as NSError).code == NSURLErrorDNSLookupFailed {
+            return "无法解析站点，请检查网络或代理。"
+        }
+        return "操作未完成，请检查网络或代理后重试。"
+    }
+}
+
+extension URL {
+    var isCatSite: Bool {
+        guard scheme?.lowercased() == "https",
+              (port == nil || port == 443),
+              user == nil,
+              password == nil,
+              let host = host?.lowercased()
+        else { return false }
+        return Site.allCases.contains { $0.host == host }
+    }
+
+    func queryValue(for name: String) -> String? {
+        URLComponents(url: self, resolvingAgainstBaseURL: true)?
+            .queryItems?
+            .first(where: { $0.name == name })?
+            .value
+    }
+
+    func appendingQueryItem(name: String, value: String) -> URL {
+        guard var components = URLComponents(url: self, resolvingAgainstBaseURL: true) else {
+            return self
+        }
+        var items = components.queryItems ?? []
+        items.append(URLQueryItem(name: name, value: value))
+        components.queryItems = items
+        return components.url ?? self
+    }
+
+    func settingQueryItem(name: String, value: String) -> URL {
+        guard var components = URLComponents(url: self, resolvingAgainstBaseURL: true) else {
+            return self
+        }
+        var items = (components.queryItems ?? []).filter { $0.name != name }
+        items.append(URLQueryItem(name: name, value: value))
+        components.queryItems = items
+        return components.url ?? self
+    }
+}
+
+func galleryAddress(_ raw: String) -> URL? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmed), url.isCatSite else { return nil }
+    let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+    guard parts.count == 3,
+          parts[0] == "g",
+          let gid = Int64(parts[1]), gid > 0,
+          parts[2].range(of: #"^[0-9a-fA-F]{10}$"#, options: .regularExpression) != nil,
+          let host = url.host?.lowercased()
+    else { return nil }
+    var components = URLComponents()
+    components.scheme = "https"
+    components.host = host
+    components.path = "/g/\(parts[1])/\(parts[2])/"
+    return components.url
+}
+
+func favoriteEndpoint(for gallery: Gallery) -> URL? {
+    guard let url = galleryAddress(gallery.url) else { return nil }
+    var components = URLComponents()
+    components.scheme = "https"
+    components.host = url.host
+    components.path = "/gallerypopups.php"
+    components.queryItems = [
+        URLQueryItem(name: "gid", value: gallery.gid),
+        URLQueryItem(name: "t", value: gallery.token),
+        URLQueryItem(name: "act", value: "addfav")
+    ]
+    return components.url
+}
+
+func isPublicIPLiteral(_ host: String) -> Bool {
+    let trimmed = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    var v4 = in_addr()
+    if inet_pton(AF_INET, trimmed, &v4) == 1 {
+        let ip = UInt32(bigEndian: v4.s_addr)
+        let b0 = (ip >> 24) & 0xFF
+        let b1 = (ip >> 16) & 0xFF
+        if b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224 { return false }
+        if b0 == 100 && (b1 >= 64 && b1 <= 127) { return false } // CGNAT
+        if b0 == 169 && b1 == 254 { return false } // link-local
+        if b0 == 172 && (b1 >= 16 && b1 <= 31) { return false } // private
+        if b0 == 192 && b1 == 168 { return false } // private
+        return true
+    }
+    var v6 = in6_addr()
+    if inet_pton(AF_INET6, trimmed, &v6) == 1 {
+        let bytes = withUnsafeBytes(of: &v6) { Array($0) }
+        guard bytes.count == 16 else { return false }
+        let allZero = bytes.allSatisfy { $0 == 0 }
+        let isLoopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+        let isULA = (bytes[0] & 0xFE) == 0xFC
+        let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
+        let isMulticast = bytes[0] == 0xFF
+        return !allZero && !isLoopback && !isULA && !isLinkLocal && !isMulticast
+    }
+    return false
+}
+
+func sha256Hex(_ value: String) -> String {
+    let digest = SHA256.hash(data: Data(value.utf8))
+    return digest.map { String(format: "%02x", $0) }.joined()
+}
+
+func imageExtension(from bytes: Data) -> String? {
+    let b = [UInt8](bytes.prefix(16))
+    if b.count >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "jpg" }
+    if b.count >= 8 && Array(b[0..<8]) == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] { return "png" }
+    if b.count >= 6, let head = String(bytes: b[0..<6], encoding: .ascii), head == "GIF87a" || head == "GIF89a" {
+        return "gif"
+    }
+    if b.count >= 12,
+       let riff = String(bytes: b[0..<4], encoding: .ascii), riff == "RIFF",
+       let webp = String(bytes: b[8..<12], encoding: .ascii), webp == "WEBP" {
+        return "webp"
+    }
+    if b.count >= 12,
+       let ftyp = String(bytes: b[4..<12], encoding: .ascii),
+       ftyp == "ftypavif" || ftyp == "ftypavis" {
+        return "avif"
+    }
+    return nil
+}
+
+func imageExtension(at fileURL: URL) -> String? {
+    guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+    defer { try? handle.close() }
+    let prefix = (try? handle.read(upToCount: 16)) ?? Data()
+    return imageExtension(from: prefix)
+}
+
+func isSnapshotFresh(savedAt: TimeInterval, now: TimeInterval = Date().timeIntervalSince1970, metaMinutes: Int) -> Bool {
+    guard metaMinutes > 0 else { return false }
+    let age = now - savedAt
+    return age >= 0 && age < TimeInterval(metaMinutes * 60)
+}
+
+func safeFileName(_ title: String) -> String {
+    let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "\\/:*?\"<>|"))
+    let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        .components(separatedBy: forbidden)
+        .joined(separator: "_")
+        .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+    let prefix = String(cleaned.prefix(92))
+    return prefix.isEmpty ? "CatViewer" : prefix
+}
+
+func formatBytes(_ bytes: Int64) -> String {
+    let clamped = max(0, bytes)
+    let kb: Double = 1024
+    let mb = kb * 1024
+    let gb = mb * 1024
+    let d = Double(clamped)
+    if d >= gb { return String(format: "%.2f GB", d / gb) }
+    if d >= mb { return String(format: "%.1f MB", d / mb) }
+    if d >= kb { return String(format: "%.0f KB", d / kb) }
+    return "\(clamped) B"
+}
+
+func formatTransferRate(_ bytesPerSec: Int64) -> String {
+    guard bytesPerSec > 0 else { return "" }
+    let kb: Double = 1024
+    let mb = kb * 1024
+    let d = Double(bytesPerSec)
+    if d >= mb { return String(format: "%.1f MB/s", d / mb) }
+    if d >= kb { return String(format: "%.0f KB/s", d / kb) }
+    return "\(bytesPerSec) B/s"
+}
+
+func namespaceLabel(_ namespace: String) -> String {
+    switch namespace.lowercased() {
+    case "language": return "语言"
+    case "artist": return "画师"
+    case "group": return "社团"
+    case "parody": return "原作"
+    case "character": return "角色"
+    case "female": return "女性"
+    case "male": return "男性"
+    case "mixed": return "混合"
+    case "cosplayer": return "扮演者"
+    case "reclass": return "重分类"
+    case "other", "": return "其他"
+    default: return namespace
+    }
+}
+
+private let languageTokenRegex = try! NSRegularExpression(pattern: #"\blanguage:(?:"[^"]+"|\S+)"#, options: [.caseInsensitive])
+
+func extractLanguageToken(from query: String) -> String? {
+    let ns = query as NSString
+    guard let match = languageTokenRegex.firstMatch(in: query, range: NSRange(location: 0, length: ns.length)) else {
+        return nil
+    }
+    let token = ns.substring(with: match.range)
+    guard let colon = token.firstIndex(of: ":") else { return nil }
+    let value = token[token.index(after: colon)...].trimmingCharacters(in: CharacterSet(charactersIn: "\"")).lowercased()
+    return ["chinese", "japanese", "english"].contains(value) ? value : nil
+}
+
+func applyLanguageToken(to query: String, language: String?) -> String {
+    let ns = query as NSString
+    let stripped = languageTokenRegex
+        .stringByReplacingMatches(in: query, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let language else { return stripped }
+    return stripped.isEmpty ? "language:\(language)" : "\(stripped) language:\(language)"
+}

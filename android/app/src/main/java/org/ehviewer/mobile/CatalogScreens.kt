@@ -174,6 +174,7 @@ fun BrowseScreen(
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val state by vm.browse.collectAsStateWithLifecycle()
     val entries by vm.library.collectAsStateWithLifecycle()
+    val go by vm.latestResume.collectAsStateWithLifecycle()
     val jumpHistory by vm.jumpHistory.collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
     val extra = LocalEhColors.current
@@ -185,9 +186,6 @@ fun BrowseScreen(
     var headerOffsetPx by remember { mutableFloatStateOf(0f) }
     var dockAccumPx by remember { mutableFloatStateOf(0f) }
 
-    val go = remember(entries) {
-        entries.values.filter { it.page > 0 }.maxByOrNull(Entry::timestamp)
-    }
     val activeFilterCount = remember(state.request.exclude, state.request.query) {
         categories.count { (state.request.exclude and it.mask) != 0 } +
             if (extractLanguageToken(state.request.query) != null) 1 else 0
@@ -764,11 +762,14 @@ fun ShelfScreen(
             HorizontalDivider(thickness = 0.5.dp, color = LocalEhColors.current.hairline)
         }
         if (shelf != Shelf.Cloud) {
-            val filteredGalleries = remember(entries, shelf) {
-                entries.values
-                    .filter { entry -> if (shelf == Shelf.Local) entry.favorite else entry.page > 0 }
-                    .sortedByDescending(Entry::timestamp)
-                    .map(Entry::gallery)
+            var filteredGalleries by remember { mutableStateOf<List<Gallery>>(emptyList()) }
+            LaunchedEffect(entries, shelf) {
+                filteredGalleries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    entries.values
+                        .filter { entry -> if (shelf == Shelf.Local) entry.favorite else entry.page > 0 }
+                        .sortedByDescending(Entry::timestamp)
+                        .map(Entry::gallery)
+                }
             }
             if (filteredGalleries.isEmpty()) {
                 Box(

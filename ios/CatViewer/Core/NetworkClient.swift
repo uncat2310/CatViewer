@@ -1,0 +1,328 @@
+import Foundation
+import Network
+
+/// Rejects automatic redirects so every hop is manually validated against trusted hosts.
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+actor NetworkClient {
+    static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    private let redirectDelegate = NoRedirectDelegate()
+    private var configuredProxy: String = ""
+    private var session: URLSession
+    private var coverSession: URLSession
+
+    init(initialProxy: String = "") {
+        let parsed = try? Self.parseProxy(initialProxy)
+        self.configuredProxy = initialProxy
+        self.session = Self.makeSession(proxy: parsed, delegate: redirectDelegate, maxPerHost: 12)
+        self.coverSession = Self.makeSession(proxy: parsed, delegate: nil, maxPerHost: 12)
+    }
+
+    func applyProxy(_ raw: String) throws {
+        if raw == configuredProxy { return }
+        let parsed = try Self.parseProxy(raw)
+        let oldSession = session
+        let oldCover = coverSession
+        configuredProxy = raw
+        session = Self.makeSession(proxy: parsed, delegate: redirectDelegate, maxPerHost: 12)
+        coverSession = Self.makeSession(proxy: parsed, delegate: nil, maxPerHost: 12)
+        oldSession.finishTasksAndInvalidate()
+        oldCover.finishTasksAndInvalidate()
+    }
+
+    // MARK: - Proxy Validation (HTTP & SOCKS5 via iOS 17 ProxyConfiguration)
+
+    enum ProxyKind: Equatable, Sendable {
+        case http(host: String, port: UInt16)
+        case socks5(host: String, port: UInt16)
+    }
+
+    static func parseProxy(_ raw: String) throws -> ProxyKind? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        guard let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              let host = comps.host, !host.isEmpty,
+              let port = comps.port, (1...65535).contains(port),
+              comps.user == nil, comps.password == nil,
+              comps.path.isEmpty, comps.query == nil, comps.fragment == nil
+        else {
+            throw CatError("代理格式为 http://主机:端口 或 socks5://主机:端口。")
+        }
+        switch scheme {
+        case "http": return .http(host: host, port: UInt16(port))
+        case "socks5": return .socks5(host: host, port: UInt16(port))
+        default: throw CatError("代理协议仅支持 HTTP 和 SOCKS5。")
+        }
+    }
+
+    private static func makeSession(proxy: ProxyKind?, delegate: URLSessionDelegate?, maxPerHost: Int) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpMaximumConnectionsPerHost = maxPerHost
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 60
+        config.urlCache = nil
+        if let proxy {
+            switch proxy {
+            case let .http(host, port):
+                if let nwPort = NWEndpoint.Port(rawValue: port) {
+                    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
+                    config.proxyConfigurations = [ProxyConfiguration(httpCONNECTProxy: endpoint)]
+                }
+            case let .socks5(host, port):
+                if let nwPort = NWEndpoint.Port(rawValue: port) {
+                    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
+                    config.proxyConfigurations = [ProxyConfiguration(socksv5Proxy: endpoint)]
+                }
+            }
+        }
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+
+    // MARK: - Core Requests
+
+    static func thumbnailOrigin(for url: URL) -> String? {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return nil }
+        if host == "s.exhentai.org" { return "https://exhentai.org/" }
+        if host == "ehgt.org" || host.hasSuffix(".ehgt.org") { return "https://e-hentai.org/" }
+        return nil
+    }
+
+    func fetchHTML(
+        _ url: URL,
+        form: [(String, String)]? = nil,
+        session auth: Session
+    ) async throws -> String {
+        let body: Data? = form.map { pairs in
+            var comps = URLComponents()
+            comps.queryItems = pairs.map { URLQueryItem(name: $0.0, value: $0.1) }
+            return Data((comps.percentEncodedQuery ?? "").utf8)
+        }
+        let (data, _) = try await requestData(
+            start: url,
+            auth: auth,
+            postBody: body,
+            contentType: body != nil ? "application/x-www-form-urlencoded; charset=utf-8" : nil,
+            allowImages: false
+        )
+        return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+    }
+
+    func fetchShowPage(
+        pageURL: URL,
+        gallery: Gallery,
+        number: Int,
+        showKey: String,
+        auth: Session
+    ) async throws -> ImagePage {
+        let endpoint: URL = (pageURL.host?.lowercased() == Site.private.host)
+            ? URL(string: "https://exhentai.org/api.php")!
+            : URL(string: "https://api.e-hentai.org/api.php")!
+        let parts = pageURL.pathComponents.filter { $0 != "/" }
+        guard parts.count >= 2, let gid = Int64(gallery.gid) else {
+            throw CatError("页图链接无效。")
+        }
+        let payload: [String: Any] = [
+            "method": "showpage",
+            "gid": gid,
+            "page": number,
+            "imgkey": parts[1],
+            "showkey": showKey
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let (data, _) = try await requestData(
+            start: endpoint,
+            auth: auth,
+            postBody: body,
+            contentType: "application/json",
+            allowImages: false,
+            pageAPIReferer: pageURL,
+            timeout: 5.5
+        )
+        return try HTMLParser.showPage(base: pageURL, data: data)
+    }
+
+    func fetchImageData(
+        _ url: URL,
+        auth: Session,
+        quickTimeout: Bool = false
+    ) async throws -> Data {
+        let (data, _) = try await requestData(
+            start: url,
+            auth: auth,
+            allowImages: true,
+            timeout: quickTimeout ? 6.5 : 20.0
+        )
+        guard imageExtension(from: data) != nil else {
+            throw CatError("图片服务器未返回有效图片，可能需要登录或更换线路。")
+        }
+        return data
+    }
+
+    func fetchCoverData(_ url: URL, auth: Session) async throws -> Data {
+        guard HTMLParser.safeImage(base: url, value: url.absoluteString) != nil else {
+            throw CatError("无效的封面链接。")
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        if let origin = Self.thumbnailOrigin(for: url) {
+            req.setValue(origin, forHTTPHeaderField: "Referer")
+            if url.host?.lowercased() == "s.exhentai.org",
+               let originURL = URL(string: origin),
+               let cookie = auth.cookieHeader(for: originURL) {
+                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
+        }
+        let (data, response) = try await coverSession.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw CatError("封面加载失败。")
+        }
+        return data
+    }
+
+    func fetchBinary(_ url: URL, auth: Session, timeout: TimeInterval = 180) async throws -> Data {
+        let (data, _) = try await requestData(start: url, auth: auth, allowImages: true, timeout: timeout)
+        return data
+    }
+
+    func refreshPass(auth: Session) async throws -> Session {
+        guard auth.connected else {
+            throw CatError("请先登录或导入 Cookie。")
+        }
+        let url = URL(string: "https://exhentai.org/")!
+        var stripped = auth
+        stripped.pass = ""
+        let (_, response) = try await requestData(start: url, auth: stripped, allowImages: false)
+        let headerFields = response.allHeaderFields.reduce(into: [String: String]()) { acc, pair in
+            if let k = pair.key as? String, let v = pair.value as? String {
+                acc[k] = v
+            }
+        }
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url)
+        guard let pass = cookies.first(where: { $0.name == "igneous" })?.value else {
+            throw CatError("站点未签发里站通行证。请检查网络和账号权限。")
+        }
+        if pass.isEmpty || pass.caseInsensitiveCompare("mystery") == .orderedSame || pass.caseInsensitiveCompare("expired") == .orderedSame {
+            throw CatError("站点暂未授权里站访问。")
+        }
+        return try Session.fromCookies(
+            "ipb_member_id=\(auth.member); ipb_pass_hash=\(auth.hash); igneous=\(pass); sk=\(auth.accessKey)"
+        )
+    }
+
+    func probe(site: Site, auth: Session) async throws {
+        let url = CatalogRequest(site: site, channel: .cloud).url()
+        let html = try await fetchHTML(url, session: auth)
+        _ = try HTMLParser.catalog(base: url, html: html)
+    }
+
+    func fetchGitHubJSON(_ url: URL, userAgent: String) async throws -> Data {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await coverSession.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw CatError("无法连接 GitHub 检查更新，请检查网络或代理。")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw CatError("GitHub 更新服务返回状态 \(http.statusCode)，请稍后再试。")
+        }
+        return data
+    }
+
+    // MARK: - Redirect-Safe Core Request Loop
+
+    private func requestData(
+        start: URL,
+        auth: Session,
+        postBody: Data? = nil,
+        contentType: String? = nil,
+        allowImages: Bool,
+        pageAPIReferer: URL? = nil,
+        timeout: TimeInterval = 15
+    ) async throws -> (Data, HTTPURLResponse) {
+        var currentURL = start
+        var body = postBody
+
+        for _ in 0..<6 {
+            let isAPI = pageAPIReferer != nil && currentURL == start && currentURL.path == "/api.php" && body != nil
+            let isMedia = HTMLParser.safeImage(base: currentURL, value: currentURL.absoluteString) != nil
+            if !isAPI && !currentURL.isCatSite && (!allowImages || !isMedia) {
+                throw CatError("站点返回了无法使用的链接。")
+            }
+
+            var req = URLRequest(url: currentURL)
+            req.timeoutInterval = timeout
+            req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+
+            if let origin = Self.thumbnailOrigin(for: currentURL) {
+                req.setValue(origin, forHTTPHeaderField: "Referer")
+            }
+
+            let cookieTarget = isAPI ? (pageAPIReferer ?? currentURL) : currentURL
+            if let cookie = auth.cookieHeader(for: cookieTarget) {
+                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
+
+            if isAPI, let referer = pageAPIReferer, let host = referer.host {
+                req.setValue("https://\(host)", forHTTPHeaderField: "Origin")
+                req.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
+            }
+
+            if let payload = body, currentURL.host?.lowercased() == start.host?.lowercased() {
+                req.httpMethod = "POST"
+                req.httpBody = payload
+                if let contentType {
+                    req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+                }
+            }
+
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                throw CatError("网络请求失败，请检查连接和代理。")
+            }
+
+            if (300...399).contains(http.statusCode) {
+                if isAPI { throw CatError("站点暂时无法按页加载。") }
+                guard let location = http.value(forHTTPHeaderField: "Location"),
+                      let next = URL(string: location, relativeTo: currentURL)?.absoluteURL
+                else {
+                    throw CatError("站点返回了无效的重定向。")
+                }
+                currentURL = next
+                body = nil
+                continue
+            }
+
+            guard (200...299).contains(http.statusCode) else {
+                switch http.statusCode {
+                case 401, 403: throw CatError("站点拒绝访问。请检查会话和网络。")
+                case 404: throw CatError("站点找不到此内容。")
+                case 429: throw CatError("请求过于频繁，请稍后重试。")
+                case 509: throw CatError("图片配额已用完，请等待恢复。")
+                default: throw CatError("站点返回 HTTP \(http.statusCode)。")
+                }
+            }
+
+            return (data, http)
+        }
+
+        throw CatError("站点重定向次数过多。")
+    }
+}

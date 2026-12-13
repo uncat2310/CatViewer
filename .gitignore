@@ -28,3 +28,11 @@ android/build/
 android/app/build/
 android/*.keystore
 
+# iOS / Xcode
+ios/**/xcuserdata/
+ios/build/
+ios/DerivedData/
+*.ipa
+*.xcarchive
+
+

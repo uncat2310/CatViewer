@@ -66,6 +66,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     val app = application as ReaderApplication
     val preferences = app.preferences.state
     val library = app.library.entries
+    val latestResume = app.library.latestResume
     val downloads = app.downloads.records
     val work = MutableStateFlow<Map<String, WorkInfo>>(emptyMap())
     val counts = MutableStateFlow<Map<String, Int>>(emptyMap())

@@ -1,0 +1,107 @@
+import Foundation
+
+struct AppUpdateInfo: Equatable, Sendable {
+    let currentVersion: String
+    let latestVersion: String
+    let hasUpdate: Bool
+    let releaseURL: URL
+    let releaseNotes: String
+    let ipaDownloadURL: URL?
+    let ipaSize: Int64
+}
+
+struct SemVer: Equatable, Comparable, Sendable {
+    let major: Int
+    let minor: Int
+    let patch: Int
+    let prerelease: Bool
+
+    static func parse(_ raw: String) -> SemVer? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.first == "v" || s.first == "V" { s.removeFirst() }
+        guard !s.isEmpty else { return nil }
+        let dashIdx = s.firstIndex(of: "-")
+        let plusIdx = s.firstIndex(of: "+")
+        let splitIdx = [dashIdx, plusIdx].compactMap { $0 }.min()
+        let core = splitIdx.map { String(s[..<$0]) } ?? s
+        let isPre = dashIdx != nil && (plusIdx == nil || dashIdx! < plusIdx!)
+        let parts = core.split(separator: ".", omittingEmptySubsequences: false)
+        guard !parts.isEmpty && parts.count <= 3 else { return nil }
+        guard let major = Int(parts[0]) else { return nil }
+        let minor = parts.count > 1 ? (Int(parts[1]) ?? -1) : 0
+        let patch = parts.count > 2 ? (Int(parts[2]) ?? -1) : 0
+        guard minor >= 0, patch >= 0 else { return nil }
+        return SemVer(major: major, minor: minor, patch: patch, prerelease: isPre)
+    }
+
+    static func < (lhs: SemVer, rhs: SemVer) -> Bool {
+        if lhs.major != rhs.major { return lhs.major < rhs.major }
+        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
+        if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
+        return lhs.prerelease && !rhs.prerelease
+    }
+}
+
+enum AppUpdater {
+    static let currentVersion: String = {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.3"
+    }()
+
+    static let releasesAPIURL = URL(string: "https://api.github.com/repos/uncat2310/CatViewer/releases/latest")!
+    static let releasesPageURL = URL(string: "https://github.com/uncat2310/CatViewer/releases/latest")!
+
+    static func isAllowedGitHubURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              (url.port == nil || url.port == 443),
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased()
+        else { return false }
+        return host == "github.com" || host == "api.github.com" || host.hasSuffix(".githubusercontent.com")
+    }
+
+    static func isNewer(current: String, latest: String) -> Bool {
+        guard let cur = SemVer.parse(current), let lat = SemVer.parse(latest) else { return false }
+        return cur < lat
+    }
+
+    static func checkLatestRelease(network: NetworkClient) async throws -> AppUpdateInfo {
+        let data = try await network.fetchGitHubJSON(releasesAPIURL, userAgent: "CatViewer-iOS/\(currentVersion)")
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CatError("解析更新信息失败。")
+        }
+        var tag = (json["tag_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while tag.first == "v" || tag.first == "V" { tag.removeFirst() }
+        guard !tag.isEmpty else { throw CatError("未找到有效的版本标签。") }
+
+        let releaseURL = (json["html_url"] as? String)
+            .flatMap(URL.init(string:))
+            .flatMap { isAllowedGitHubURL($0) ? $0 : nil } ?? releasesPageURL
+
+        var ipaURL: URL?
+        var ipaSize: Int64 = 0
+        if let assets = json["assets"] as? [[String: Any]] {
+            for asset in assets {
+                let name = (asset["name"] as? String ?? "").lowercased()
+                if name.hasSuffix(".ipa"),
+                   let dlStr = asset["browser_download_url"] as? String,
+                   let dlURL = URL(string: dlStr),
+                   isAllowedGitHubURL(dlURL) {
+                    ipaURL = dlURL
+                    ipaSize = (asset["size"] as? NSNumber)?.int64Value ?? 0
+                    break
+                }
+            }
+        }
+
+        let notes = (json["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return AppUpdateInfo(
+            currentVersion: currentVersion,
+            latestVersion: tag,
+            hasUpdate: isNewer(current: currentVersion, latest: tag),
+            releaseURL: releaseURL,
+            releaseNotes: notes,
+            ipaDownloadURL: ipaURL,
+            ipaSize: ipaSize
+        )
+    }
+}
