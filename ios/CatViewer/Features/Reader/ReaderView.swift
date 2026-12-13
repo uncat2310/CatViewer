@@ -247,6 +247,25 @@ struct ReaderView: View {
                 onStep: step
             )
             .ignoresSafeArea()
+        } else if pageTurn == .cover {
+            CoverReaderCanvas(
+                window: window,
+                mode: mode,
+                fitMode: prefs.fit,
+                tapZoneEnabled: prefs.tapZoneFlip,
+                reduceMotion: reduceMotion,
+                totalPages: totalPages,
+                viewport: viewport,
+                currentPage: currentPage,
+                jumpToken: jumpToken,
+                onSpreadChanged: { spread in
+                    if currentPage < spread.firstPage || currentPage > spread.lastPage {
+                        currentPage = spread.firstPage
+                    }
+                },
+                onToggleControls: toggleControls,
+                onStep: step
+            )
         } else {
             PagedReaderCanvas(
                 window: window,
@@ -541,7 +560,7 @@ private struct SpreadPageContentView: View {
     }
 }
 
-// MARK: - Isolated Paged Reader Canvas (Slide / Cover / None, Pure LTR ScrollView)
+// MARK: - Isolated Paged Reader Canvas (Slide / None, Pure LTR ScrollView)
 
 private struct PagedReaderCanvas: View {
     let window: ReaderPageWindow
@@ -622,24 +641,6 @@ private struct PagedReaderCanvas: View {
                             onStep: onStep
                         )
                         .frame(width: viewport.width, height: viewport.height)
-                        .visualEffect { [isCover = (pageTurn == .cover), isRTL = mode.isRTL, pageW = viewport.width, slot, firstBoundary = (mode.isRTL ? spreadCount - 1 : 0)] content, geom in
-                            let minX = (isCover && pageW > 0) ? geom.frame(in: .scrollView(axis: .horizontal)).minX : 0
-                            let rawProgress = (isCover && pageW > 0) ? (minX / pageW) : 0
-                            let offscreen = isCover && abs(rawProgress) >= 1.0
-                            let isUnderneath = isCover && !offscreen && slot != firstBoundary && (isRTL ? (rawProgress < 0) : (rawProgress > 0))
-                            let clampedP = min(1.0, abs(rawProgress))
-                            let counterX: CGFloat = isUnderneath ? -minX : 0
-                            let dim: Double = isUnderneath ? (-clampedP * 0.16) : 0
-                            let scale: CGFloat = isUnderneath ? (1.0 - clampedP * 0.03) : 1.0
-                            let opacity: Double = offscreen ? 0.0 : 1.0
-                            // Scale & brightness MUST precede offset so offset isn't scaled off-center!
-                            return content
-                                .scaleEffect(scale)
-                                .brightness(dim)
-                                .offset(x: counterX)
-                                .opacity(opacity)
-                        }
-                        .zIndex(pageTurn == .cover ? Double(mode.isRTL ? slot : (spreadCount - slot)) : 0)
                         .id(slot)
                     }
                 }
@@ -671,7 +672,7 @@ private struct PagedReaderCanvas: View {
                 if visualSlot != target {
                     let distance = abs(target - (visualSlot ?? target))
                     if pageTurn != .none && !reduceMotion && distance == 1 {
-                        withAnimation(.interpolatingSpring(stiffness: 360, damping: 35)) {
+                        withAnimation(.easeOut(duration: 0.20)) {
                             visualSlot = target
                         }
                     } else {
@@ -684,6 +685,370 @@ private struct PagedReaderCanvas: View {
                     proxy.scrollTo(active, anchor: .center)
                 }
             }
+        }
+    }
+
+    private func targetVisualSlot(for page: Int) -> Int {
+        let logical = readerLogicalSpreadIndex(for: page, totalPages: totalPages, mode: mode)
+        return readerVisualSlot(forLogicalSpread: logical, spreadCount: spreadCount, mode: mode)
+    }
+}
+
+// MARK: - Deterministic Cover Reader Canvas (Never Freezes Mid-Page)
+
+private struct CoverReaderCanvas: View {
+    private enum SlideRole {
+        case turningCurrentAway(underneath: Int)
+        case pullingPreviousOver(incoming: Int)
+    }
+
+    let window: ReaderPageWindow
+    let mode: ReadingMode
+    let fitMode: FitMode
+    let tapZoneEnabled: Bool
+    let reduceMotion: Bool
+    let totalPages: Int
+    let viewport: CGSize
+    let currentPage: Int
+    let jumpToken: Int
+    let onSpreadChanged: (ReaderSpread) -> Void
+    let onToggleControls: () -> Void
+    let onStep: (Int) -> Void
+
+    @State private var currentSlot: Int
+    @State private var dragX: CGFloat = 0
+    @State private var activeRole: SlideRole? = nil
+    @State private var zoomedPages: Set<Int> = []
+    @State private var animGeneration: Int = 0
+    @State private var lastJumpToken: Int
+    @State private var isProgrammaticAnimating: Bool = false
+    @GestureState private var isUserDragging: Bool = false
+
+    private var spreadCount: Int {
+        readerSpreadCount(totalPages: totalPages, mode: mode)
+    }
+
+    init(
+        window: ReaderPageWindow,
+        mode: ReadingMode,
+        fitMode: FitMode,
+        tapZoneEnabled: Bool,
+        reduceMotion: Bool,
+        totalPages: Int,
+        viewport: CGSize,
+        currentPage: Int,
+        jumpToken: Int,
+        onSpreadChanged: @escaping (ReaderSpread) -> Void,
+        onToggleControls: @escaping () -> Void,
+        onStep: @escaping (Int) -> Void
+    ) {
+        self.window = window
+        self.mode = mode
+        self.fitMode = fitMode
+        self.tapZoneEnabled = tapZoneEnabled
+        self.reduceMotion = reduceMotion
+        self.totalPages = max(1, totalPages)
+        self.viewport = viewport
+        self.currentPage = currentPage
+        self.jumpToken = jumpToken
+        self.onSpreadChanged = onSpreadChanged
+        self.onToggleControls = onToggleControls
+        self.onStep = onStep
+
+        let count = readerSpreadCount(totalPages: self.totalPages, mode: mode)
+        let logical = readerLogicalSpreadIndex(for: currentPage, totalPages: self.totalPages, mode: mode)
+        let slot = readerVisualSlot(forLogicalSpread: logical, spreadCount: count, mode: mode)
+        _currentSlot = State(initialValue: slot)
+        _lastJumpToken = State(initialValue: jumpToken)
+    }
+
+    var body: some View {
+        let w = max(1, viewport.width)
+        let progress = min(1.0, max(0.0, abs(dragX) / w))
+
+        ZStack {
+            // Bottom stationary layer (revealed underneath during active transition)
+            if let role = activeRole {
+                switch role {
+                case let .turningCurrentAway(underneath):
+                    spreadLayer(slot: underneath, active: false)
+                        .scaleEffect(0.97 + 0.03 * progress)
+                        .brightness(-0.16 * (1.0 - progress))
+                        .zIndex(1)
+                case .pullingPreviousOver:
+                    spreadLayer(slot: currentSlot, active: false)
+                        .scaleEffect(1.0 - 0.03 * progress)
+                        .brightness(-0.16 * progress)
+                        .zIndex(1)
+                }
+            }
+
+            // Top sliding layer (always opaque with crisp trailing edge shadow)
+            if let role = activeRole {
+                switch role {
+                case .turningCurrentAway:
+                    spreadLayer(slot: currentSlot, active: true)
+                        .shadow(color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14, x: mode.isRTL ? -6 : 6, y: 0)
+                        .offset(x: dragX)
+                        .zIndex(2)
+                case let .pullingPreviousOver(incoming):
+                    let incomingOffset = mode.isRTL ? (w + dragX) : (-w + dragX)
+                    spreadLayer(slot: incoming, active: false)
+                        .shadow(color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14, x: mode.isRTL ? -6 : 6, y: 0)
+                        .offset(x: incomingOffset)
+                        .zIndex(2)
+                }
+            } else {
+                spreadLayer(slot: currentSlot, active: true)
+                    .offset(x: dragX)
+                    .zIndex(2)
+            }
+        }
+        .frame(width: viewport.width, height: viewport.height)
+        .clipped()
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 10)
+                .updating($isUserDragging) { _, state, _ in
+                    state = true
+                }
+                .onChanged { value in
+                    guard zoomedPages.isEmpty else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    // Only engage horizontal cover slide when drag is primarily horizontal (or already engaged)
+                    if activeRole == nil && dragX == 0 && abs(dy) > abs(dx) * 1.15 {
+                        return
+                    }
+                    // Cancel any in-flight tap animation immediately so finger always wins
+                    animGeneration &+= 1
+                    isProgrammaticAnimating = false
+                    updateDrag(dx: dx, width: w)
+                }
+                .onEnded { value in
+                    guard zoomedPages.isEmpty else { return }
+                    finishDrag(dx: value.translation.width, predictedDx: value.predictedEndTranslation.width, width: w)
+                },
+            including: zoomedPages.isEmpty ? .all : .none
+        )
+        .onChange(of: isUserDragging) { wasDragging, nowDragging in
+            // Safety net: if a system gesture (Home bar / Control Center) cancels DragGesture without onEnded,
+            // never leave the page stranded mid-screen!
+            if wasDragging && !nowDragging {
+                let genSnapshot = animGeneration
+                DispatchQueue.main.async {
+                    guard genSnapshot == animGeneration, !isProgrammaticAnimating, (activeRole != nil || dragX != 0) else {
+                        return
+                    }
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        dragX = 0
+                    } completion: {
+                        guard genSnapshot == animGeneration, !isProgrammaticAnimating else { return }
+                        commitSlotWithoutAnimation(currentSlot, notifyParent: false)
+                    }
+                }
+            }
+        }
+        .onChange(of: jumpToken) { _, newToken in
+            guard newToken != lastJumpToken else { return }
+            lastJumpToken = newToken
+            let target = targetVisualSlot(for: currentPage)
+            animateProgrammaticTransition(to: target, width: w)
+        }
+        .onChange(of: viewport) { _, _ in
+            // Snap cleanly if device rotates mid-transition
+            if activeRole != nil || dragX != 0 {
+                animGeneration &+= 1
+                snapImmediately(to: currentSlot)
+            }
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .ignoresSafeArea()
+    }
+
+    private func spreadLayer(slot: Int, active: Bool) -> some View {
+        let spread = readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: mode)
+        return SpreadPageContentView(
+            window: window,
+            spread: spread,
+            mode: mode,
+            fitMode: fitMode,
+            tapZoneEnabled: tapZoneEnabled,
+            isActive: active,
+            onZoomChanged: { pageNum, zoomed in
+                if zoomed { zoomedPages.insert(pageNum) }
+                else { zoomedPages.remove(pageNum) }
+            },
+            onToggleControls: onToggleControls,
+            onStep: onStep
+        )
+        .frame(width: viewport.width, height: viewport.height)
+        .id(slot)
+    }
+
+    private func nextForwardSlot(from slot: Int) -> Int? {
+        let candidate = mode.isRTL ? (slot - 1) : (slot + 1)
+        return (0..<spreadCount).contains(candidate) ? candidate : nil
+    }
+
+    private func prevBackwardSlot(from slot: Int) -> Int? {
+        let candidate = mode.isRTL ? (slot + 1) : (slot - 1)
+        return (0..<spreadCount).contains(candidate) ? candidate : nil
+    }
+
+    private func updateDrag(dx: CGFloat, width: CGFloat) {
+        // In LTR: dragging left (dx < 0) advances forward; dragging right (dx > 0) pulls previous page back over.
+        // In RTL: dragging right (dx > 0) advances forward; dragging left (dx < 0) pulls previous page back over.
+        let isForwardDrag = mode.isRTL ? (dx > 0) : (dx < 0)
+        if isForwardDrag {
+            if let next = nextForwardSlot(from: currentSlot) {
+                activeRole = .turningCurrentAway(underneath: next)
+                dragX = mode.isRTL ? min(width, max(0, dx)) : max(-width, min(0, dx))
+            } else {
+                activeRole = nil
+                dragX = dx * 0.22
+            }
+        } else if dx != 0 {
+            if let prev = prevBackwardSlot(from: currentSlot) {
+                activeRole = .pullingPreviousOver(incoming: prev)
+                dragX = mode.isRTL ? max(-width, min(0, dx)) : min(width, max(0, dx))
+            } else {
+                activeRole = nil
+                dragX = dx * 0.22
+            }
+        }
+    }
+
+    private func finishDrag(dx: CGFloat, predictedDx: CGFloat, width: CGFloat) {
+        guard let role = activeRole else {
+            // Rubber-band boundary bounce back
+            withAnimation(.easeOut(duration: 0.18)) {
+                dragX = 0
+            }
+            return
+        }
+
+        let threshold = width * 0.22
+        let velocityThreshold = width * 0.36
+        let shouldCommit: Bool
+        let destSlot: Int
+        let endX: CGFloat
+
+        switch role {
+        case let .turningCurrentAway(underneath):
+            let effective = mode.isRTL ? max(dx, predictedDx) : -min(dx, predictedDx)
+            let direct = mode.isRTL ? dx : -dx
+            shouldCommit = direct > threshold || effective > velocityThreshold
+            destSlot = underneath
+            endX = mode.isRTL ? width : -width
+        case let .pullingPreviousOver(incoming):
+            let effective = mode.isRTL ? -min(dx, predictedDx) : max(dx, predictedDx)
+            let direct = mode.isRTL ? -dx : dx
+            shouldCommit = direct > threshold || effective > velocityThreshold
+            destSlot = incoming
+            endX = mode.isRTL ? -width : width
+        }
+
+        animGeneration &+= 1
+        let gen = animGeneration
+        isProgrammaticAnimating = true
+
+        if shouldCommit {
+            let remaining = max(0.08, Double(1.0 - min(1.0, abs(dragX) / width)) * 0.22)
+            withAnimation(.easeOut(duration: remaining)) {
+                dragX = endX
+            } completion: {
+                guard gen == animGeneration else { return }
+                commitSlotWithoutAnimation(destSlot, notifyParent: true)
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) {
+                dragX = 0
+            } completion: {
+                guard gen == animGeneration else { return }
+                commitSlotWithoutAnimation(currentSlot, notifyParent: false)
+            }
+        }
+    }
+
+    private func animateProgrammaticTransition(to rawTarget: Int, width: CGFloat) {
+        let target = min(max(0, rawTarget), spreadCount - 1)
+        zoomedPages.removeAll()
+        animGeneration &+= 1
+        let gen = animGeneration
+
+        // If a previous transition was in flight, commit its destination cleanly so rapid taps glide smoothly!
+        if let inFlight = activeRole {
+            let settledSlot: Int = {
+                switch inFlight {
+                case let .turningCurrentAway(underneath): return underneath
+                case let .pullingPreviousOver(incoming): return incoming
+                }
+            }()
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) {
+                currentSlot = settledSlot
+                dragX = 0
+                activeRole = nil
+                isProgrammaticAnimating = false
+            }
+        }
+
+        guard target != currentSlot else { return }
+        if reduceMotion || abs(target - currentSlot) != 1 {
+            snapImmediately(to: target)
+            return
+        }
+
+        let isAdvancing = mode.isRTL ? (target < currentSlot) : (target > currentSlot)
+        let endX: CGFloat
+        var setupTx = Transaction()
+        setupTx.disablesAnimations = true
+        withTransaction(setupTx) {
+            isProgrammaticAnimating = true
+            if isAdvancing {
+                activeRole = .turningCurrentAway(underneath: target)
+                dragX = 0
+                endX = mode.isRTL ? width : -width
+            } else {
+                activeRole = .pullingPreviousOver(incoming: target)
+                dragX = 0
+                endX = mode.isRTL ? -width : width
+            }
+        }
+
+        withAnimation(.easeOut(duration: 0.22)) {
+            dragX = endX
+        } completion: {
+            guard gen == animGeneration else { return }
+            commitSlotWithoutAnimation(target, notifyParent: false)
+        }
+    }
+
+    private func commitSlotWithoutAnimation(_ slot: Int, notifyParent: Bool) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            currentSlot = slot
+            dragX = 0
+            activeRole = nil
+            isProgrammaticAnimating = false
+        }
+        if notifyParent {
+            let spread = readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: mode)
+            onSpreadChanged(spread)
+        }
+    }
+
+    private func snapImmediately(to slot: Int) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            currentSlot = slot
+            dragX = 0
+            activeRole = nil
+            isProgrammaticAnimating = false
         }
     }
 
