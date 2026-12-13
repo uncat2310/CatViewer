@@ -246,6 +246,21 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(decoded.tapZoneFlip, true)
     }
 
+    func testExact509QuotaGifDetectionDoesNotFalseTriggerOnNormalFilenames() throws {
+        let base = URL(string: "https://e-hentai.org/s/abcdef1234/1001-1")!
+        let pixivHTML = #"<img id="img" src="https://1.2.3.4/h/abc/125098312_p0.jpg" />"#
+        let dateHTML = #"<img id="img" src="https://1.2.3.4/h/abc/20250915_01.png" />"#
+        let parsed1 = try HTMLParser.image(base: base, html: pixivHTML)
+        let parsed2 = try HTMLParser.image(base: base, html: dateHTML)
+        XCTAssertEqual(parsed1.image.lastPathComponent, "125098312_p0.jpg")
+        XCTAssertEqual(parsed2.image.lastPathComponent, "20250915_01.png")
+
+        let quota509 = #"<img id="img" src="https://ehgt.org/g/509.gif" />"#
+        let quota509s = #"<img id="img" src="https://s.exhentai.org/img/509s.gif" />"#
+        XCTAssertThrowsError(try HTMLParser.image(base: base, html: quota509))
+        XCTAssertThrowsError(try HTMLParser.image(base: base, html: quota509s))
+    }
+
     func testZipWriterProducesValidArchive() throws {
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)

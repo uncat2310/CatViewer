@@ -169,7 +169,8 @@ object HtmlParser {
         val doc = Jsoup.parse(html)
         val image = doc.selectFirst(selector)?.let { imageUrl(base, it) }?.let(base::resolve)
             ?: throw pageFailure(base, html, "找不到本页图片。")
-        if ("509" in image.pathSegments.last().substringBefore('.')) {
+        val fileName = image.pathSegments.last().lowercase()
+        if (fileName == "509.gif" || fileName == "509s.gif") {
             throw ReaderFailure("图片配额已用完，请等待恢复。")
         }
         val original = doc.select("a[href*=fullimg]").firstNotNullOfOrNull { node ->

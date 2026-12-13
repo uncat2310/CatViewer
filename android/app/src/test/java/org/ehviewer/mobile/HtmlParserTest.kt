@@ -129,4 +129,19 @@ class HtmlParserTest {
         assertEquals(5000, accQuota.limit)
         assertEquals(500, accQuota.resetCost)
     }
+
+    @Test fun onlyExact509QuotaGifTriggersLimitNotNormalFilenamesContaining509() {
+        val base = "https://e-hentai.org/s/abcdef1234/1001-1".toHttpUrl()
+        val normalPixivHtml = """<img id="img" src="https://1.2.3.4/h/abc/keystamp=1;fileindex=1/125098312_p0.jpg" />"""
+        val normalDateHtml = """<img id="img" src="https://1.2.3.4/h/abc/20250915_01.png" />"""
+        val parsed1 = HtmlParser.image(base, normalPixivHtml)
+        val parsed2 = HtmlParser.image(base, normalDateHtml)
+        assertEquals("125098312_p0.jpg", parsed1.image.pathSegments.last())
+        assertEquals("20250915_01.png", parsed2.image.pathSegments.last())
+
+        val quota509 = """<img id="img" src="https://ehgt.org/g/509.gif" />"""
+        val quota509s = """<img id="img" src="https://s.exhentai.org/img/509s.gif" />"""
+        assertThrows(ReaderFailure::class.java) { HtmlParser.image(base, quota509) }
+        assertThrows(ReaderFailure::class.java) { HtmlParser.image(base, quota509s) }
+    }
 }

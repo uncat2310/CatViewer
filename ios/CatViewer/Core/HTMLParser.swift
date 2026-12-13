@@ -295,8 +295,8 @@ enum HTMLParser {
         else {
             throw pageFailure(base: base, html: html, fallback: "找不到本页图片。")
         }
-        let lastSegment = imageURL.lastPathComponent.components(separatedBy: ".").first ?? ""
-        if lastSegment.contains("509") {
+        let fileName = imageURL.lastPathComponent.lowercased()
+        if fileName == "509.gif" || fileName == "509s.gif" {
             throw CatError("图片配额已用完，请等待恢复。")
         }
         let original = doc.all(tag: "a")
