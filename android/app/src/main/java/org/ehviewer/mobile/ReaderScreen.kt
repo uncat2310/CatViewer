@@ -505,10 +505,7 @@ fun ReaderScreen(
     }
 
     if (jumpDialog) {
-        NumberDialog("跳转阅读页", current, total, { jumpDialog = false }) {
-            jumpDialog = false
-            go(it)
-        }
+        PageJumpDialog(current, total, dismiss = { jumpDialog = false }) { go(it) }
     }
 
     if (settingsSheet) {

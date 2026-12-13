@@ -995,3 +995,21 @@ fn cloud_favorite_confirmation_requires_matching_readback() {
         assert!(!error.contains("登录"));
     }
 }
+
+#[test]
+fn cloud_sort_survives_folder_search_and_pagination() {
+    for (feed, order) in [("favorites", "fs_f"), ("favorites:posted", "fs_p")] {
+        let base = crate::build_feed_base_url(crate::PRIVATE, Some(feed), "art", None, Some(2));
+        assert_eq!(
+            base.as_str(),
+            format!("https://exhentai.org/favorites.php?favcat=2&inline_set={order}&f_search=art")
+        );
+        let html = r#"<div class="itg"></div><p>You do not have any favorites.</p>
+            <a id="dnext" href="/favorites.php?next=20&amp;inline_set=fs_f">Next</a>"#;
+        let catalog = parse_catalog(&base, html).unwrap();
+        assert_eq!(
+            catalog.next.unwrap(),
+            format!("https://exhentai.org/favorites.php?next=20&inline_set={order}")
+        );
+    }
+}

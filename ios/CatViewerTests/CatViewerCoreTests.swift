@@ -2,6 +2,19 @@ import XCTest
 @testable import CatViewer
 
 final class CatViewerCoreTests: XCTestCase {
+    func testCloudSortAndCursor() throws {
+        var request = CatalogRequest(site: .public, channel: .cloud, query: "art", folder: 2)
+        XCTAssertEqual(request.url().query, "f_search=art&favcat=2&inline_set=fs_f")
+        request.sortByPosted = true
+        XCTAssertEqual(request.url().query, "f_search=art&favcat=2&inline_set=fs_p")
+        let html = """
+            <div class="itg"><div class="gl1t"><a href="/g/123/abcdef1234/"><span class="glink">Example</span></a></div></div>
+            <a id="dnext" href="/favorites.php?next=20&amp;inline_set=fs_f">Next</a>
+            """
+        let catalog = try HTMLParser.catalog(base: request.url(), html: html)
+        XCTAssertEqual(catalog.next?.query, "next=20&inline_set=fs_p")
+        XCTAssertNil(CatalogRequest(site: .public).url().query)
+    }
 
     func testConcurrentCoverLoadsReuseDecodedImage() async throws {
         let cache = ImageCache()

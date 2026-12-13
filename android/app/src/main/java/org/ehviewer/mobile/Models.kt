@@ -405,7 +405,8 @@ data class CatalogRequest(
     val query: String = "",
     val exclude: Int = 0,
     val folder: Int? = null,
-    val toplist: String = "15"
+    val toplist: String = "15",
+    val sortByPosted: Boolean = false
 ) {
     fun url(): HttpUrl = HttpUrl.Builder().scheme("https")
         .host(if (channel == Channel.Top) Site.Public.host else site.host)
@@ -416,6 +417,7 @@ data class CatalogRequest(
                 addQueryParameter("f_cats", exclude.toString())
             }
             folder?.let { addQueryParameter("favcat", it.toString()) }
+            if (channel == Channel.Cloud) addQueryParameter("inline_set", if (sortByPosted) "fs_p" else "fs_f")
             if (channel == Channel.Top) addQueryParameter("tl", toplist)
         }.build()
 }

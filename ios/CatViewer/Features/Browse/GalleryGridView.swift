@@ -102,9 +102,10 @@ private struct GalleryTile: View {
                             compact ? CatTheme.surfaceSecondary : CatTheme.badgeBackdrop,
                             in: Circle()
                         )
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(compact ? 10 : 6)
                 .accessibilityLabel("移出云端收藏")
             }
         }

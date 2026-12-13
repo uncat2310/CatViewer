@@ -628,7 +628,10 @@ class GalleryRepository(
                     add(base)
                     for (s in 0..9) add("$base?favcat=$s")
                 }
-                urls.forEach { u ->
+                urls.flatMap { url ->
+                    val sep = if ('?' in url) "&" else "?"
+                    listOf(url, "$url$sep" + "inline_set=fs_f", "$url$sep" + "inline_set=fs_p")
+                }.forEach { u ->
                     val hash = digest("$scope|$u")
                     File(snapshots, "$hash.json").delete()
                     File(metadata, "$hash.html").delete()

@@ -11,6 +11,7 @@ struct CloudFavoritesSheet: View {
     @State private var selectedSlot: Int = 0
     @State private var note: String = ""
     @State private var showNoteEditor: Bool = false
+    @State private var pendingRemoval: Gallery?
     @State private var saving: Bool = false
     @State private var saveError: String?
 
@@ -121,7 +122,7 @@ struct CloudFavoritesSheet: View {
                         HStack(spacing: 10) {
                             if options.selected != nil {
                                 Button(role: .destructive) {
-                                    submit(slot: nil, note: "")
+                                    pendingRemoval = gallery
                                 } label: {
                                     Text("移出云端")
                                         .font(.subheadline.weight(.semibold))
@@ -162,6 +163,7 @@ struct CloudFavoritesSheet: View {
                 }
             }
         }
+        .confirmCloudRemoval($pendingRemoval) { _ in submit(slot: nil, note: "") }
         .alert(
             "云端收藏",
             isPresented: Binding(
@@ -212,6 +214,18 @@ struct CloudFavoritesSheet: View {
             } catch {
                 saveError = error.userMessage
             }
+        }
+    }
+}
+
+extension View {
+    func confirmCloudRemoval(_ pending: Binding<Gallery?>, perform: @escaping (Gallery) -> Void) -> some View {
+        let presented = Binding(get: { pending.wrappedValue != nil }, set: { if !$0 { pending.wrappedValue = nil } })
+        return alert("移出云端收藏？", isPresented: presented, presenting: pending.wrappedValue) { item in
+            Button("移出", role: .destructive) { perform(item) }
+            Button("取消", role: .cancel) {}
+        } message: { item in
+            Text("《\(item.title)》的云端收藏和备注将从所有设备移除。本地收藏和下载不受影响。")
         }
     }
 }

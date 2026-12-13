@@ -539,18 +539,36 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
         }
     }
 
+    let sort = base.query_pairs().find(|(key, _)| key == "inline_set");
+    let nav_url = |href: &str| {
+        let mut url = base.join(href).ok()?;
+        if !site_url(&url) || url.host_str() != base.host_str() {
+            return None;
+        }
+        if base.path() == "/favorites.php"
+            && url.path() == base.path()
+            && let Some((_, order)) = &sort
+        {
+            let pairs: Vec<_> = url
+                .query_pairs()
+                .filter(|(key, _)| key != "inline_set")
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            url.query_pairs_mut()
+                .clear()
+                .extend_pairs(pairs)
+                .append_pair("inline_set", order);
+        }
+        (&url != base).then(|| url.to_string())
+    };
     let cursor = |selector: &Selector| {
         root.select(selector)
-            .filter_map(|a| base.join(a.attr("href")?).ok())
-            .find(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
-            .map(Into::into)
+            .find_map(|a| nav_url(a.attr("href")?))
     };
     let ptt_link = |label: &str| {
         root.select(sel!(".ptt td a[href]"))
             .find(|a| clean_text(*a) == label)
-            .and_then(|a| base.join(a.attr("href")?).ok())
-            .filter(|u| site_url(u) && u.host_str() == base.host_str() && u != base)
-            .map(Into::into)
+            .and_then(|a| nav_url(a.attr("href")?))
     };
 
     let first = cursor(sel!("#dfirst[href], #ufirst[href]")).or_else(|| ptt_link("1"));

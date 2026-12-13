@@ -237,6 +237,13 @@ final class AppState {
         loadCatalog(next)
     }
 
+    func selectCloudSort(byPosted: Bool) {
+        var next = cloudState.request
+        guard next.sortByPosted != byPosted else { return }
+        next.sortByPosted = byPosted
+        loadCatalog(next, fresh: true)
+    }
+
     func selectCloudFolder(_ slot: Int?) {
         var next = cloudState.request
         next.folder = slot
@@ -742,12 +749,20 @@ final class AppState {
             )
         }
         let activeSession = session
+        let optimistic = cloudState
         Task {
             do {
                 try await repository.updateFavorite(gallery: gallery, slot: nil, note: "", session: activeSession)
+                guard activeSession == session else { return }
+                if cloudState != optimistic { invalidateCloudCatalog() }
                 showToast("已移出云端收藏")
             } catch {
-                cloudState = previousState
+                guard activeSession == session else { return }
+                if cloudState == optimistic {
+                    cloudState = previousState
+                } else {
+                    invalidateCloudCatalog()
+                }
                 showToast(error.userMessage)
             }
         }

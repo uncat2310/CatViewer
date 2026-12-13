@@ -166,7 +166,7 @@ fn build_feed_base_url(
     let path = match feed.unwrap_or("front") {
         "popular" => "/popular",
         "watched" => "/watched",
-        "favorites" => "/favorites.php",
+        "favorites" | "favorites:posted" => "/favorites.php",
         _ => "/",
     };
     let mut u = Url::parse(&format!("https://{host}{path}")).expect("static url");
@@ -174,6 +174,12 @@ fn build_feed_base_url(
         if let Some(slot) = favcat.filter(|&s| s <= 9) {
             u.query_pairs_mut().append_pair("favcat", &slot.to_string());
         }
+        let sort = if feed == Some("favorites:posted") {
+            "fs_p"
+        } else {
+            "fs_f"
+        };
+        u.query_pairs_mut().append_pair("inline_set", sort);
     } else if let Some(mask) = cats.filter(|&m| m > 0)
         && (path == "/" || path == "/watched") {
             u.query_pairs_mut().append_pair("f_cats", &mask.to_string());

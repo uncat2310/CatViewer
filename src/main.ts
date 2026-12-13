@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '2.1.14';
+const APP_VERSION = '2.1.15';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -108,6 +108,8 @@ const ICONS: Record<string, string> = {
   winMax: '<rect x="5.5" y="5.5" width="13" height="13" rx="1.6"/>',
   winRestore: '<rect x="5" y="8" width="11" height="11" rx="1.5"/><path d="M8.5 8V6.5A1.5 1.5 0 0 1 10 5h7.5A1.5 1.5 0 0 1 19 6.5V14a1.5 1.5 0 0 1-1.5 1.5H16"/>',
   winClose: '<path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/>',
+  minus: '<path d="M5 12h14"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>',
   pagePicker: '<path d="m7 9 5-5 5 5M7 15l5 5 5-5"/>',
   arrowUp: '<path d="M12 18.5V5.5m0 0-5 5M12 5.5l5 5"/>',
   pages: '<rect x="3.5" y="5" width="7" height="14" rx="1.6"/><rect x="13.5" y="5" width="7" height="14" rx="1.6"/>',
@@ -234,6 +236,13 @@ let consecutiveEmptyAppends = 0;
 let catalogSentinelObserver: IntersectionObserver | null = null;
 let catalogScrollCleanup: (() => void) | null = null;
 let cloudFavCat: number | null = null;
+let cloudSortByPosted = false;
+const pendingCloudRemovals = new Set<string>();
+
+function invalidateCloudTabs() {
+  tabStates.delete(tabKey('public', 'cloud_favorites'));
+  tabStates.delete(tabKey('private', 'cloud_favorites'));
+}
 let preferredFavSection: 'cloud_favorites' | 'favorites' = 'favorites';
 let cloudFavSlotsCache: CloudFavSlot[] | null = null;
 
@@ -481,7 +490,7 @@ function feedParam(s: Section): string {
   if (s === 'top') return `top:${rankingPeriod}`;
   if (s === 'popular') return 'popular';
   if (s === 'watched') return 'watched';
-  if (s === 'cloud_favorites') return 'favorites';
+  if (s === 'cloud_favorites') return cloudSortByPosted ? 'favorites:posted' : 'favorites';
   return 'front';
 }
 
@@ -1072,6 +1081,7 @@ function themeButtonMeta(): { iconName: string; title: string; label: string } {
 }
 
 async function persistSettingPatch(patch: Partial<AppSettings>) {
+  const previous = settings;
   const seq = ++settingsSaveSeq;
   const themeChanged = patch.theme !== undefined && patch.theme !== settings.theme;
   settings = { ...settings, ...patch };
@@ -1091,8 +1101,13 @@ async function persistSettingPatch(patch: Partial<AppSettings>) {
       settings = saved;
     }
   } catch (e) {
+    if (seq === settingsSaveSeq && patch.continuous_scroll !== undefined) {
+      settings = { ...settings, continuous_scroll: previous.continuous_scroll };
+    }
     showStatus(`保存设置失败：${errMsg(e)}`);
+    return false;
   }
+  return true;
 }
 
 function flushReadProgress(): Promise<void> {
@@ -1543,7 +1558,8 @@ function renderPagination(): string {
   const hasPrev = Boolean(catalog.previous) || currentPage > 1;
   const hasNext = Boolean(catalog.next);
   const totalPages = estimateTotalPages(catalog);
-  if (!hasPrev && !hasNext && currentPage <= 1) return '';
+  const continuousButton = `<button type="button" class="page-btn" data-continuous-scroll="true">${icon('pagePicker', 14)}<span>连续滚动</span></button>`;
+  if (!hasPrev && !hasNext && currentPage <= 1) return `<div class="pagination">${continuousButton}</div>`;
 
   const canLast = Boolean(catalog.last) && hasNext && (totalPages === null || currentPage < totalPages);
   return renderPaginationBar({
@@ -1558,12 +1574,7 @@ function renderPagination(): string {
     nextAttrs: 'data-action="page-next-cat"',
     lastAttrs: 'data-action="page-last-cat"',
     pageAttrs: (n) => `data-page-go="${n}"`,
-    extraHtml: `<form id="page-jump-form" class="page-jump-form">
-      <label class="page-jump-label" for="page-jump-input">跳至</label>
-      <input id="page-jump-input" class="page-jump-input" name="page" type="number" min="1"${totalPages ? ` max="${totalPages}"` : ''} value="${currentPage}" aria-label="输入目标页码" />
-      ${totalPages ? `<span class="page-jump-label">/ ${totalPages}</span>` : ''}
-      <button type="submit" class="page-jump-go">前往</button>
-    </form>`,
+    extraHtml: `${renderPageJumpForm(false, currentPage, totalPages)}${continuousButton}`,
   });
 }
 
@@ -1596,16 +1607,47 @@ function formatFloatingPageText(): string {
   return totalPages ? `第 ${liveVisiblePage} / ${totalPages} 页` : `第 ${liveVisiblePage} 页`;
 }
 
+function renderPageJumpForm(floating: boolean, page: number, total: number | null): string {
+  const id = floating ? 'floating-jump' : 'page-jump';
+  return `<form id="${id}-form" class="page-jump-form" novalidate>
+    <label class="page-jump-label" for="${id}-input">${floating ? '跳至指定页' : '跳至'}</label>
+    <div class="page-stepper">
+      <button type="button" data-page-step="-1" aria-label="减一页"${page <= 1 ? ' disabled' : ''}>${icon('minus', 14)}</button>
+      <input id="${id}-input" class="page-jump-input" name="page" type="number" min="1" step="1" required${total ? ` max="${total}"` : ''} value="${page}" aria-label="目标页码" aria-describedby="${id}-error" />
+      <button type="button" data-page-step="1" aria-label="加一页"${total && page >= total ? ' disabled' : ''}>${icon('plus', 14)}</button>
+    </div>
+    <button type="submit" class="page-jump-go">跳转</button>
+    <span class="page-jump-error" id="${id}-error" role="status"></span>
+  </form>`;
+}
+
+function checkPageInput(input: HTMLInputElement): boolean {
+  const page = input.valueAsNumber;
+  const max = Number(input.max) || 2147483647;
+  const error = !Number.isInteger(page) || page < 1 ? '请输入大于 0 的整数' :
+    page > max ? `最多可跳到第 ${max} 页` : '';
+  input.setCustomValidity(error);
+  input.setAttribute('aria-invalid', String(Boolean(error)));
+  const form = input.form;
+  if (form) {
+    const hint = form.querySelector<HTMLElement>('.page-jump-error')!;
+    if (hint.textContent !== error) hint.textContent = error;
+    form.querySelector<HTMLButtonElement>('[data-page-step="-1"]')!.disabled = !Number.isInteger(page) || page <= 1;
+    form.querySelector<HTMLButtonElement>('[data-page-step="1"]')!.disabled = !Number.isInteger(page) || page >= max;
+    form.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled = Boolean(error);
+  }
+  return !error;
+}
+
 function renderFloatingJumpPopoverHtml(): string {
   if (!floatingJumpOpen) return '';
-  const totalPages = estimateTotalPages(catalog);
-  return `<form id="floating-jump-form" class="floating-jump-pop" aria-label="跳转至指定页码">
-    <button type="button" class="page-jump-go" data-action="page-first-cat">首页</button>
-    <label class="page-jump-label" for="floating-jump-input">跳至</label>
-    <input id="floating-jump-input" class="page-jump-input" name="page" type="number" min="1"${totalPages ? ` max="${totalPages}"` : ''} value="${liveVisiblePage}" aria-label="输入目标页码" />
-    ${totalPages ? `<span class="page-jump-label">/ ${totalPages}</span>` : ''}
-    <button type="submit" class="page-jump-go">前往</button>
-  </form>`;
+  return `<section class="floating-jump-pop" aria-label="页码与浏览方式">
+    ${renderPageJumpForm(true, liveVisiblePage, estimateTotalPages(catalog))}
+    <div class="jump-actions">
+      <button type="button" data-action="page-first-cat"${liveVisiblePage === 1 ? ' hidden' : ''}>${icon('first', 16)}返回首页</button>
+      <button type="button" data-action="switch-to-paged">${icon('pages', 16)}切换为分页浏览</button>
+    </div>
+  </section>`;
 }
 
 function renderFloatingPager() {
@@ -1623,10 +1665,8 @@ function renderFloatingPager() {
         <span id="floating-pager-spinner" class="mini-spinner"${appendingCatalog ? '' : ' hidden'} aria-hidden="true"></span>
         <span id="floating-page-text">${formatFloatingPageText()}</span>${icon('pagePicker', 13)}
       </button>
-      <span class="floating-pager-sep" aria-hidden="true"></span>
-      <button type="button" class="floating-pager-btn" data-action="switch-to-paged" aria-label="切换为传统分页" title="切换为传统分页模式">${icon('pages', 13)}<span>分页</span></button>
-      <span class="floating-pager-sep" aria-hidden="true"></span>
-      <button type="button" id="floating-top-btn" class="floating-pager-btn icon-only" data-action="scroll-to-top"${scrollerTop <= 16 ? ' disabled' : ''} aria-label="回到顶部" title="回到顶部">${icon('arrowUp', 14)}</button>
+
+      <button type="button" id="floating-top-btn" class="floating-pager-btn icon-only" data-action="scroll-to-top"${scrollerTop <= 16 ? ' hidden' : ''} aria-label="回到顶部" title="回到顶部">${icon('arrowUp', 14)}</button>
     </div>
   </div>`;
 }
@@ -1641,7 +1681,11 @@ function patchFloatingPagerNumberInPlace(scrollTopOverride?: number) {
   if (topBtn) {
     const top =
       scrollTopOverride ?? (document.querySelector<HTMLElement>('#content-scroller')?.scrollTop ?? 0);
-    topBtn.disabled = top <= 16;
+    if (topBtn.hidden !== (top <= 16)) topBtn.hidden = top <= 16;
+  }
+  if (floatingJumpOpen) {
+    const first = document.querySelector<HTMLButtonElement>('.jump-actions [data-action="page-first-cat"]');
+    if (first && first.hidden !== (liveVisiblePage === 1)) first.hidden = liveVisiblePage === 1;
   }
 }
 
@@ -1705,13 +1749,14 @@ async function setContinuousScrollMode(enabled: boolean) {
     syncContinuousScrollUiInPlace();
     return;
   }
-  floatingJumpOpen = false;
-  await persistSettingPatch({ continuous_scroll: enabled });
+  closeFloatingJumpInPlace();
+  const saved = await persistSettingPatch({ continuous_scroll: enabled });
   syncContinuousScrollUiInPlace();
+  if (!saved || enabled !== settings.continuous_scroll) return;
   showStatus(
     enabled
-      ? '已切换为连续滚动：触底自动无缝续载下一页。'
-      : '已切换为传统分页：底部显示经典页码栏。',
+      ? '已切换为连续滚动'
+      : '已切换为分页浏览',
   );
 
   if (!enabled) {
@@ -1757,7 +1802,11 @@ function renderCatalogView(): string {
 
   const sourceSwitch = section === 'top'
     ? renderSegmentedGroup('排行周期', 'data-ranking-period', rankingPeriod, rankingPeriods)
-    : section === 'cloud_favorites' ? renderFavTabSwitch('cloud_favorites') : '';
+    : section === 'cloud_favorites' ? renderFavTabSwitch('cloud_favorites') + (session.logged_in
+      ? `<select id="cloud-sort" class="ui-select" aria-label="云端收藏排序">
+          <option value="added"${cloudSortByPosted ? '' : ' selected'}>最近收藏</option>
+          <option value="posted"${cloudSortByPosted ? ' selected' : ''}>最新发布</option>
+        </select>` : '') : '';
 
   const showStrip = Boolean(sourceSwitch || pills.length > 0);
   const stripHtml = showStrip
@@ -2778,6 +2827,7 @@ async function submitCloudFavUpdate(remove: boolean) {
   if (!cloudFavDialog || cloudFavDialog.saving) return;
   const seq = cloudFavSeq;
   const st = cloudFavDialog;
+  if (remove && (!await confirmCloudRemoval(st.title) || cloudFavDialog !== st || seq !== cloudFavSeq)) return;
   const targetUrl = st.url;
   const chosenSlot = remove ? null : st.selectedSlot;
   const chosenName =
@@ -2796,10 +2846,7 @@ async function submitCloudFavUpdate(remove: boolean) {
       note: remove ? '' : st.note,
       slotName: chosenName,
     });
-    updateCloudButton(targetUrl, res.cloud_fav_slot, res.cloud_fav_name);
-    // Clear cached cloud_favorites tab states so counts and list stay fresh
-    tabStates.delete(tabKey('public', 'cloud_favorites'));
-    tabStates.delete(tabKey('private', 'cloud_favorites'));
+    applyCloudChange(targetUrl, res.cloud_fav_slot, res.cloud_fav_name, st.options?.current_slot);
 
     if (seq !== cloudFavSeq) return;
     document.querySelector<HTMLDialogElement>('#cloud-fav-modal')?.close();
@@ -3441,18 +3488,16 @@ function openReaderInlineJump() {
   const slot = document.querySelector<HTMLSpanElement>('#reader-counter-slot');
   if (!slot) return;
   const total = detail.total;
-  slot.innerHTML = `<input id="reader-jump-input" class="reader-jump-input" type="number" min="1" max="${total}" value="${readerPage}" aria-label="跳转页码" />`;
+  slot.innerHTML = `<input id="reader-jump-input" class="reader-jump-input" type="number" required step="1" min="1" max="${total}" value="${readerPage}" aria-label="跳转页码" />`;
   const input = slot.querySelector<HTMLInputElement>('#reader-jump-input')!;
   input.focus();
   input.select();
 
   let finished = false;
   const finish = (commit: boolean) => {
-    if (finished) return;
+    if (finished || (commit && !input.reportValidity())) return;
     finished = true;
-    const target = commit
-      ? Math.max(1, Math.min(total, Math.floor(Number(input.value) || readerPage)))
-      : readerPage;
+    const target = commit ? input.valueAsNumber : readerPage;
     slot.innerHTML = `<button type="button" class="reader-counter-btn" id="reader-counter" data-action="reader-open-jump" title="点击输入页码跳转">${readerPage} / ${total}</button>`;
     if (commit && target !== readerPage) {
       jumpReaderTo(target);
@@ -3462,6 +3507,7 @@ function openReaderInlineJump() {
   };
 
   input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' || e.key === 'Enter') e.stopPropagation();
     if (e.key === 'Enter') {
       e.preventDefault();
       finish(true);
@@ -3884,42 +3930,66 @@ async function removeHistoryEntry(url: string) {
   }
 }
 
-async function quickRemoveCloudFavorite(url: string) {
-  if (!requireLoginFor('移出云端收藏')) return;
-  const prevCatalog = view === 'cloud_favorites' && catalog ? catalog : null;
-  const prevGalleries = prevCatalog ? prevCatalog.galleries : null;
-  const prevBoundaries = pageBoundaries.map((b) => ({ ...b }));
-  if (prevCatalog && prevGalleries) {
-    const removedIdx = prevGalleries.findIndex((g) => g.url === url);
-    const nextGalleries = prevGalleries.filter((g) => g.url !== url);
-    if (nextGalleries.length !== prevGalleries.length) {
-      prevCatalog.galleries = nextGalleries;
-      if (removedIdx >= 0) {
-        pageBoundaries = pageBoundaries.map((b) => ({
-          ...b,
-          startIndex: b.startIndex > removedIdx ? Math.max(0, b.startIndex - 1) : b.startIndex,
-        }));
-      }
-      renderShell(false, false);
+function applyCloudChange(url: string, slot: number | null, name: string, previousSlot?: number | null) {
+  invalidateCloudTabs();
+  updateCloudButton(url, slot, name);
+  if (section !== 'cloud_favorites' || !catalog) return;
+  const index = catalog.galleries.findIndex((g) => g.url === url);
+  if (index < 0) return;
+  const oldSlot = previousSlot ?? cloudFavCat;
+  if (oldSlot !== null && oldSlot !== slot) {
+    for (const folder of catalog.fav_folders) {
+      if (folder.slot === oldSlot) folder.count = Math.max(0, folder.count - 1);
+      if (folder.slot === slot) folder.count++;
     }
   }
-  tabStates.delete(tabKey('public', 'cloud_favorites'));
-  tabStates.delete(tabKey('private', 'cloud_favorites'));
+  if (slot !== null && (cloudFavCat === null || slot === cloudFavCat)) return;
+  catalog.galleries.splice(index, 1);
+  if (catalog.total_results !== null) catalog.total_results = Math.max(0, catalog.total_results - 1);
+  pageBoundaries = pageBoundaries.map((b) => ({
+    ...b,
+    startIndex: b.startIndex > index ? b.startIndex - 1 : b.startIndex,
+  }));
+  if (view === 'cloud_favorites') renderShell(false, false);
+}
+
+function confirmCloudRemoval(title: string): Promise<boolean> {
+  if (document.getElementById('cloud-remove-confirm')) return Promise.resolve(false);
+  const dialog = document.createElement('dialog');
+  dialog.id = 'cloud-remove-confirm';
+  dialog.setAttribute('aria-labelledby', 'cloud-remove-title');
+  dialog.setAttribute('aria-describedby', 'cloud-remove-description');
+  dialog.innerHTML = `<form class="modal-form" method="dialog">
+    <h1 id="cloud-remove-title">移出云端收藏？</h1>
+    <p id="cloud-remove-description">《${esc(title)}》的云端收藏和备注将从所有设备移除。本地收藏和下载不受影响。</p>
+    <div class="actions modal-form-actions">
+      <button class="btn" value="cancel" autofocus>取消</button>
+      <button class="btn destructive" value="remove">移出</button>
+    </div>
+  </form>`;
+  document.body.appendChild(dialog);
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'remove');
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
+async function quickRemoveCloudFavorite(url: string) {
+  if (!requireLoginFor('移出云端收藏') || pendingCloudRemovals.has(url)) return;
+  const item = catalog?.galleries.find((g) => g.url === url);
+  if (!item || !await confirmCloudRemoval(item.title) || !session.logged_in) return;
+  pendingCloudRemovals.add(url);
   try {
     await api.cloudFavoriteUpdate({ url, favcat: null, note: '', slotName: '' });
-    if (detail && detail.gallery.url === url) {
-      detail.cloud_fav_slot = null;
-      detail.cloud_fav_name = '';
-      if (view === 'detail') renderShell(false, false);
-    }
+    applyCloudChange(url, null, '');
     showStatus('已从云端收藏移除。');
   } catch (e) {
-    if (prevCatalog && prevGalleries && catalog === prevCatalog) {
-      prevCatalog.galleries = prevGalleries;
-      pageBoundaries = prevBoundaries;
-      if (view === 'cloud_favorites') renderShell(false, false);
-    }
     showStatus(`移出云端收藏失败：${errMsg(e)}`);
+  } finally {
+    pendingCloudRemovals.delete(url);
   }
 }
 
@@ -3989,11 +4059,14 @@ app.addEventListener('submit', async (event) => {
     if (!isFeedSection(section) || section === 'popular' || section === 'top') section = 'front';
     void loadCatalog(null, false, 1);
   } else if (form.id === 'page-jump-form' || form.id === 'floating-jump-form') {
-    const num = Number(fd.get('page'));
-    if (form.id === 'floating-jump-form') closeFloatingJumpInPlace();
-    if (Number.isFinite(num) && num >= 1) {
-      void goToCatalogPage(num);
+    const field = form.querySelector<HTMLInputElement>('.page-jump-input')!;
+    if (!checkPageInput(field)) {
+      field.focus();
+      return;
     }
+    const target = field.valueAsNumber;
+    if (form.id === 'floating-jump-form') closeFloatingJumpInPlace(true);
+    void goToCatalogPage(target);
   } else if (form.id === 'settings-all-form') {
     try {
       settings = await api.saveSettings({
@@ -4054,7 +4127,14 @@ app.addEventListener('submit', async (event) => {
 
 app.addEventListener('change', (event) => {
   const el = event.target as HTMLElement;
-  if (el.id === 'reader-mode-sel') {
+  if (el.id === 'cloud-sort' && el instanceof HTMLSelectElement) {
+    const byPosted = el.value === 'posted';
+    if (byPosted === cloudSortByPosted) return;
+    cloudSortByPosted = byPosted;
+    invalidateCloudTabs();
+    catalog = null;
+    void loadCatalog(null, true, 1);
+  } else if (el.id === 'reader-mode-sel') {
     el.blur();
     void persistSettingPatch({
       reader_mode: (el as HTMLSelectElement).value as AppSettings['reader_mode'],
@@ -4084,6 +4164,10 @@ app.addEventListener('change', (event) => {
 
 app.addEventListener('input', (event) => {
   const el = event.target as HTMLElement;
+  if (el instanceof HTMLInputElement && el.classList.contains('page-jump-input')) {
+    checkPageInput(el);
+    return;
+  }
   if (el.id === 'reader-slider' && detail) {
     const slider = el as HTMLInputElement;
     const val = Number(slider.value);
@@ -4134,6 +4218,16 @@ app.addEventListener('click', async (event) => {
   const button = targetEl.closest<HTMLButtonElement>('button');
   if (!button || button.disabled) return;
 
+  if (button.dataset.pageStep) {
+    const field = button.form?.querySelector<HTMLInputElement>('.page-jump-input');
+    if (field) {
+      field.stepUp(Number(button.dataset.pageStep));
+      checkPageInput(field);
+      field.focus({ preventScroll: true });
+      field.select();
+    }
+    return;
+  }
   if (button.dataset.pageGo) {
     void goToCatalogPage(Number(button.dataset.pageGo));
     return;
@@ -4344,6 +4438,7 @@ app.addEventListener('click', async (event) => {
       await setContinuousScrollMode(false);
       break;
     case 'scroll-to-top': {
+      closeFloatingJumpInPlace();
       const scroller = document.querySelector<HTMLElement>('#content-scroller');
       if (scroller) {
         const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -4675,6 +4770,7 @@ app.addEventListener(
 
 // Desktop Standard Keyboard Shortcuts (keyboards.md, sidebars.md, settings.md)
 document.addEventListener('keydown', (event) => {
+  if (document.querySelector('dialog[open]')) return;
   const activeTag = (event.target as HTMLElement | null)?.tagName;
   const inInput = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
 

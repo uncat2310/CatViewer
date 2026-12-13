@@ -657,6 +657,18 @@ fun AppBottomSheet(
 }
 
 @Composable
+fun ConfirmCloudRemoval(gallery: Gallery, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val title = gallery.title.take(80) + if (gallery.title.length > 80) "…" else ""
+    ConfirmDialog(
+        title = "移出云端收藏？",
+        body = "《$title》的云端收藏和备注将从所有设备移除。本地收藏和下载不受影响。",
+        confirmLabel = "移出",
+        onDismiss = onDismiss,
+        onConfirm = onConfirm
+    )
+}
+
+@Composable
 fun ConfirmDialog(
     title: String,
     body: String,

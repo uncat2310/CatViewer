@@ -101,6 +101,7 @@ enum HTMLParser {
         }
 
         let baseHost = base.host?.lowercased()
+        let sort = URLComponents(url: base, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "inline_set" }
         func validNavURL(from node: HTMLNode?) -> URL? {
             guard let node else { return nil }
             let href = node.attr("href")
@@ -110,6 +111,12 @@ enum HTMLParser {
                   resolved.host?.lowercased() == baseHost,
                   resolved != base
             else { return nil }
+            if base.path == "/favorites.php", resolved.path == base.path, let sort,
+                var target = URLComponents(url: resolved, resolvingAgainstBaseURL: false)
+            {
+                target.queryItems = (target.queryItems ?? []).filter { $0.name != "inline_set" } + [sort]
+                return target.url == base ? nil : target.url
+            }
             return resolved
         }
 

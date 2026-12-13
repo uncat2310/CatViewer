@@ -19,14 +19,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -221,14 +223,12 @@ private fun DownloadCard(
                 }
                 Box {
                     GlyphButton(Icons.Outlined.MoreVert, "更多下载操作", { show = true })
-                    DropdownMenu(show, { show = false }) {
-                        DropdownMenuItem(text = { Text("查看画廊详情") }, onClick = { show = false; openDetail() })
-                        DropdownMenuItem(text = { Text("导出 CBZ") }, enabled = finished, onClick = { show = false; export("cbz") })
-                        DropdownMenuItem(text = { Text("导出 ZIP") }, enabled = finished, onClick = { show = false; export("zip") })
-                        DropdownMenuItem(
-                            text = { Text("移除下载", color = colors.error) },
-                            onClick = { show = false; delete() }
-                        )
+                    AppActionMenu(show, { show = false }) {
+                        MenuAction(Icons.Outlined.Info, "查看画廊详情") { show = false; openDetail() }
+                        MenuAction(Icons.Outlined.FolderZip, "导出 CBZ", enabled = finished) { show = false; export("cbz") }
+                        MenuAction(Icons.Outlined.FileDownload, "导出 ZIP", enabled = finished) { show = false; export("zip") }
+                        MenuDivider()
+                        MenuAction(Icons.Outlined.DeleteOutline, "移除下载", destructive = true) { show = false; delete() }
                     }
                 }
             }

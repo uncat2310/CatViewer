@@ -34,6 +34,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.NavigateBefore
 import androidx.compose.material.icons.automirrored.outlined.NavigateNext
@@ -50,8 +52,6 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -188,31 +188,29 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
         BackBar("画廊详情", vm::closeDetail) {
             Box {
                 GlyphButton(Icons.Outlined.MoreVert, "更多操作", { more = true })
-                DropdownMenu(more, { more = false }) {
-                    DropdownMenuItem(
-                        text = { Text("刷新详情") },
-                        enabled = !savingFavorite && !state.detail.busy,
-                        onClick = { more = false; vm.loadDetail(state.overview, refresh = true) }
-                    )
+                AppActionMenu(more, { more = false }) {
+                    MenuAction(Icons.Outlined.Refresh, "刷新详情", enabled = !savingFavorite && !state.detail.busy) {
+                        more = false
+                        vm.loadDetail(state.overview, refresh = true)
+                    }
                     if (progress > 1) {
-                        DropdownMenuItem(
-                            text = { Text("从第 1 页开始读") },
-                            onClick = { more = false; vm.openReader(gallery, 1) }
-                        )
+                        MenuAction(Icons.AutoMirrored.Outlined.MenuBook, "从第 1 页开始读") {
+                            more = false
+                            vm.openReader(gallery, 1)
+                        }
+                    }
+                    MenuAction(Icons.AutoMirrored.Outlined.OpenInNew, "在浏览器打开") {
+                        more = false
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, gallery.url.toUri())) }
+                            .onFailure { vm.message.value = "没有可用的浏览器" }
                     }
                     if (progress > 0) {
-                        DropdownMenuItem(
-                            text = { Text("清除阅读进度") },
-                            onClick = { more = false; modal = "clear" }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("在浏览器打开") },
-                        onClick = {
+                        MenuDivider()
+                        MenuAction(Icons.Outlined.History, "清除阅读进度", destructive = true) {
                             more = false
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, gallery.url.toUri())) }
+                            modal = "clear"
                         }
-                    )
+                    }
                 }
             }
         }
@@ -706,6 +704,14 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
         }
 
         "cloud" -> {
+            var confirmRemoval by remember(gallery.key) { mutableStateOf(false) }
+            if (confirmRemoval) {
+                ConfirmCloudRemoval(gallery, onDismiss = { confirmRemoval = false }) {
+                    confirmRemoval = false
+                    modal = ""
+                    vm.saveCloudFavorite(gallery, null, "")
+                }
+            }
             val options = folderOptions.value
             var slot by rememberSaveable(options?.selected) { mutableIntStateOf(options?.selected ?: 0) }
             var note by rememberSaveable(options?.note) { mutableStateOf(options?.note.orEmpty()) }
@@ -856,10 +862,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                         ) {
                             if (options.selected != null) {
                                 OutlinedButton(
-                                    onClick = {
-                                        modal = ""
-                                        vm.saveCloudFavorite(gallery, null, "")
-                                    },
+                                    onClick = { confirmRemoval = true },
                                     shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
                                     modifier = Modifier.height(46.dp)

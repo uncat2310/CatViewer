@@ -68,8 +68,14 @@ object HtmlParser {
             }
         }
         val pttLinks = doc.select(".ptt a[href]")
-        fun resolveLink(anchor: Element): HttpUrl? =
-            base.resolve(anchor.attr("href"))?.takeIf { it.isSite() && it.host == base.host && it != base }
+        fun resolveLink(anchor: Element): HttpUrl? {
+            val link = base.resolve(anchor.attr("href"))?.takeIf { it.isSite() && it.host == base.host } ?: return null
+            val sort = base.queryParameter("inline_set")
+            val target = if (base.encodedPath == "/favorites.php" && link.encodedPath == base.encodedPath && sort != null) {
+                link.newBuilder().setQueryParameter("inline_set", sort).build()
+            } else link
+            return target.takeUnless { it == base }
+        }
         fun cursor(selector: String, legacy: String): HttpUrl? =
             doc.select(selector).firstNotNullOfOrNull(::resolveLink)
                 ?: pttLinks.firstNotNullOfOrNull { a -> if (a.text() == legacy) resolveLink(a) else null }

@@ -9,6 +9,7 @@ struct LibraryView: View {
     @State private var localSearch = ""
     @State private var visibleLocalCount = 60
     @State private var showClearHistoryConfirm = false
+    @State private var pendingRemoval: Gallery?
     @State private var managingCloudGallery: Gallery?
     @State private var cloudScrolledPastTop = false
 
@@ -103,6 +104,7 @@ struct LibraryView: View {
                 appState.ensureCloudLoaded()
             }
         }
+        .confirmCloudRemoval($pendingRemoval) { appState.removeCloudFavorite($0) }
         .sheet(item: $managingCloudGallery) { gallery in
             CloudFavoritesSheet(gallery: gallery)
                 .environment(appState)
@@ -145,12 +147,32 @@ struct LibraryView: View {
                             }
                         }
 
-                        InlineSearchField(
-                            placeholder: "搜索云端收藏",
-                            text: $cloudSearch,
-                            onSubmit: { appState.submitSearch(cloudSearch, isCloud: true) },
-                            onClear: { appState.submitSearch("", isCloud: true) }
-                        )
+                        HStack(spacing: 10) {
+                            InlineSearchField(
+                                placeholder: "搜索云端收藏",
+                                text: $cloudSearch,
+                                onSubmit: { appState.submitSearch(cloudSearch, isCloud: true) },
+                                onClear: { appState.submitSearch("", isCloud: true) }
+                            )
+                            Menu {
+                                Picker(
+                                    "排序方式",
+                                    selection: Binding(
+                                        get: { cloud.request.sortByPosted },
+                                        set: { appState.selectCloudSort(byPosted: $0) }
+                                    )
+                                ) {
+                                    Text("最近收藏").tag(false)
+                                    Text("最新发布").tag(true)
+                                }
+                            } label: {
+                                Label(cloud.request.sortByPosted ? "最新发布" : "最近收藏", systemImage: "arrow.up.arrow.down")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
 
                         CatalogContentView(
                             result: cloud.result,
@@ -162,7 +184,7 @@ struct LibraryView: View {
                             emptyTitle: "暂无云端收藏",
                             emptyIcon: "star.slash",
                             emptyDescription: "在画廊详情点击「云端收藏」即可同步至此。",
-                            onRemoveCloudFavorite: { appState.removeCloudFavorite($0) },
+                            onRemoveCloudFavorite: { pendingRemoval = $0 },
                             onManageCloudFavorite: { managingCloudGallery = $0 },
                             onItemAppear: { index in
                                 appState.updateVisiblePage(isCloud: true, itemIndex: index)

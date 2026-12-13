@@ -3,11 +3,14 @@ package org.ehviewer.mobile
 import android.animation.ValueAnimator
 import android.os.Build
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.UnfoldMore
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Numbers
+import androidx.compose.material.icons.outlined.ViewCarousel
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.translate
@@ -87,7 +90,6 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -97,7 +99,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Surface
@@ -145,7 +146,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -202,7 +202,6 @@ fun BrowseScreen(
     val density = LocalDensity.current
 
     var filters by rememberSaveable { mutableStateOf(false) }
-    var jumpDialog by rememberSaveable { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val backdrop = rememberPagerBackdrop(prefs.continuousScroll)
     val scope = rememberCoroutineScope()
@@ -541,14 +540,20 @@ fun BrowseScreen(
         FloatingPagePill(
             visible = prefs.continuousScroll && state.result.value?.galleries.orEmpty().isNotEmpty(),
             page = livePage,
-            appending = state.appending,
-            jumpEnabled = !state.result.busy,
+            state = state,
+            vm = vm,
+            cloud = false,
             canScrollUp = canScrollUp,
-            onJump = { jumpDialog = true },
+            onJump = { page ->
+                val index = loadedPageIndex(state.pageStarts, page, topItemCount)
+                if (index == null) vm.jumpCatalog(false, page)
+                else scope.launch {
+                    headerOffsetState.floatValue = if (page == 1) 0f else -headerHeightPx
+                    gridState.scrollToItem(if (page == 1) 0 else index)
+                }
+            },
             backdrop = backdrop,
             bottom = pagerBottom,
-            onFirst = { vm.jumpCatalog(false, 1) },
-            onPaged = { vm.setContinuousScroll(false, false, livePage) },
             onScrollTop = {
                 scope.launch {
                     if (ValueAnimator.areAnimatorsEnabled()) gridState.animateScrollToItem(0) else gridState.scrollToItem(0)
@@ -573,18 +578,6 @@ fun BrowseScreen(
                 vm.filter(mask, updatedQuery)
             }
         )
-    }
-
-    if (jumpDialog) {
-        NumberDialog("跳转列表页", livePage.coerceAtLeast(1), null, { jumpDialog = false }) {
-            jumpDialog = false
-            val target = loadedPageIndex(state.pageStarts, it, topItemCount)
-            if (target != null) {
-                scope.launch { gridState.scrollToItem(target) }
-            } else {
-                vm.jumpCatalog(cloud = false, page = it)
-            }
-        }
     }
 }
 
@@ -753,8 +746,14 @@ fun ShelfScreen(
     val state by vm.cloud.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
+    var pendingRemoval by remember(session, state.request, shelf) { mutableStateOf<Gallery?>(null) }
+    pendingRemoval?.let { gallery ->
+        ConfirmCloudRemoval(gallery, onDismiss = { pendingRemoval = null }) {
+            pendingRemoval = null
+            vm.removeCloudFavorite(gallery)
+        }
+    }
     var clearConfirm by rememberSaveable { mutableStateOf(false) }
-    var cloudJumpDialog by rememberSaveable { mutableStateOf(false) }
 
     val localGrid = rememberLazyGridState()
     val cloudGrid = rememberLazyGridState()
@@ -867,7 +866,7 @@ fun ShelfScreen(
                         backdrop = backdrop,
                         items = state.result.value?.galleries.orEmpty(),
                         onOpen = vm::showDetail,
-                        onRemoveCloud = vm::removeCloudFavorite,
+                        onRemoveCloud = { pendingRemoval = it },
                         compact = prefs.compactCatalog,
                         topPad = 10.dp,
                         bottomPad = bottomPad,
@@ -876,11 +875,15 @@ fun ShelfScreen(
                         headerCount = 1,
                         top = {
                             full("cloud-form") {
-                                CatalogSearchField(
-                                    query = state.request.query,
-                                    placeholder = "搜索云端收藏",
-                                    onSubmit = { vm.search(it, true) }
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    CatalogSearchField(
+                                        query = state.request.query,
+                                        placeholder = "搜索云端收藏",
+                                        onSubmit = { vm.search(it, true) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    CloudSortMenu(state.request.sortByPosted, vm::cloudSort)
+                                }
                                 val folders = state.result.value?.folders.orEmpty()
                                 if (folders.isNotEmpty()) {
                                     Row(
@@ -915,14 +918,17 @@ fun ShelfScreen(
                 FloatingPagePill(
                     visible = prefs.continuousScroll && state.result.value?.galleries.orEmpty().isNotEmpty(),
                     page = cloudLivePage,
-                    appending = state.appending,
-                    jumpEnabled = !state.result.busy,
+                    state = state,
+                    vm = vm,
+                    cloud = true,
                     canScrollUp = cloudCanScrollUp,
-                    onJump = { cloudJumpDialog = true },
+                    onJump = { page ->
+                        val index = loadedPageIndex(state.pageStarts, page, 1)
+                        if (index == null) vm.jumpCatalog(true, page)
+                        else scope.launch { cloudGrid.scrollToItem(if (page == 1) 0 else index) }
+                    },
                     backdrop = backdrop,
                     bottom = pagerBottom,
-                    onFirst = { vm.jumpCatalog(true, 1) },
-                    onPaged = { vm.setContinuousScroll(false, true, cloudLivePage) },
                     onScrollTop = {
                         scope.launch {
                             if (ValueAnimator.areAnimatorsEnabled()) cloudGrid.animateScrollToItem(0) else cloudGrid.scrollToItem(0)
@@ -946,15 +952,26 @@ fun ShelfScreen(
             onConfirm = { clearConfirm = false; vm.clearHistory() }
         )
     }
+}
 
-    if (cloudJumpDialog) {
-        NumberDialog("跳转列表页", cloudLivePage.coerceAtLeast(1), null, { cloudJumpDialog = false }) {
-            cloudJumpDialog = false
-            val target = loadedPageIndex(state.pageStarts, it, 1)
-            if (target != null) {
-                scope.launch { cloudGrid.scrollToItem(target) }
-            } else {
-                vm.jumpCatalog(cloud = true, page = it)
+@Composable
+private fun CloudSortMenu(byPosted: Boolean, onSelect: (Boolean) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }) {
+            Text(if (byPosted) "最新发布" else "最近收藏")
+            Icon(Icons.Outlined.ExpandMore, contentDescription = "排序", modifier = Modifier.size(18.dp))
+        }
+        AppActionMenu(expanded, { expanded = false }) {
+            for (posted in listOf(false, true)) {
+                MenuAction(
+                    icon = if (posted == byPosted) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                    label = if (posted) "最新发布" else "最近收藏",
+                    primary = posted == byPosted
+                ) {
+                    expanded = false
+                    onSelect(posted)
+                }
             }
         }
     }
@@ -1454,7 +1471,9 @@ private fun rememberContinuousCatalogPage(
             val visible = gridState.layoutInfo.visibleItemsInfo
             val firstGallery = visible.firstOrNull { it.contentType == "gallery" }
             val galleryIndex = if (firstGallery != null) {
-                (firstGallery.index - latestTopCount).coerceAtLeast(0)
+                // A page can start halfway through a grid row. Use its last cell as the boundary.
+                val rowEnd = visible.lastOrNull { it.row == firstGallery.row && it.contentType == "gallery" }
+                ((rowEnd ?: firstGallery).index - latestTopCount).coerceAtLeast(0)
             } else {
                 (gridState.firstVisibleItemIndex - latestTopCount).coerceAtLeast(0)
             }
@@ -1511,13 +1530,12 @@ private fun Modifier.recordForPager(backdrop: PagerBackdrop?): Modifier {
 private fun FloatingPagePill(
     visible: Boolean,
     page: Int,
-    appending: Boolean,
-    jumpEnabled: Boolean,
+    state: BrowseState,
+    vm: ReaderViewModel,
+    cloud: Boolean,
     canScrollUp: Boolean,
-    onJump: () -> Unit,
+    onJump: (Int) -> Unit,
     onScrollTop: () -> Unit,
-    onFirst: () -> Unit,
-    onPaged: () -> Unit,
     backdrop: PagerBackdrop?,
     bottom: Dp,
     modifier: Modifier = Modifier
@@ -1527,7 +1545,6 @@ private fun FloatingPagePill(
     val haptic = LocalHapticFeedback.current
     val animEnabled = ValueAnimator.areAnimatorsEnabled()
     val inset by animateDpAsState(bottom, if (animEnabled) tween(180) else snap(), label = "pagerInset")
-    var menu by remember(visible) { mutableStateOf(false) }
     var origin by remember { mutableStateOf(Offset.Zero) }
 
     AnimatedVisibility(
@@ -1547,50 +1564,40 @@ private fun FloatingPagePill(
                     translate(delta.x, delta.y) { drawLayer(backdrop.layer) }
                 })
             }
-            Row(
-                Modifier.background(colors.surface.copy(alpha = if (backdrop != null) 0.78f else 0.94f)),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box {
+            CatalogPageMenu(state, page, vm, cloud, continuous = true, onJump = onJump) { expanded, open ->
+                Row(
+                    Modifier.background(extra.glassSurface.copy(alpha = if (backdrop != null) 0.89f else 0.97f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Row(
                         Modifier.heightIn(min = 48.dp)
-                            .clickable(enabled = jumpEnabled, role = Role.Button, onClickLabel = "打开页码菜单") {
+                            .clickable(enabled = !state.result.busy, role = Role.Button, onClickLabel = "打开页码菜单") {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                menu = true
+                                open()
                             }
-                            .padding(start = 16.dp, end = 10.dp),
+                            .padding(start = 16.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Text(
-                            if (page > 0) "第 $page 页" else "尾页",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"
-                            ),
-                            color = colors.onSurface,
-                            maxLines = 1
-                        )
-                        if (appending) {
+                        PageLabel(page, emphasized = expanded)
+                        if (state.appending || state.result.busy) {
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.primary)
                         } else {
-                            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                            Icon(
+                                if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
+                                null, Modifier.size(18.dp),
+                                tint = if (expanded) colors.primary else colors.onSurfaceVariant
+                            )
                         }
                     }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("跳至指定页") }, onClick = { menu = false; onJump() })
-                        if (page != 1) {
-                            DropdownMenuItem(text = { Text("返回首页") }, onClick = { menu = false; onFirst() })
+                    if (canScrollUp) {
+                        Box(Modifier.width(1.dp).height(18.dp).background(extra.hairline))
+                        Box(
+                            Modifier.size(48.dp).clickable(role = Role.Button, onClick = onScrollTop),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Outlined.ArrowUpward, "回到顶部", Modifier.size(21.dp), tint = colors.onSurface)
                         }
-                        DropdownMenuItem(text = { Text("切换为分页浏览") }, onClick = { menu = false; onPaged() })
-                    }
-                }
-                if (canScrollUp) {
-                    Box(Modifier.width(1.dp).height(18.dp).background(extra.hairline))
-                    Box(
-                        Modifier.size(48.dp).clickable(role = Role.Button, onClick = onScrollTop),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Outlined.ArrowUpward, "回到顶部", Modifier.size(21.dp), tint = colors.onSurface)
                     }
                 }
             }
@@ -1677,7 +1684,6 @@ private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolea
         }
         return
     }
-    var jump by rememberSaveable { mutableStateOf(false) }
     val extra = LocalEhColors.current
     val haptic = LocalHapticFeedback.current
     val busy = state.result.busy
@@ -1691,87 +1697,53 @@ private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolea
             color = colors.surfaceContainerLowest,
             border = BorderStroke(0.5.dp, extra.cardBorder)
         ) {
-            Row(
-                Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                PagerCircleButton(
-                    icon = Icons.Outlined.FirstPage,
-                    label = "首页",
-                    enabled = state.index != 1 && !busy,
-                    emphasized = false,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        vm.moveCatalog(cloud, "first")
+            BoxWithConstraints {
+                val compact = maxWidth < 340.dp || LocalDensity.current.fontScale > 1.3f
+                Row(
+                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (!compact) {
+                        PagerCircleButton(Icons.Outlined.FirstPage, "首页", state.index != 1 && !busy, false) {
+                            vm.moveCatalog(cloud, "first")
+                        }
                     }
-                )
-                PagerCircleButton(
-                    icon = Icons.AutoMirrored.Outlined.NavigateBefore,
-                    label = "上一页",
-                    enabled = data.previous != null && !busy,
-                    emphasized = true,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    PagerCircleButton(Icons.AutoMirrored.Outlined.NavigateBefore, "上一页", data.previous != null && !busy, true) {
                         vm.moveCatalog(cloud, "previous")
                     }
-                )
-                Surface(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        jump = true
-                    },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.primaryContainer.copy(alpha = 0.72f),
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                ) {
-                    Box(
-                        Modifier.height(36.dp).padding(horizontal = 16.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    CatalogPageMenu(
+                        state, state.index, vm, cloud, continuous = false,
+                        onJump = { vm.jumpCatalog(cloud, it) }
+                    ) { expanded, open ->
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Modifier.heightIn(min = 48.dp).clip(CircleShape)
+                                .background(colors.primaryContainer)
+                                .clickable(enabled = !busy, role = Role.Button, onClickLabel = "打开页码菜单") {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    open()
+                                }
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (busy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(13.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.primary
-                                )
-                            }
-                            Text(
-                                if (state.index > 0) "第 ${state.index} 页" else "尾页",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = colors.primary
+                            PageLabel(state.index, emphasized = true)
+                            if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            else Icon(
+                                if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
+                                null, Modifier.size(18.dp), tint = colors.primary
                             )
                         }
                     }
-                }
-                PagerCircleButton(
-                    icon = Icons.AutoMirrored.Outlined.NavigateNext,
-                    label = "下一页",
-                    enabled = data.next != null && !busy,
-                    emphasized = true,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    PagerCircleButton(Icons.AutoMirrored.Outlined.NavigateNext, "下一页", data.next != null && !busy, true) {
                         vm.moveCatalog(cloud, "next")
                     }
-                )
-                PagerCircleButton(
-                    icon = Icons.AutoMirrored.Outlined.LastPage,
-                    label = "尾页",
-                    enabled = data.last != null && !busy,
-                    emphasized = false,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        vm.moveCatalog(cloud, "last")
+                    if (!compact) {
+                        PagerCircleButton(Icons.AutoMirrored.Outlined.LastPage, "尾页", data.last != null && !busy, false) {
+                            vm.moveCatalog(cloud, "last")
+                        }
                     }
-                )
+                }
             }
         }
         if (data.resultCount.isNotBlank()) {
@@ -1780,12 +1752,6 @@ private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolea
                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = colors.onSurfaceVariant.copy(alpha = 0.78f)
             )
-        }
-    }
-    if (jump) {
-        NumberDialog("跳转列表页", state.index.coerceAtLeast(1), null, { jump = false }) {
-            jump = false
-            vm.jumpCatalog(cloud, it)
         }
     }
 }
@@ -1799,10 +1765,14 @@ private fun PagerCircleButton(
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
     CircleActionButton(
         icon = icon,
         contentDescription = label,
-        onClick = onClick,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
         enabled = enabled,
         visualSize = if (emphasized) 38.dp else 34.dp,
         iconSize = if (emphasized) 21.dp else 18.dp,
@@ -1816,25 +1786,62 @@ private fun PagerCircleButton(
 }
 
 @Composable
-fun NumberDialog(title: String, initial: Int, maximum: Int?, dismiss: () -> Unit, confirm: (Int) -> Unit) {
-    var input by rememberSaveable { mutableStateOf(initial.toString()) }
-    val value = input.toIntOrNull()?.takeIf { it in 1..(maximum ?: Int.MAX_VALUE) }
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { s -> input = s.filter(Char::isDigit).take(9) },
-                label = { Text("页码") },
-                supportingText = maximum?.let { { Text("范围：1 – $it 页") } },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { value?.let(confirm) }),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp)
-            )
-        },
-        confirmButton = { Button(onClick = { value?.let(confirm) }, enabled = value != null) { Text("跳转") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } }
+private fun PageLabel(page: Int, emphasized: Boolean) {
+    Text(
+        if (page > 0) "第 $page 页" else "尾页",
+        style = MaterialTheme.typography.labelLarge.copy(
+            fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"
+        ),
+        color = if (emphasized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        maxLines = 1
     )
+}
+
+@Composable
+private fun CatalogPageMenu(
+    state: BrowseState,
+    page: Int,
+    vm: ReaderViewModel,
+    cloud: Boolean,
+    continuous: Boolean,
+    onJump: (Int) -> Unit,
+    anchor: @Composable (Boolean, () -> Unit) -> Unit
+) {
+    var expanded by remember(state.request, continuous) { mutableStateOf(false) }
+    var jump by rememberSaveable(state.request, continuous) { mutableStateOf(false) }
+    val data = state.result.value
+    val lastLoaded = state.pageStarts.lastOrNull()?.page ?: state.index
+    val maximum = lastLoaded.takeIf { it > 0 && data?.next == null && data?.last == null }
+    Box {
+        anchor(expanded) { expanded = true }
+        AppActionMenu(expanded, dismiss = { expanded = false }) {
+            MenuAction(Icons.Outlined.Numbers, "跳至指定页", primary = true) {
+                expanded = false
+                jump = true
+            }
+            if (page != 1) {
+                MenuAction(Icons.Outlined.FirstPage, "返回首页") {
+                    expanded = false
+                    onJump(1)
+                }
+            }
+            if (!continuous && data?.last != null) {
+                MenuAction(Icons.AutoMirrored.Outlined.LastPage, "前往尾页") {
+                    expanded = false
+                    vm.moveCatalog(cloud, "last")
+                }
+            }
+            MenuDivider()
+            MenuAction(
+                if (continuous) Icons.Outlined.ViewCarousel else Icons.Outlined.SwapVert,
+                if (continuous) "切换为分页浏览" else "切换为连续滚动"
+            ) {
+                expanded = false
+                vm.setContinuousScroll(!continuous, cloud, page)
+            }
+        }
+    }
+    if (jump) {
+        PageJumpDialog(page, maximum, dismiss = { jump = false }, known = state.pages.keys, confirm = onJump)
+    }
 }

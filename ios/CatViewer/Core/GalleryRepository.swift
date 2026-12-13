@@ -729,9 +729,12 @@ actor GalleryRepository {
             keysToRemove.append(detailKey)
         }
         for base in favBases {
-            keysToRemove.append("\(scope)|\(base)")
-            for slot in 0...9 {
-                keysToRemove.append("\(scope)|\(base)?favcat=\(slot)")
+            for url in [base] + (0...9).map({ "\(base)?favcat=\($0)" }) {
+                let prefix = "\(scope)|\(url)"
+                let separator = url == base ? "?" : "&"
+                keysToRemove.append(prefix)
+                keysToRemove.append(prefix + separator + "inline_set=fs_f")
+                keysToRemove.append(prefix + separator + "inline_set=fs_p")
             }
         }
         let hashedKeys = keysToRemove.map(sha256Hex)

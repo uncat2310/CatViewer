@@ -79,6 +79,11 @@ internal fun <T> pushCapped(stack: List<T>, item: T, maxSize: Int = 16): List<T>
     return if (next.size > maxSize) next.drop(next.size - maxSize) else next
 }
 
+internal const val MAX_PAGE_WALK = 25
+
+internal fun nearestKnownPage(known: Set<Int>, target: Int): Int =
+    known.fold(1) { best, page -> if (page in best..target) page else best }
+
 internal fun pageForItemIndex(pageStarts: List<PageBoundary>, itemIndex: Int, fallbackPage: Int): Int {
     if (pageStarts.isEmpty()) return fallbackPage
     val clamped = itemIndex.coerceAtLeast(0)
@@ -345,6 +350,11 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     }
 
     fun toplist(period: String) = updateCatalog(_browse.value.request.copy(toplist = period))
+    fun cloudSort(byPosted: Boolean) {
+        val request = _cloud.value.request
+        if (request.sortByPosted != byPosted) updateCatalog(request.copy(sortByPosted = byPosted), fresh = true)
+    }
+
     fun cloudFolder(slot: Int?) = updateCatalog(_cloud.value.request.copy(folder = slot))
 
     private fun cancelCatalogJobs(cloud: Boolean, includeMain: Boolean = true) {
@@ -441,8 +451,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             fetchCatalog(state, current, known ?: current.request.url(), page, resetScroll = true)
             return
         }
-        val knownStart = current.pages.keys.filter { it > 0 && it < page }.maxOrNull() ?: 1
-        if (page - knownStart > 25) {
+        val knownStart = nearestKnownPage(current.pages.keys, page)
+        if (page - knownStart > MAX_PAGE_WALK) {
             message.value = "离已访问页太远，请先通过下一页接近目标。"
             return
         }
@@ -476,8 +486,10 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 commitCatalog(state, it)
                 scheduleNextCatalogPrefetch(cloud, it.result.value?.next)
             }, {
+                // A failed jump must keep the current page usable and surface the error above the fold.
+                message.value = it.userMessage()
                 state.value = current.copy(
-                    result = Load(current.result.value, error = it.userMessage()),
+                    result = Load(current.result.value),
                     appending = false,
                     appendError = null,
                     pullRefreshing = false
@@ -652,8 +664,9 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                         )
                         message.value = "当前显示缓存内容，${error.userMessage()}"
                     } else {
+                        if (retainedValue != null) message.value = error.userMessage()
                         state.value = current.copy(
-                            result = Load(current.result.value, error = error.userMessage()),
+                            result = Load(retainedValue, error = if (retainedValue == null) error.userMessage() else null),
                             appending = false,
                             appendError = null,
                             scrollResetToken = if (retainedValue == null) targetResetToken else baseToken,
@@ -931,11 +944,15 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 )
             }
         }
+        val optimistic = _cloud.value
         viewModelScope.launch {
             readerResult { app.repository.updateFavorite(gallery, null, "") }.fold(
-                onSuccess = { message.value = "已移出云端收藏" },
+                onSuccess = {
+                    if (_cloud.value !== optimistic) invalidateCloudCatalog()
+                    message.value = "已移出云端收藏"
+                },
                 onFailure = { err ->
-                    _cloud.value = previous
+                    if (_cloud.value === optimistic) _cloud.value = previous else invalidateCloudCatalog()
                     message.value = err.userMessage()
                 }
             )

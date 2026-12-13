@@ -5,6 +5,40 @@ import org.junit.Test
 
 class TagNavigationTest {
     @Test
+    fun cloudSortSurvivesSearchFolderAndCursor() {
+        val request = CatalogRequest(Site.Public, Channel.Cloud, query = "art", folder = 2)
+        assertEquals("fs_f", request.url().queryParameter("inline_set"))
+        val url = request.copy(sortByPosted = true).url()
+        assertEquals("fs_p", url.queryParameter("inline_set"))
+        assertEquals("art", url.queryParameter("f_search"))
+        assertEquals("2", url.queryParameter("favcat"))
+        val next = HtmlParser.catalog(url, """<div class="itg"><div class="gl1t"><a href="/g/123/abcdef1234/">Example</a></div></div>
+            <a id="dnext" href="/favorites.php?next=20&amp;inline_set=fs_f">Next</a>""").next
+        assertEquals("20", next?.queryParameter("next"))
+        assertEquals(listOf("fs_p"), next?.queryParameterValues("inline_set"))
+        assertEquals(null, CatalogRequest(Site.Public).url().queryParameter("inline_set"))
+    }
+
+    @Test
+    fun pageJumpValidatesBeforeClosingThePanel() {
+        assertEquals(null, pageInputError("", null))
+        assertEquals(null, pageInputError("12", 12))
+        assertEquals("页码从 1 开始", pageInputError("0", 12))
+        assertEquals("最多可跳到第 12 页", pageInputError("13", 12))
+        assertEquals("请输入有效页码", pageInputError("999999999999", null))
+        assertEquals(null, pageInputError("999", 1000))
+    }
+
+    @Test
+    fun pageWalkUsesNearestEarlierKnownPage() {
+        val visited = setOf(1, 5, 99)
+        assertEquals(null, pageInputError("30", null, visited))
+        assertEquals("请先跳到第 30 页，再继续向后跳转", pageInputError("31", null, visited))
+        assertEquals(null, pageInputError("99", null, visited))
+        assertEquals(null, pageInputError("26", null, emptySet()))
+    }
+
+    @Test
     fun lensFollowsFractionalMotionAndStaysWithinTheDock() {
         assertEquals(0f, dockLensPosition(1f, 400, false), 0.001f)
         assertEquals(0.5f, dockLensPosition(100f, 400, false), 0.001f)
@@ -71,10 +105,10 @@ class TagNavigationTest {
 
     @Test
     fun versionBumpIsRecognizedAsNewerForOtaUpgrade() {
-        assertEquals("2.1.14", CURRENT_APP_VERSION)
+        assertEquals("2.1.15", CURRENT_APP_VERSION)
         assertEquals(true, isNewerVersion("2.1.8", "v2.1.9"))
-        assertEquals(true, isNewerVersion("2.1.13", "v2.1.14"))
-        assertEquals(false, isNewerVersion("2.1.14", "2.1.14"))
+        assertEquals(true, isNewerVersion("2.1.14", "v2.1.15"))
+        assertEquals(false, isNewerVersion("2.1.15", "2.1.15"))
     }
 
     @Test

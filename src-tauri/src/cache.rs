@@ -482,9 +482,15 @@ impl ImageCacheEngine {
             "https://e-hentai.org/favorites.php",
             "https://exhentai.org/favorites.php",
         ] {
-            let _ = fs::remove_file(self.meta_disk_path("c", base));
-            for slot in 0u8..=9 {
-                let _ = fs::remove_file(self.meta_disk_path("c", &format!("{base}?favcat={slot}")));
+            let urls = std::iter::once(base.to_owned())
+                .chain((0u8..=9).map(|slot| format!("{base}?favcat={slot}")));
+            for url in urls {
+                let _ = fs::remove_file(self.meta_disk_path("c", &url));
+                let sep = if url.contains('?') { '&' } else { '?' };
+                for order in ["fs_f", "fs_p"] {
+                    let key = format!("{url}{sep}inline_set={order}");
+                    let _ = fs::remove_file(self.meta_disk_path("c", &key));
+                }
             }
         }
         self.evict_meta_matching(&self.detail_cache, "d", |k| k.starts_with(gallery_url));

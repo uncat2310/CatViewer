@@ -595,6 +595,7 @@ struct CatalogRequest: Hashable, Sendable {
     var exclude: Int = 0
     var folder: Int? = nil
     var toplist: String = "15"
+    var sortByPosted = false
 
     func url() -> URL {
         var components = URLComponents()
@@ -611,6 +612,9 @@ struct CatalogRequest: Hashable, Sendable {
         }
         if let folder {
             items.append(URLQueryItem(name: "favcat", value: String(folder)))
+        }
+        if channel == .cloud {
+            items.append(URLQueryItem(name: "inline_set", value: sortByPosted ? "fs_p" : "fs_f"))
         }
         if channel == .top {
             items.append(URLQueryItem(name: "tl", value: toplist))

@@ -1,6 +1,6 @@
 [package]
 name = "catviewer-desktop"
-version = "2.1.14"
+version = "2.1.15"
 edition = "2024"
 license = "GPL-3.0-only"
 build = "build.rs"
