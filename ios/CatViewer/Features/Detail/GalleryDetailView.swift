@@ -185,17 +185,7 @@ struct GalleryDetailView: View {
                 }
 
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                    if !gallery.categoryLabel.isEmpty {
-                        StatusPill(
-                            text: gallery.categoryLabel,
-                            background: CatTheme.surfaceSecondary,
-                            foreground: CatTheme.inkPrimary,
-                            leadingDot: CatTheme.categoryColor(gallery.category)
-                        )
-                    }
-                    if !gallery.languageLabel.isEmpty {
-                        StatusPill(text: gallery.languageLabel)
-                    }
+                    gallery.metadataPills
                     if let size = latest?.size, !size.isEmpty {
                         StatusPill(text: size)
                     }
@@ -228,12 +218,7 @@ struct GalleryDetailView: View {
                                 .lineLimit(1)
                         }
                     }
-                    if !gallery.posted.isEmpty {
-                        Text(String(gallery.posted.prefix(16)))
-                            .font(.caption2)
-                            .monospacedDigit()
-                            .foregroundStyle(CatTheme.inkSecondary)
-                    }
+                    gallery.postedLabel
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

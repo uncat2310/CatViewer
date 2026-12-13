@@ -101,7 +101,7 @@ final class HTMLNode {
 
     private func normalizeSpaces(_ raw: String) -> String {
         var result = ""
-        result.reserveCapacity(raw.count)
+        result.reserveCapacity(raw.utf8.count)
         var lastWasSpace = true
         for ch in raw {
             if ch.isWhitespace {
@@ -202,12 +202,10 @@ enum HTMLDocument {
 
     static func parse(_ html: String) -> HTMLNode {
         var mutable = html
-        if let result = mutable.withUTF8({ parseBuffer($0) }) { return result }
-        let bytes = Array(html.utf8)
-        return bytes.withUnsafeBufferPointer { parseBuffer($0)! }
+        return mutable.withUTF8 { parseBuffer($0) }
     }
 
-    private static func parseBuffer(_ bytes: UnsafeBufferPointer<UInt8>) -> HTMLNode? {
+    private static func parseBuffer(_ bytes: UnsafeBufferPointer<UInt8>) -> HTMLNode {
         let root = HTMLNode(tag: "#document")
         var idIndex: [String: HTMLNode] = [:]
         var stack: [HTMLNode] = [root]
@@ -400,9 +398,9 @@ enum HTMLDocument {
     }
 
     static func decodeEntities(_ input: String) -> String {
-        guard input.contains("&") else { return input }
+        guard input.utf8.contains(0x26) else { return input }
         var output = ""
-        output.reserveCapacity(input.count)
+        output.reserveCapacity(input.utf8.count)
         var idx = input.startIndex
         while idx < input.endIndex {
             let ch = input[idx]

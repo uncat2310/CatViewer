@@ -2,6 +2,71 @@ import XCTest
 @testable import CatViewer
 
 final class CatViewerCoreTests: XCTestCase {
+    func testHistoryPromotionSkipsOnlyUnchangedFirstBook() {
+        let a = Gallery(url: "https://e-hentai.org/g/1/0123456789/", title: "A")
+        let b = Gallery(url: "https://e-hentai.org/g/2/0123456789/", title: "B")
+        let changed = Gallery(url: b.url, title: "B2", pages: 15)
+        XCTAssertEqual([Gallery]().promoting(a), [a])
+        XCTAssertNil([a, b].promoting(a))
+        XCTAssertEqual([a, b].promoting(changed), [changed, a])
+        XCTAssertEqual([b, a].promoting(changed), [changed, a])
+    }
+
+    func testMissingPagesMatchCanonicalNonemptyFiles() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = DownloadStore(directory: base)
+        let gallery = Gallery(url: "https://e-hentai.org/g/9/0123456789/", title: "Offline", pages: 5)
+        let record = DownloadRecord(gallery: gallery, quality: .standard)
+        XCTAssertEqual(Array(store.missingPages(for: record)), [1, 2, 3, 4, 5])
+        let dir = store.pageFileURL(gallery: gallery, page: 1, quality: .standard).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for name in ["00001.image", "00004.image", "2.image", "000002.image", "+0003.image", "00006.image", "00005.tmp"] {
+            try Data([1]).write(to: dir.appendingPathComponent(name))
+        }
+        try Data().write(to: dir.appendingPathComponent("00002.image"))
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("00005.image"), withIntermediateDirectories: false)
+        XCTAssertEqual(Array(store.missingPages(for: record)), [2, 3, 5])
+        XCTAssertEqual(store.downloadedCount(for: record), 2)
+        XCTAssertEqual(store.downloadedCount(for: DownloadRecord(gallery: gallery, quality: .original)), 0)
+    }
+
+    func testGalleryLinksKeepOriginAndTokenAfterNormalization() throws {
+        let base = try XCTUnwrap(URL(string: "https://exhentai.org/"))
+        let html = """
+        <div class="itg"><div class="gl1t"><a href="https://bad.invalid/g/4/0123456789/">bad</a>
+        <a href="/g/42/abcde12345/?p=1#top">Good</a></div></div>
+        """
+        let gallery = try XCTUnwrap(HTMLParser.catalog(base: base, html: html).galleries.first)
+        XCTAssertEqual(gallery.url, "https://exhentai.org/g/42/abcde12345/")
+        XCTAssertEqual(gallery.key, "exhentai.org_42")
+        XCTAssertEqual(favoriteEndpoint(for: gallery)?.queryValue(for: "t"), "abcde12345")
+        XCTAssertNil(favoriteEndpoint(for: Gallery(url: "https://bad.invalid/g/42/abcde12345/", title: "bad")))
+    }
+
+    func testBrowseStateSnapshotsAndFailuresPreservePaging() {
+        let request = CatalogRequest(site: .public)
+        let url = request.url().appendingQueryItem(name: "next", value: "32")
+        let item = Catalog(galleries: [], url: url, first: nil, previous: nil, next: nil,
+                           last: nil, folders: [], resultCount: "")
+        let previous = BrowseState(request: request, pages: [1: request.url()], appendingMore: true, scrollResetToken: 2)
+        let loading = previous.replacingResult(LoadState(busy: true))
+        XCTAssertFalse(loading.appendingMore)
+        XCTAssertEqual(loading.scrollResetToken, 2)
+        let cached = previous.showing(item, page: 2, busy: true)
+        let live = previous.showing(item, page: 2)
+        XCTAssertTrue(cached.result.busy)
+        XCTAssertFalse(live.result.busy)
+        XCTAssertEqual(live.scrollResetToken, cached.scrollResetToken)
+        XCTAssertEqual(live.activeVisiblePage, 2)
+        XCTAssertEqual(live.pages, [1: request.url(), 2: url])
+        XCTAssertEqual(live.pageStarts, [PageBoundary(startIndex: 0, page: 2)])
+        let failed = live.replacingResult(LoadState(value: item, error: "Retry"))
+        XCTAssertEqual(failed.result.value, item)
+        XCTAssertEqual(failed.pages, live.pages)
+        XCTAssertEqual(failed.scrollResetToken, live.scrollResetToken)
+    }
+
     func testCloudSortAndCursor() throws {
         var request = CatalogRequest(site: .public, channel: .cloud, query: "art", folder: 2)
         XCTAssertEqual(request.url().query, "f_search=art&favcat=2&inline_set=fs_f")

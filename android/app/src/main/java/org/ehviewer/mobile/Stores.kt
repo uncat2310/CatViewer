@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
+import androidx.work.WorkInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,8 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.KeyStore
+import java.util.BitSet
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -100,7 +103,6 @@ class PreferencesStore(context: Context) {
             continuousScroll = prefs.getBoolean("continuousScroll", true),
             tapZoneFlip = prefs.getBoolean("tapZoneFlip", true),
             volumeKeyFlip = if (version < 2) true else rawVolumeFlip,
-            showReaderStatus = prefs.getBoolean("showReaderStatus", true),
             autoCheckUpdates = prefs.getBoolean("autoCheckUpdates", true),
             lastShelf = enumOr(prefs.getString("lastShelf", null), Shelf.Cloud).name
         )
@@ -142,7 +144,6 @@ class PreferencesStore(context: Context) {
             putBoolean("continuousScroll", value.continuousScroll)
             putBoolean("tapZoneFlip", value.tapZoneFlip)
             putBoolean("volumeKeyFlip", value.volumeKeyFlip)
-            putBoolean("showReaderStatus", value.showReaderStatus)
             putBoolean("autoCheckUpdates", value.autoCheckUpdates)
             putString("lastShelf", value.lastShelf)
         }
@@ -273,20 +274,42 @@ class SessionStore(context: Context) {
     }
 }
 
+/**
+ * A reader edits one book repeatedly. Keep that edit separately until a full collection is
+ * requested, so a page turn neither copies nor compares every entry in the library.
+ * Snapshots never point at older snapshots, and remain safe to read during background writes.
+ */
+internal class LibrarySnapshot(
+    private val base: Map<String, Entry> = emptyMap(),
+    private val change: Entry? = null
+) {
+    operator fun get(key: String): Entry? = if (change?.gallery?.key == key) change else base[key]
+
+    val asMap by lazy { if (change == null) base else base + (change.gallery.key to change) }
+    val values get() = asMap.values
+
+    fun updated(entry: Entry): LibrarySnapshot {
+        val key = entry.gallery.key
+        val stable = if (change == null || change.gallery.key == key) base else asMap
+        return if (!entry.favorite && entry.page == 0) LibrarySnapshot(stable - key)
+        else LibrarySnapshot(stable, entry)
+    }
+}
+
 class LibraryStore(context: Context) {
     private val appContext = context.applicationContext
     private val legacyPrefs by lazy { appContext.getSharedPreferences("library", Context.MODE_PRIVATE) }
     private val storageFile by lazy { File(appContext.filesDir, "library_v2.json") }
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val diskWriteLock = Any()
-    private val _entries = MutableStateFlow<Map<String, Entry>>(emptyMap())
-    val entries = _entries.asStateFlow()
+    private val _entries = MutableStateFlow(LibrarySnapshot())
+    internal val entries = _entries.asStateFlow()
     private val _latestResume = MutableStateFlow<Entry?>(null)
     val latestResume = _latestResume.asStateFlow()
     private val removedKeys = mutableSetOf<String>()
     private var historyClearedBeforeLoad = false
     private var persistJob: Job? = null
-    @Volatile private var dirty = false
+    private var dirty = false
     private val preloader = AsyncPreloader { loadFromDisk() }
 
     fun preload(scope: CoroutineScope) = preloader.preload(scope)
@@ -303,26 +326,21 @@ class LibraryStore(context: Context) {
             migratedFromLegacy = loaded.isNotEmpty()
         }
         var shouldPersist = migratedFromLegacy
-        val snapshotToWrite: Map<String, Entry>
         synchronized(this) {
             if (preloader.isCompleted) return
-            val inMemory = _entries.value
+            val inMemory = _entries.value.asMap
             if (historyClearedBeforeLoad || inMemory.isNotEmpty() || removedKeys.isNotEmpty()) {
                 shouldPersist = true
             }
             val merged = mergePreloadedLibrary(loaded, inMemory, removedKeys, historyClearedBeforeLoad)
-            _entries.value = merged
+            _entries.value = LibrarySnapshot(merged)
             _latestResume.value = findLatestResume(merged)
             removedKeys.clear()
             historyClearedBeforeLoad = false
-            snapshotToWrite = merged
+            dirty = shouldPersist
             preloader.completeIfPending(Unit)
         }
-        if (shouldPersist) {
-            writeJsonFile(storageFile, snapshotToWrite)
-            dirty = false
-        }
-        if (migratedFromLegacy) {
+        if (shouldPersist && persistLatest() && migratedFromLegacy) {
             // Free the legacy multi-MB SharedPreferences XML so Android QueuedWork never ANRs on onStop().
             runCatching { legacyPrefs.edit { clear() } }
         }
@@ -355,14 +373,14 @@ class LibraryStore(context: Context) {
         val existing = _entries.value[gallery.key] ?: return
         put(existing.copy(page = 0, timestamp = if (existing.favorite) existing.timestamp else 0L))
         if (_latestResume.value?.gallery?.key == gallery.key) {
-            _latestResume.value = findLatestResume(_entries.value)
+            _latestResume.value = findLatestResume(_entries.value.asMap)
         }
     }
 
     @Synchronized
     fun clearHistory() {
         if (!preloader.isCompleted) historyClearedBeforeLoad = true
-        val current = _entries.value
+        val current = _entries.value.asMap
         val next = linkedMapOf<String, Entry>()
         current.forEach { (key, entry) ->
             if (entry.favorite) {
@@ -371,7 +389,7 @@ class LibraryStore(context: Context) {
                 removedKeys.add(key)
             }
         }
-        _entries.value = next
+        _entries.value = LibrarySnapshot(next)
         _latestResume.value = null
         dirty = true
         schedulePersist(immediate = true)
@@ -385,13 +403,10 @@ class LibraryStore(context: Context) {
 
     private fun put(entry: Entry) {
         val key = entry.gallery.key
-        if (!entry.favorite && entry.page == 0) {
-            if (!preloader.isCompleted) removedKeys.add(key)
-            _entries.value = _entries.value - key
-        } else {
-            removedKeys.remove(key)
-            _entries.value = _entries.value + (key to entry)
+        if (!preloader.isCompleted) {
+            if (!entry.favorite && entry.page == 0) removedKeys.add(key) else removedKeys.remove(key)
         }
+        _entries.value = _entries.value.updated(entry)
         dirty = true
         schedulePersist(immediate = false)
     }
@@ -401,12 +416,37 @@ class LibraryStore(context: Context) {
         persistJob = persistScope.launch {
             preloader.await()
             if (!immediate) delay(1200L)
-            val snapshot = synchronized(this@LibraryStore) {
-                dirty = false
-                _entries.value
-            }
-            writeJsonFile(storageFile, snapshot)
+            persistLatest()
         }
+    }
+
+    // Pick the newest snapshot *inside* the writer lock. A cancelled older job cannot
+    // replace newer progress, and a failed write leaves the library dirty for flushNow.
+    private fun persistLatest(): Boolean = synchronized(diskWriteLock) {
+        val snapshot = synchronized(this) {
+            if (!dirty) return true
+            _entries.value
+        }
+        val file = storageFile
+        val parent = file.parentFile ?: return false
+        runCatching {
+            atomicWriteFile(parent, "library-", file) { temp ->
+                temp.bufferedWriter().use { out ->
+                    out.write("[")
+                    snapshot.values.forEachIndexed { index, entry ->
+                        if (index > 0) out.write(",")
+                        out.write(
+                            JSONObject().put("gallery", entry.gallery.toJson())
+                                .put("page", entry.page).put("timestamp", entry.timestamp)
+                                .put("favorite", entry.favorite).toString()
+                        )
+                    }
+                    out.write("]")
+                }
+            }
+        }.onSuccess {
+            synchronized(this) { if (_entries.value === snapshot) dirty = false }
+        }.isSuccess
     }
 
     private fun readLegacyPrefs(): Map<String, Entry> = legacyPrefs.all.mapNotNull { (_, raw) ->
@@ -434,25 +474,6 @@ class LibraryStore(context: Context) {
         }
     }.getOrDefault(emptyMap())
 
-    private fun writeJsonFile(file: File, map: Map<String, Entry>) {
-        synchronized(diskWriteLock) {
-            val arr = JSONArray()
-            map.values.forEach { entry ->
-                arr.put(
-                    JSONObject()
-                        .put("gallery", entry.gallery.toJson())
-                        .put("page", entry.page)
-                        .put("timestamp", entry.timestamp)
-                        .put("favorite", entry.favorite)
-                )
-            }
-            val parent = file.parentFile ?: return
-            runCatching {
-                atomicWriteFile(parent, "library-", file) { it.writeText(arr.toString()) }
-            }
-        }
-    }
-
     private fun findLatestResume(map: Map<String, Entry>): Entry? {
         var best: Entry? = null
         for (entry in map.values) {
@@ -461,6 +482,54 @@ class LibraryStore(context: Context) {
             }
         }
         return best
+    }
+}
+
+/** Confined to the download-count collector. Results remain immutable after publication. */
+internal class DownloadCounts {
+    private var previous = emptyMap<String, DownloadRecord>()
+    private var jobs = emptyMap<String, Pair<UUID, WorkInfo.State>>()
+    private var counts = emptyMap<String, Int>()
+
+    fun refresh(
+        records: Map<String, DownloadRecord>,
+        runs: Map<String, Pair<UUID, WorkInfo.State>>,
+        scan: (DownloadRecord) -> Int
+    ): Map<String, Int> {
+        counts = records.mapValues { (key, record) ->
+            if (previous[key] === record && runs[key] == jobs[key]) counts.getValue(key) else scan(record)
+        }
+        previous = records
+        jobs = runs
+        return counts
+    }
+}
+
+private fun pageFileName(page: Int) = page.toString().padStart(5, '0') + ".image"
+
+// Read directory entries once. A new or sparse book should not issue a stat for every absent page.
+internal fun missingDownloadPages(directory: File, total: Int): IntArray {
+    if (total <= 0) return IntArray(0)
+    val names = directory.list()
+    val ready = BitSet()
+    fun check(page: Int, name: String) {
+        val path = File(directory, name)
+        if (path.isFile && path.length() > 0L) ready.set(page - 1)
+    }
+    if (names == null) {
+        // If a folder exists but listing failed, retain the original direct lookup behavior.
+        if (directory.isDirectory) for (page in 1..total) check(page, pageFileName(page))
+    } else {
+        for (name in names) {
+            if (!name.endsWith(".image")) continue
+            val page = name.substringBeforeLast('.').toIntOrNull() ?: continue
+            if (page in 1..total && name == pageFileName(page)) check(page, name)
+        }
+    }
+    var cursor = 0
+    return IntArray(total - ready.cardinality()) {
+        cursor = ready.nextClearBit(cursor) + 1
+        cursor
     }
 }
 
@@ -498,10 +567,16 @@ class DownloadStore(context: Context) {
     }
 
     fun page(gallery: Gallery, page: Int, quality: PictureQuality): File =
-        File(File(root, "${gallery.key}/${quality.name}"), "%05d.image".format(java.util.Locale.ROOT, page))
+        File(directory(gallery, quality), pageFileName(page))
+
+    fun missingPages(record: DownloadRecord): IntArray =
+        missingDownloadPages(directory(record.gallery, record.quality), record.gallery.pages)
 
     fun downloaded(record: DownloadRecord): Int =
-        page(record.gallery, 1, record.quality).parentFile?.listFiles()?.count { it.extension == "image" } ?: 0
+        directory(record.gallery, record.quality).list()?.count { it.endsWith(".image") } ?: 0
+
+    private fun directory(gallery: Gallery, quality: PictureQuality) =
+        File(root, "${gallery.key}/${quality.name}")
 
     @Synchronized
     fun add(record: DownloadRecord) {
@@ -535,19 +610,25 @@ internal fun mergePreloadedLibrary(
     removedKeys: Set<String>,
     historyCleared: Boolean
 ): Map<String, Entry> {
-    val base = (loaded - removedKeys).mapNotNull { (key, entry) ->
-        if (!historyCleared) key to entry
-        else if (entry.favorite) key to entry.copy(page = 0, timestamp = 0)
-        else null
-    }.toMap()
-    return base + inMemory
+    if (!historyCleared && inMemory.isEmpty() && removedKeys.isEmpty()) return loaded
+    return buildMap {
+        for ((key, entry) in loaded) {
+            if (key in removedKeys) continue
+            if (!historyCleared) put(key, entry)
+            else if (entry.favorite) put(key, entry.copy(page = 0, timestamp = 0))
+        }
+        putAll(inMemory)
+    }
 }
 
 internal fun mergePreloadedDownloads(
     loaded: Map<String, DownloadRecord>,
     inMemory: Map<String, DownloadRecord>,
     removedKeys: Set<String>
-): Map<String, DownloadRecord> = (loaded - removedKeys) + inMemory
+): Map<String, DownloadRecord> = if (inMemory.isEmpty() && removedKeys.isEmpty()) loaded else buildMap {
+    for ((key, record) in loaded) if (key !in removedKeys) put(key, record)
+    putAll(inMemory)
+}
 
 inline fun <reified T : Enum<T>> enumOr(value: String?, fallback: T): T =
     enumValues<T>().firstOrNull { it.name == value } ?: fallback

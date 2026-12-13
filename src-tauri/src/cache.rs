@@ -1,7 +1,8 @@
 use crate::{
     config::{ConfigStore, atomic_write_bytes},
+    export::page_files,
     gallery::{
-        Catalog, Detail, PRIVATE, detect_image_mime, gallery_url, make_page_url,
+        Catalog, Detail, ImagePageInfo, PRIVATE, detect_image_mime, gallery_url, make_page_url,
         parse_gallery_id_token, parse_image_page, parse_previews, parse_showpage_api,
     },
     net::Network,
@@ -224,6 +225,24 @@ pub struct CacheStats {
     pub memory_items: usize,
 }
 
+// A settings change must not join an in-flight request allowed to use a lower quality.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PageQuality {
+    Standard,
+    PreferOriginal,
+    StrictOriginal,
+}
+
+impl From<&str> for PageQuality {
+    fn from(value: &str) -> Self {
+        match value {
+            "prefer_original" => Self::PreferOriginal,
+            "strict_original" => Self::StrictOriginal,
+            _ => Self::Standard,
+        }
+    }
+}
+
 type InflightCell = Arc<OnceCell<Result<CachedImage, String>>>;
 type OverviewCell = Arc<OnceCell<Result<(), String>>>;
 type DetailCell = Arc<OnceCell<Result<Detail, String>>>;
@@ -261,7 +280,7 @@ pub struct ImageCacheEngine {
     detail_cache: Mutex<TtlMap<Detail>>,
     runtimes: RwLock<HashMap<u64, Arc<tokio::sync::RwLock<GalleryRuntime>>>>,
     runtime_order: Mutex<VecDeque<u64>>,
-    inflight_pages: Mutex<HashMap<(u64, usize), InflightCell>>,
+    inflight_pages: Mutex<HashMap<(u64, usize, PageQuality), InflightCell>>,
     inflight_thumbs: Mutex<HashMap<String, InflightCell>>,
     inflight_overviews: Mutex<HashMap<(u64, usize), OverviewCell>>,
     inflight_details: Mutex<HashMap<String, DetailCell>>,
@@ -421,7 +440,10 @@ impl ImageCacheEngine {
     }
 
     pub async fn get_cached_detail(&self, key: &str) -> Option<Detail> {
-        self.get_cached_meta(&self.detail_cache, "d", key).await
+        let detail = self.get_cached_meta(&self.detail_cache, "d", key).await?;
+        // After a restart, disk metadata already contains the page links needed by the reader.
+        self.merge_detail(&detail, false).await;
+        Some(detail)
     }
 
     pub fn put_cached_detail(&self, key: String, detail: Detail) {
@@ -499,16 +521,30 @@ impl ImageCacheEngine {
 
     /// Registers parsed gallery detail previews & metadata into the runtime cache
     pub async fn seed_detail(&self, detail: &Detail) {
+        self.merge_detail(detail, true).await;
+    }
+
+    async fn merge_detail(&self, detail: &Detail, fresh: bool) {
         let rt = self.get_or_create_runtime(detail.gallery.gid);
         let mut guard = rt.write().await;
-        if detail.total > 0 {
+        if detail.total > 0 && (fresh || guard.total == 0) {
             guard.total = detail.total;
         }
-        if detail.page_size > 0 && detail.current_overview_page == 0 {
+        if detail.page_size > 0
+            && detail.current_overview_page == 0
+            && (fresh || guard.page_size == 0)
+        {
             guard.page_size = detail.page_size;
         }
         for (&page, item) in &detail.previews {
-            guard.ptokens.insert(page, item.ptoken.clone());
+            if fresh {
+                guard.ptokens.insert(page, item.ptoken.clone());
+            } else {
+                guard
+                    .ptokens
+                    .entry(page)
+                    .or_insert_with(|| item.ptoken.clone());
+            }
         }
     }
 
@@ -561,16 +597,17 @@ impl ImageCacheEngine {
             .join(format!("{page}.bin"))
     }
 
+    fn quality(&self) -> PageQuality {
+        self.config.get_settings().image_quality.as_str().into()
+    }
+
     pub fn wants_original(&self) -> bool {
-        matches!(
-            self.config.get_settings().image_quality.as_str(),
-            "prefer_original" | "strict_original"
-        )
+        self.quality() != PageQuality::Standard
     }
 
     pub fn download_concurrency(&self) -> usize {
         let s = self.config.get_settings();
-        if matches!(s.image_quality.as_str(), "prefer_original" | "strict_original") {
+        if PageQuality::from(s.image_quality.as_str()) != PageQuality::Standard {
             // Gentle concurrency in original mode avoids triggering E-Hentai fullimg burst limits
             s.concurrency.clamp(1, 3)
         } else {
@@ -606,52 +643,35 @@ impl ImageCacheEngine {
         let _ = self.disk_writer.try_send((bin_path, bytes, false));
     }
 
-    fn scan_disk_cached_pages(downloads_dir: &Path, cache_pages_dir: &Path, gid: u64, cap: usize, orig_only: bool) -> HashSet<usize> {
-        let mut found = HashSet::new();
-        let gid_str = gid.to_string();
-        // Offline downloads always count as cached
-        if let Ok(entries) = fs::read_dir(downloads_dir.join(&gid_str)) {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str()
-                    && let Some(stem) = name.strip_suffix(".bin")
-                    && let Ok(p) = stem.parse::<usize>()
-                    && p >= 1
-                    && p <= cap
-                    && entry.metadata().is_ok_and(|m| m.len() > 0)
-                {
-                    found.insert(p);
-                }
-            }
-        }
-        if let Ok(entries) = fs::read_dir(cache_pages_dir.join(&gid_str)) {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str()
-                    && let Some(stem) = name.strip_suffix(".bin")
-                {
-                    let (is_orig, num_str) = match stem.strip_suffix("_orig") {
-                        Some(s) => (true, s),
-                        None => (false, stem),
-                    };
-                    if orig_only && !is_orig {
-                        continue;
-                    }
-                    if let Ok(p) = num_str.parse::<usize>()
-                        && p >= 1
-                        && p <= cap
-                        && entry.metadata().is_ok_and(|m| m.len() > 0)
-                    {
-                        found.insert(p);
-                    }
-                }
-            }
-        }
-        found
+    // A typical turn only adds one page to the prefetch window. Probing those exact
+    // filenames avoids walking both directories, and remains correct after external edits.
+    fn missing_pages(&self, gid: u64, mut pending: Vec<usize>, originals_only: bool) -> Vec<usize> {
+        let folder = gid.to_string();
+        let downloads = self.downloads_dir.join(&folder);
+        let pages = self.cache_pages_dir.join(folder);
+        // One newly exposed page is the usual case. Skip folder probes there.
+        let single = pending.len() == 1;
+        let cached = single || pages.is_dir();
+        let offline = single || downloads.is_dir();
+        let present = |path| fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0);
+        pending.retain(|page| {
+            let file = format!("{page}.bin");
+            !(cached && !originals_only && present(pages.join(&file))
+                || offline && present(downloads.join(&file))
+                || cached && present(pages.join(format!("{page}_orig.bin"))))
+        });
+        pending
     }
 
     pub fn cached_pages_list(&self, gid: u64, total: usize) -> Vec<usize> {
         let cap = total.min(5000);
-        let mut found =
-            Self::scan_disk_cached_pages(&self.downloads_dir, &self.cache_pages_dir, gid, cap, false);
+        let folder = gid.to_string();
+        let mut found = vec![false; cap + 1];
+        for (page, _) in page_files(&self.downloads_dir.join(&folder), cap, false)
+            .chain(page_files(&self.cache_pages_dir.join(folder), cap, true))
+        {
+            found[page] = true;
+        }
 
         // Also include hot RAM pages not yet flushed to disk
         let prefix = format!("p:{gid}:");
@@ -663,37 +683,49 @@ impl ImageCacheEngine {
                     && p >= 1
                     && p <= cap
                 {
-                    found.insert(p);
+                    found[p] = true;
                 }
             }
         }
 
-        let mut out: Vec<usize> = found.into_iter().collect();
-        out.sort_unstable();
-        out
+        found
+            .into_iter()
+            .enumerate()
+            .filter_map(|(page, hit)| hit.then_some(page))
+            .collect()
     }
 
-    /// Concurrently pre-warms a batch of cover or detail preview thumbnails in Rust over HTTP/2
-    /// so they are already in RAM before WebView2's 6-connection localhost queue requests them.
-    pub fn prewarm_thumbs(self: &Arc<Self>, urls: Vec<String>, referer: Option<String>) {
+    pub fn prewarm_covers(self: &Arc<Self>, catalog: &Catalog, limit: usize) {
+        self.prewarm_thumbs(
+            catalog
+                .galleries
+                .iter()
+                .take(limit)
+                .filter_map(|g| g.cover.as_deref()),
+            &catalog.current_url,
+        );
+    }
+
+    pub fn prewarm_thumbs<'a>(
+        self: &Arc<Self>,
+        urls: impl IntoIterator<Item = &'a str>,
+        referer: &str,
+    ) {
         let mut seen = HashSet::new();
+        let referer = Arc::<str>::from(referer);
         for url in urls {
-            if url.is_empty() || !seen.insert(url.clone()) {
+            if url.is_empty() || !seen.insert(url) {
                 continue;
             }
-            let mkey = Self::mem_thumb_key(&url);
-            if self
-                .thumb_mem
-                .lock()
-                .map(|m| m.contains(&mkey))
-                .unwrap_or(false)
-            {
+            let mkey = Self::mem_thumb_key(url);
+            if self.thumb_mem.lock().is_ok_and(|m| m.contains(&mkey)) {
                 continue;
             }
             let engine = self.clone();
-            let ref_copy = referer.clone();
+            let referer = referer.clone();
+            let url = url.to_owned();
             tauri::async_runtime::spawn(async move {
-                let _ = engine.get_thumbnail(&url, ref_copy.as_deref()).await;
+                let _ = engine.get_thumbnail(&url, Some(&referer)).await;
             });
         }
     }
@@ -706,54 +738,43 @@ impl ImageCacheEngine {
     ) -> Result<CachedImage, String> {
         let parsed = Url::parse(thumb_url).map_err(|_| "无效的缩略图地址")?;
         let mkey = Self::mem_thumb_key(thumb_url);
-
         if let Ok(mut mem) = self.thumb_mem.lock()
-            && let Some(hit) = mem.get(&mkey) {
-                return Ok(hit);
-            }
-
-        let bin_path = self.disk_thumb_path(thumb_url);
-        if let Some(hit) = Self::read_disk_image_async(bin_path.clone()).await {
-            if let Ok(mut mem) = self.thumb_mem.lock() {
-                mem.insert(mkey, hit.clone());
-            }
+            && let Some(hit) = mem.get(&mkey)
+        {
             return Ok(hit);
         }
 
         let (cell, _inflight_guard) =
             acquire_inflight(&self.inflight_thumbs, thumb_url.to_string(), false);
-
-        let ref_parsed = referer_url.and_then(|s| Url::parse(s).ok());
-        let engine = self.clone();
-        let url_owned = thumb_url.to_string();
-
         cell.get_or_init(|| async move {
-            let _permit = engine
-                .thumb_slots
-                .acquire()
-                .await
-                .map_err(|_| "缩略图服务暂不可用")?;
-            let (bytes, mime) = engine.network.picture(parsed, ref_parsed.as_ref()).await?;
-            let cached = CachedImage {
-                bytes: Arc::new(bytes),
-                mime: mime.to_string(),
+            let bin_path = self.disk_thumb_path(thumb_url);
+            let cached = if let Some(hit) = Self::read_disk_image_async(bin_path.clone()).await {
+                hit
+            } else {
+                let _permit = self
+                    .thumb_slots
+                    .acquire()
+                    .await
+                    .map_err(|_| "缩略图服务暂不可用")?;
+                let referer = referer_url.and_then(|s| Url::parse(s).ok());
+                let (bytes, mime) = self.network.picture(parsed, referer.as_ref()).await?;
+                let bytes = Arc::new(bytes);
+                self.enqueue_disk_write(bin_path, bytes.clone());
+                CachedImage {
+                    bytes,
+                    mime: mime.to_string(),
+                }
             };
-            if let Ok(mut mem) = engine.thumb_mem.lock() {
-                mem.insert(Self::mem_thumb_key(&url_owned), cached.clone());
+            if let Ok(mut mem) = self.thumb_mem.lock() {
+                mem.insert(mkey, cached.clone());
             }
-            engine.enqueue_disk_write(bin_path, cached.bytes.clone());
             Ok(cached)
         })
         .await
         .clone()
     }
 
-    /// Fetch a full gallery page image with:
-    /// 1. Offline download check
-    /// 2. Memory LRU check
-    /// 3. Disk cache check
-    /// 4. Singleflight deduplication
-    /// 5. showpage API fast path + HTML fallback + H@H nl node failover
+    /// Consult memory first, then share one disk read and network fallback between readers.
     pub async fn get_page(
         self: &Arc<Self>,
         gallery_url_str: &str,
@@ -770,93 +791,87 @@ impl ImageCacheEngine {
             return Err("无效的页码".into());
         }
 
-        let quality = self.config.get_settings().image_quality;
-        let want_orig = matches!(quality.as_str(), "prefer_original" | "strict_original");
-        let mkey = Self::mem_page_key(gid, page, want_orig);
-        let mkey_orig = Self::mem_page_key(gid, page, true);
-
-        if !force_reload {
-            // 1. Check hot memory LRU cache first (0.05ms, zero disk syscall!)
-            if let Ok(mut mem) = self.page_mem.lock() {
-                if let Some(hit) = mem.get(&mkey_orig) {
-                    return Ok(hit);
-                }
-                if !want_orig
-                    && let Some(hit) = mem.get(&mkey)
-                {
-                    return Ok(hit);
-                }
+        let quality = self.quality();
+        let want_orig = quality != PageQuality::Standard;
+        let standard = Self::mem_page_key(gid, page, false);
+        let original = Self::mem_page_key(gid, page, true);
+        if let Ok(mut mem) = self.page_mem.lock() {
+            if force_reload {
+                mem.remove(&standard);
+                mem.remove(&original);
+            } else if let Some(hit) = mem.get(&original) {
+                return Ok(hit);
+            } else if !want_orig && let Some(hit) = mem.get(&standard) {
+                return Ok(hit);
             }
+        }
 
-            // 2+3. Single batched spawn_blocking disk check: offline downloads -> orig cache -> standard cache
-            let dl_bin = self.download_page_path(gid, page);
-            let orig_path = self.disk_page_path(gid, page, true);
-            let std_path = (!want_orig).then(|| self.disk_page_path(gid, page, false));
+        let (cell, _guard) =
+            acquire_inflight(&self.inflight_pages, (gid, page, quality), force_reload);
+        cell.get_or_init(|| async move {
+            let dl = self.download_page_path(gid, page);
+            let orig = self.disk_page_path(gid, page, true);
+            let std = self.disk_page_path(gid, page, false);
             let disk_hit = tokio::task::spawn_blocking(move || {
-                if let Some(hit) = Self::read_disk_image_sync(&dl_bin) {
-                    return Some((hit, false));
+                if force_reload {
+                    let _ = fs::remove_file(std);
+                    let _ = fs::remove_file(orig);
+                    return None;
                 }
-                if let Some(hit) = Self::read_disk_image_sync(&orig_path) {
+                if let Some(hit) = Self::read_disk_image_sync(&dl) {
+                    return Some((hit, want_orig));
+                }
+                if let Some(hit) = Self::read_disk_image_sync(&orig) {
                     return Some((hit, true));
                 }
-                if let Some(p) = std_path
-                    && let Some(hit) = Self::read_disk_image_sync(&p)
-                {
-                    return Some((hit, false));
+                if want_orig {
+                    None
+                } else {
+                    Self::read_disk_image_sync(&std).map(|hit| (hit, false))
                 }
-                None
             })
             .await
             .ok()
             .flatten();
 
-            if let Some((hit, is_orig_cache)) = disk_hit {
+            if let Some((hit, is_original)) = disk_hit {
                 if let Ok(mut mem) = self.page_mem.lock() {
-                    mem.insert(if is_orig_cache { mkey_orig } else { mkey }, hit.clone());
+                    mem.insert(if is_original { original } else { standard }, hit.clone());
                 }
                 return Ok(hit);
             }
-        } else {
-            // Force reload (user clicked "换源重载"): evict cached copies first
-            if let Ok(mut mem) = self.page_mem.lock() {
-                mem.remove(&mkey);
-                mem.remove(&mkey_orig);
-            }
-            let std_p = self.disk_page_path(gid, page, false);
-            let orig_p = self.disk_page_path(gid, page, true);
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = fs::remove_file(std_p);
-                let _ = fs::remove_file(orig_p);
-            })
-            .await;
-        }
-
-        // Singleflight deduplication
-        let (cell, _inflight_guard) =
-            acquire_inflight(&self.inflight_pages, (gid, page), force_reload);
-
-        let engine = self.clone();
-        let base_clone = base.clone();
-
-        cell.get_or_init(|| async move {
-            let _permit = if is_prefetch {
-                let sem = engine
-                    .prefetch_slots
+            let slots = if is_prefetch {
+                self.prefetch_slots
                     .read()
                     .map_err(|_| "下载队列锁异常")?
-                    .clone();
-                sem.acquire_owned().await
+                    .clone()
             } else {
-                engine.active_slots.clone().acquire_owned().await
-            }
-            .map_err(|_| "下载队列已关闭")?;
-
-            engine
-                .fetch_page_from_network(&base_clone, gid, page, force_reload)
+                self.active_slots.clone()
+            };
+            let _permit = slots.acquire().await.map_err(|_| "下载队列已关闭")?;
+            self.fetch_page_from_network(&base, gid, page, force_reload, quality)
                 .await
         })
         .await
         .clone()
+    }
+
+    async fn html_image_info(
+        &self,
+        rt: &tokio::sync::RwLock<GalleryRuntime>,
+        page_url: &Url,
+        skip: Option<&str>,
+    ) -> Result<ImagePageInfo, String> {
+        let mut fetch = page_url.clone();
+        if let Some(nl) = skip {
+            fetch.query_pairs_mut().append_pair("nl", nl);
+        }
+        let html = self.network.html(fetch).await?;
+        let parsed = parse_image_page(page_url, &html)?;
+        if let Some(key) = &parsed.showkey {
+            rt.write().await.showkey = Some(key.clone());
+        }
+        Ok(parsed)
     }
 
     async fn fetch_page_from_network(
@@ -865,84 +880,54 @@ impl ImageCacheEngine {
         gid: u64,
         page: usize,
         use_nl_immediately: bool,
+        quality: PageQuality,
     ) -> Result<CachedImage, String> {
         let ptoken = self.resolve_ptoken(base, gid, page).await?;
         let page_url = make_page_url(base, gid, page, &ptoken);
         let is_private = base.host_str() == Some(PRIVATE);
 
         let rt = self.get_or_create_runtime(gid);
-        let gate = { rt.read().await.showkey_gate.clone() };
-
-        // Serialize initial showkey acquisition once per gallery so concurrent prefetches
-        // all reuse the fast showpage JSON API instead of bursting /s/ HTML pages!
-        let mut cached_showkey = { rt.read().await.showkey.clone() };
+        let (mut showkey, gate) = {
+            let state = rt.read().await;
+            (state.showkey.clone(), state.showkey_gate.clone())
+        };
         let mut info = None;
 
-        if cached_showkey.is_none() && !use_nl_immediately {
-            let _showkey_guard = gate.lock().await;
-            cached_showkey = rt.read().await.showkey.clone();
-            if cached_showkey.is_none() {
-                let html = self.network.html(page_url.clone()).await?;
-                let parsed = parse_image_page(&page_url, &html)?;
-                {
-                    let mut guard = rt.write().await;
-                    if let Some(sk) = &parsed.showkey {
-                        guard.showkey = Some(sk.clone());
-                    }
-                    if let Some(nl) = &parsed.skip_hath_key {
-                        guard.skip_hath_keys.insert(page, nl.clone());
-                    }
-                }
-                info = Some(parsed);
+        // The first HTML request publishes its key before the next prefetch enters.
+        if showkey.is_none() && !use_nl_immediately {
+            let _guard = gate.lock().await;
+            showkey = rt.read().await.showkey.clone();
+            if showkey.is_none() {
+                info = Some(self.html_image_info(&rt, &page_url, None).await?);
             }
         }
 
-        let (cached_nl, prev_ptoken) = {
-            let guard = rt.read().await;
-            (
-                guard.skip_hath_keys.get(&page).cloned(),
-                if page > 1 {
-                    guard.ptokens.get(&(page - 1)).cloned()
+        if !use_nl_immediately && let Some(sk) = showkey {
+            let prev_url = rt
+                .read()
+                .await
+                .ptokens
+                .get(&(page - 1))
+                .map(|pt| make_page_url(base, gid, page - 1, pt));
+            if let Ok(json) = self
+                .network
+                .showpage_api(is_private, gid, page, &ptoken, &sk, prev_url.as_ref())
+                .await
+            {
+                info = parse_showpage_api(base, &json).ok();
+            }
+        }
+
+        let info = match info {
+            Some(info) => info,
+            None => {
+                let skip = if use_nl_immediately {
+                    rt.read().await.skip_hath_keys.get(&page).cloned()
                 } else {
                     None
-                },
-            )
-        };
-
-        // Step 1: Fast path via showpage JSON API whenever showkey is known
-        if info.is_none() && !use_nl_immediately
-            && let Some(sk) = cached_showkey {
-                let prev_url = prev_ptoken.map(|pt| make_page_url(base, gid, page - 1, &pt));
-                if let Ok(json_text) = self
-                    .network
-                    .showpage_api(is_private, gid, page, &ptoken, &sk, prev_url.as_ref())
-                    .await
-                    && let Ok(parsed) = parse_showpage_api(base, &json_text) {
-                        info = Some(parsed);
-                    }
-            }
-
-        // Step 2: HTML fallback (showkey expired or forced H@H nl reload)
-        let info = match info {
-            Some(v) => v,
-            None => {
-                let mut fetch_url = page_url.clone();
-                if use_nl_immediately
-                    && let Some(nl) = cached_nl.as_deref() {
-                        fetch_url.query_pairs_mut().append_pair("nl", nl);
-                    }
-                let html = self.network.html(fetch_url).await?;
-                let parsed = parse_image_page(&page_url, &html)?;
-                {
-                    let mut guard = rt.write().await;
-                    if let Some(sk) = &parsed.showkey {
-                        guard.showkey = Some(sk.clone());
-                    }
-                    if let Some(nl) = &parsed.skip_hath_key {
-                        guard.skip_hath_keys.insert(page, nl.clone());
-                    }
-                }
-                parsed
+                };
+                self.html_image_info(&rt, &page_url, skip.as_deref())
+                    .await?
             }
         };
 
@@ -951,10 +936,9 @@ impl ImageCacheEngine {
             guard.skip_hath_keys.insert(page, nl.clone());
         }
 
-        // Step 3: Download according to image_quality ("standard" | "prefer_original" | "strict_original")
-        let quality = self.config.get_settings().image_quality;
-        let want_orig = matches!(quality.as_str(), "prefer_original" | "strict_original");
-        let strict_orig = quality == "strict_original";
+        // Download according to image_quality ("standard" | "prefer_original" | "strict_original")
+        let want_orig = quality != PageQuality::Standard;
+        let strict_orig = quality == PageQuality::StrictOriginal;
 
         let mut downloaded_orig = None;
         let mut orig_err = String::new();
@@ -1010,32 +994,26 @@ impl ImageCacheEngine {
             {
                 Ok(ok) => ok,
                 Err(first_err) => {
-                    if let Some(nl) = info.skip_hath_key.as_deref() {
-                        let mut retry_page_url = page_url.clone();
-                        retry_page_url.query_pairs_mut().append_pair("nl", nl);
-                        if let Ok(html) = self.network.html(retry_page_url.clone()).await {
-                            if let Ok(retry_info) = parse_image_page(&retry_page_url, &html) {
-                                if let Some(next_nl) = &retry_info.skip_hath_key {
-                                    let mut guard = rt.write().await;
-                                    guard.skip_hath_keys.insert(page, next_nl.clone());
-                                }
-                                self.network
-                                    .picture_with_timeout(
-                                        retry_info.image_url,
-                                        Some(&retry_page_url),
-                                        Duration::from_secs(22),
-                                    )
-                                    .await
-                                    .map_err(|e| format!("{first_err}；换源重试仍失败：{e}"))?
-                            } else {
-                                return Err(first_err);
-                            }
-                        } else {
-                            return Err(first_err);
-                        }
-                    } else {
+                    let Some(nl) = info.skip_hath_key.as_deref() else {
                         return Err(first_err);
+                    };
+                    let mut retry_page_url = page_url.clone();
+                    retry_page_url.query_pairs_mut().append_pair("nl", nl);
+                    let retry_info = self
+                        .html_image_info(&rt, &retry_page_url, None)
+                        .await
+                        .map_err(|_| first_err.clone())?;
+                    if let Some(next_nl) = retry_info.skip_hath_key {
+                        rt.write().await.skip_hath_keys.insert(page, next_nl);
                     }
+                    self.network
+                        .picture_with_timeout(
+                            retry_info.image_url,
+                            Some(&retry_page_url),
+                            Duration::from_secs(22),
+                        )
+                        .await
+                        .map_err(|e| format!("{first_err}；换源重试仍失败：{e}"))?
                 }
             };
             // If there was no separate fullimg link on the page, <img id="img"> itself is already the original
@@ -1131,17 +1109,21 @@ impl ImageCacheEngine {
     fn spawn_prefetch_pages(
         self: &Arc<Self>,
         gallery_url_str: String,
-        gid: u64,
-        total: usize,
-        targets: Vec<usize>,
+        targets: impl Iterator<Item = usize>,
     ) {
-        let orig = self.wants_original();
+        let Some(base) = Url::parse(&gallery_url_str).ok().and_then(gallery_url) else {
+            return;
+        };
+        let Some((gid, _)) = parse_gallery_id_token(&base) else {
+            return;
+        };
+        let quality = self.quality();
+        let orig = quality != PageQuality::Standard;
         // Fast zero-syscall filter against hot RAM LRU and active inflight requests
         let pending: Vec<usize> = {
             let mem = self.page_mem.lock().ok();
             let inflight = self.inflight_pages.lock().ok();
             targets
-                .into_iter()
                 .filter(|&p| {
                     let in_mem = mem.as_ref().is_some_and(|m| {
                         m.contains(&Self::mem_page_key(gid, p, true))
@@ -1149,7 +1131,7 @@ impl ImageCacheEngine {
                     });
                     let in_flight = inflight
                         .as_ref()
-                        .is_some_and(|f| f.contains_key(&(gid, p)));
+                        .is_some_and(|f| f.contains_key(&(gid, p, quality)));
                     !in_mem && !in_flight
                 })
                 .collect()
@@ -1159,17 +1141,13 @@ impl ImageCacheEngine {
         }
         let engine = self.clone();
         tauri::async_runtime::spawn(async move {
-            let dl_dir = engine.downloads_dir.clone();
-            let pages_dir = engine.cache_pages_dir.clone();
-            let on_disk = tokio::task::spawn_blocking(move || {
-                Self::scan_disk_cached_pages(&dl_dir, &pages_dir, gid, total.min(5000), orig)
-            })
-            .await
-            .unwrap_or_default();
-            for page in pending {
-                if on_disk.contains(&page) {
-                    continue;
-                }
+            let check = engine.clone();
+            let Ok(missing) =
+                tokio::task::spawn_blocking(move || check.missing_pages(gid, pending, orig)).await
+            else {
+                return;
+            };
+            for page in missing {
                 let e = engine.clone();
                 let u = gallery_url_str.clone();
                 tauri::async_runtime::spawn(async move {
@@ -1191,16 +1169,8 @@ impl ImageCacheEngine {
         if total == 0 || preload_count == 0 {
             return;
         }
-        let Some(base) = Url::parse(&gallery_url_str).ok().and_then(gallery_url) else {
-            return;
-        };
-        let Some((gid, _)) = parse_gallery_id_token(&base) else {
-            return;
-        };
         let start = start_page.clamp(1, total);
-        let count = preload_count.min(4);
-        let targets: Vec<usize> = (0..count).map(|o| start + o).filter(|&p| p <= total).collect();
-        self.spawn_prefetch_pages(gallery_url_str, gid, total, targets);
+        self.spawn_prefetch_pages(gallery_url_str, (start..=total).take(preload_count.min(4)));
     }
 
     /// Spawns background prefetch tasks for [center+1 ..= center+ahead] and [center-1]
@@ -1214,30 +1184,26 @@ impl ImageCacheEngine {
         if ahead == 0 || total == 0 {
             return;
         }
-        let Some(base) = Url::parse(&gallery_url_str).ok().and_then(gallery_url) else {
-            return;
-        };
-        let Some((gid, _)) = parse_gallery_id_token(&base) else {
-            return;
-        };
-
-        let mut targets: Vec<usize> = (1..=ahead)
-            .map(|o| center_page + o)
-            .filter(|&p| p <= total)
-            .collect();
-        if center_page > 1 {
-            targets.push(center_page - 1);
-        }
-        self.spawn_prefetch_pages(gallery_url_str, gid, total, targets);
+        let start = center_page.clamp(1, total);
+        let ahead_pages = (start..=total).skip(1).take(ahead);
+        self.spawn_prefetch_pages(
+            gallery_url_str,
+            ahead_pages.chain((start > 1).then_some(start - 1)),
+        );
     }
 
     pub fn stats(&self) -> CacheStats {
+        self.scan_cache(|_, _| {})
+    }
+
+    fn scan_cache(&self, mut visit: impl FnMut(fs::DirEntry, fs::Metadata)) -> CacheStats {
         let mut disk_bytes = 0u64;
         let mut disk_files = 0usize;
         for root in [&self.cache_pages_dir, &self.cache_thumbs_dir, &self.cache_meta_dir] {
-            walk_files(root, &mut |_, meta| {
+            walk_files(root, &mut |entry, meta| {
                 disk_bytes += meta.len();
                 disk_files += 1;
+                visit(entry, meta);
             });
         }
         let (tb, tc) = self
@@ -1276,42 +1242,41 @@ impl ImageCacheEngine {
     }
 
     /// Prunes oldest cached files if disk cache exceeds configured limit
-    pub fn prune_disk_cache_if_needed(&self) {
-        let limit_bytes = self.config.get_settings().cache_limit_mb * 1024 * 1024;
-        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
-        let mut total = 0u64;
-        for root in [&self.cache_pages_dir, &self.cache_thumbs_dir, &self.cache_meta_dir] {
-            walk_files(root, &mut |path, meta| {
-                let len = meta.len();
-                total += len;
-                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                files.push((path, len, mtime));
-            });
-        }
-        if total <= limit_bytes {
-            return;
-        }
-        files.sort_by_key(|(_, _, mtime)| *mtime);
-        let target = (limit_bytes as f64 * 0.75) as u64;
-        for (path, size, _) in files {
-            if total <= target {
-                break;
-            }
-            if fs::remove_file(&path).is_ok() {
-                total = total.saturating_sub(size);
+    pub fn prune_disk_cache_if_needed(&self) -> CacheStats {
+        let limit = self.config.get_settings().cache_limit_mb * 1024 * 1024;
+        let mut files = Vec::new();
+        let mut stats = self.scan_cache(|entry, meta| {
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            files.push((entry.path(), meta.len(), mtime));
+        });
+        if stats.disk_bytes > limit {
+            files.sort_unstable_by_key(|(_, _, mtime)| *mtime);
+            for (path, size, _) in files {
+                if stats.disk_bytes <= limit * 3 / 4 {
+                    break;
+                }
+                if fs::remove_file(&path).is_ok() {
+                    stats.disk_bytes -= size;
+                    stats.disk_files -= 1;
+                }
             }
         }
+        stats
     }
 }
 
-fn walk_files(dir: &Path, visit: &mut impl FnMut(PathBuf, fs::Metadata)) {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk_files(&path, visit);
-            } else if let Ok(meta) = entry.metadata() {
-                visit(path, meta);
+fn walk_files(dir: &Path, visit: &mut impl FnMut(fs::DirEntry, fs::Metadata)) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // Directory enumeration already supplies metadata on Windows. Only construct
+        // paths for subdirectories and pruning, never for counting individual files.
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                walk_files(&entry.path(), visit);
+            } else if meta.is_file() {
+                visit(entry, meta);
             }
         }
     }
@@ -1325,3 +1290,7 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     }
     hash
 }
+
+#[cfg(test)]
+#[path = "cache_tests.rs"]
+mod cache_tests;

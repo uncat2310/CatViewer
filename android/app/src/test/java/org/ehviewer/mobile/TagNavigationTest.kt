@@ -105,10 +105,10 @@ class TagNavigationTest {
 
     @Test
     fun versionBumpIsRecognizedAsNewerForOtaUpgrade() {
-        assertEquals("2.1.15", CURRENT_APP_VERSION)
+        assertEquals("2.1.16", CURRENT_APP_VERSION)
         assertEquals(true, isNewerVersion("2.1.8", "v2.1.9"))
-        assertEquals(true, isNewerVersion("2.1.14", "v2.1.15"))
-        assertEquals(false, isNewerVersion("2.1.15", "2.1.15"))
+        assertEquals(true, isNewerVersion("2.1.15", "v2.1.16"))
+        assertEquals(false, isNewerVersion("2.1.16", "2.1.16"))
     }
 
     @Test

@@ -328,8 +328,13 @@ struct Gallery: Codable, Hashable, Identifiable, Sendable {
         rating: String = "",
         posted: String = ""
     ) {
-        let normalized = galleryAddress(url)
-        self.url = normalized?.absoluteString ?? url
+        self.init(link: GalleryLink(raw: url), title: title, cover: cover, category: category,
+                  pages: pages, language: language, rating: rating, posted: posted)
+    }
+
+    init(link: GalleryLink, title: String, cover: String, category: String,
+         pages: Int, language: String, rating: String, posted: String) {
+        self.url = link.address
         self.title = title
         self.cover = cover
         self.category = category
@@ -337,11 +342,8 @@ struct Gallery: Codable, Hashable, Identifiable, Sendable {
         self.language = language
         self.rating = rating
         self.posted = posted
-        let parts = normalized?.pathComponents.filter { $0 != "/" } ?? []
-        let parsedGid = parts.count >= 2 ? parts[1] : ""
-        let host = normalized?.host ?? Site.public.host
-        self.gid = parsedGid
-        self.key = "\(host)_\(parsedGid)"
+        self.gid = link.gid
+        self.key = "\(link.host)_\(link.gid)"
     }
 
     var categoryLabel: String {
@@ -382,10 +384,17 @@ struct Gallery: Codable, Hashable, Identifiable, Sendable {
         )
     }
 
-    var token: String {
-        guard let u = galleryAddress(url) else { return "" }
-        let parts = u.pathComponents.filter { $0 != "/" }
-        return parts.count >= 3 ? parts[2] : ""
+}
+
+extension Array where Element == Gallery {
+    /// Consecutive page turns do not change the history list or invalidate its observers.
+    func promoting(_ gallery: Gallery) -> [Gallery]? {
+        guard first != gallery else { return nil }
+        var updated: [Gallery] = []
+        updated.reserveCapacity(count + 1)
+        updated.append(gallery)
+        for other in self where other.key != gallery.key { updated.append(other) }
+        return updated
     }
 }
 
@@ -462,15 +471,15 @@ extension Array where Element == PageBoundary {
     /// Resolves the page number containing `itemIndex`, falling back to `fallbackPage`.
     func pageNumber(forItemIndex itemIndex: Int, fallback fallbackPage: Int) -> Int {
         guard !isEmpty else { return fallbackPage }
-        var resolved = first?.page ?? fallbackPage
-        for boundary in self {
-            if boundary.startIndex <= itemIndex {
-                resolved = boundary.page
-            } else {
-                break
-            }
+        // Boundaries are appended in index order. Find the last start at or before this item.
+        var low = 0
+        var high = count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if self[mid].startIndex <= itemIndex { low = mid + 1 }
+            else { high = mid }
         }
-        return resolved
+        return self[Swift.max(0, low - 1)].page
     }
 
     /// Adjusts boundary offsets after removing a single item at `removedIndex`.
@@ -800,28 +809,52 @@ private func isTenHexASCII(_ value: String) -> Bool {
     return true
 }
 
+/// One validation pass for catalog rows, detail previews and cloud actions.
+struct GalleryLink {
+    let address: String
+    let host: String
+    let gid: String
+    let token: String
+
+    init?(_ url: URL) {
+        guard url.isCatSite, let host = url.host?.lowercased() else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        guard parts.count == 3, parts[0] == "g",
+              let gid = Int64(parts[1]), gid > 0, isTenHexASCII(parts[2]) else { return nil }
+        self.host = host
+        self.gid = parts[1]
+        token = parts[2]
+        address = "https://\(host)/g/\(parts[1])/\(parts[2])/"
+    }
+
+    init(raw: String) {
+        if let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)), let link = GalleryLink(url) {
+            self = link
+        } else {
+            // Preserve unrecognized local entries, but never use them for network requests.
+            address = raw
+            host = Site.public.host
+            gid = ""
+            token = ""
+        }
+    }
+}
+
 func galleryAddress(_ raw: String) -> URL? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let url = URL(string: trimmed), url.isCatSite else { return nil }
-    let parts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
-    guard parts.count == 3,
-          parts[0] == "g",
-          let gid = Int64(parts[1]), gid > 0,
-          isTenHexASCII(parts[2]),
-          let host = url.host?.lowercased()
-    else { return nil }
-    return URL(string: "https://\(host)/g/\(parts[1])/\(parts[2])/")
+    let link = GalleryLink(raw: raw)
+    return link.gid.isEmpty ? nil : URL(string: link.address)
 }
 
 func favoriteEndpoint(for gallery: Gallery) -> URL? {
-    guard let url = galleryAddress(gallery.url) else { return nil }
+    let link = GalleryLink(raw: gallery.url)
+    guard !link.gid.isEmpty else { return nil }
     var components = URLComponents()
     components.scheme = "https"
-    components.host = url.host
+    components.host = link.host
     components.path = "/gallerypopups.php"
     components.queryItems = [
-        URLQueryItem(name: "gid", value: gallery.gid),
-        URLQueryItem(name: "t", value: gallery.token),
+        URLQueryItem(name: "gid", value: link.gid),
+        URLQueryItem(name: "t", value: link.token),
         URLQueryItem(name: "act", value: "addfav")
     ]
     return components.url

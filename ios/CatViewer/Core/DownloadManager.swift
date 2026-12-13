@@ -552,16 +552,12 @@ final class DownloadManager {
             }.value
             guard let self else { return }
             for (key, count, total) in counts {
-                let done = total > 0 && count >= total
-                var snap = self.progressByKey[key] ?? DownloadProgressSnapshot()
-                snap.completedPages = count
-                if done {
-                    snap.status = .completed
-                    snap.bytesPerSec = 0
-                } else if !snap.status.isActive {
-                    snap.status = .paused
-                }
-                self.progressByKey[key] = snap
+                // The initial scan may finish after a new task started, paused or was removed.
+                guard self.progressByKey[key] == nil, self.store.record(for: key) == records[key] else { continue }
+                self.progressByKey[key] = DownloadProgressSnapshot(
+                    status: total > 0 && count >= total ? .completed : .paused,
+                    completedPages: count
+                )
             }
             self.recomputeActiveCount()
         }
@@ -602,22 +598,22 @@ final class DownloadManager {
 
     func pause(key: String) {
         pausedByBackgroundRecords.removeValue(forKey: key)
-        activeTasks[key]?.cancel()
-        activeTasks.removeValue(forKey: key)
-        if var snap = progressByKey[key] {
-            snap.status = .paused
-            snap.bytesPerSec = 0
-            progressByKey[key] = snap
-        }
+        pauseTask(key)
         recomputeActiveCount()
         endBackgroundGraceIfIdle()
+    }
+
+    private func pauseTask(_ key: String) {
+        activeTasks.removeValue(forKey: key)?.cancel()
+        if let snap = progressByKey[key] {
+            progressByKey[key] = DownloadProgressSnapshot(status: .paused, completedPages: snap.completedPages)
+        }
     }
 
     func remove(record: DownloadRecord) {
         let key = record.gallery.key
         pausedByBackgroundRecords.removeValue(forKey: key)
-        activeTasks[key]?.cancel()
-        activeTasks.removeValue(forKey: key)
+        activeTasks.removeValue(forKey: key)?.cancel()
         progressByKey.removeValue(forKey: key)
         recomputeActiveCount()
         endBackgroundGraceIfIdle()
@@ -681,38 +677,21 @@ final class DownloadManager {
             }
         }()
 
-        // Scan existing downloaded pages off the MainActor to avoid blocking UI on large galleries.
-        var (missing, completed): ([Int], Int) = await Task.detached(priority: .utility) {
-            var missingPages: [Int] = []
-            var doneCount = 0
-            for p in 1...total {
-                let dest = storeRef.pageFileURL(gallery: gallery, page: p, quality: quality)
-                let size = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                if size > 0 {
-                    doneCount += 1
-                } else {
-                    missingPages.append(p)
-                }
+        // Cancellation is owned by pause/remove. Never clear a replacement task on late completion.
+        defer {
+            if !Task.isCancelled {
+                activeTasks.removeValue(forKey: key)
+                recomputeActiveCount()
+                endBackgroundGraceIfIdle()
             }
-            return (missingPages, doneCount)
-        }.value
-
-        if Task.isCancelled {
-            activeTasks.removeValue(forKey: key)
-            recomputeActiveCount()
-            endBackgroundGraceIfIdle()
-            return
         }
-
-        if missing.isEmpty {
-            progressByKey[key] = DownloadProgressSnapshot(status: .completed, completedPages: total, bytesPerSec: 0)
-            activeTasks.removeValue(forKey: key)
-            recomputeActiveCount()
-            endBackgroundGraceIfIdle()
-            return
-        }
-
-        progressByKey[key] = DownloadProgressSnapshot(status: .running, completedPages: completed, bytesPerSec: 0)
+        let missing = await Task.detached(priority: .utility) { storeRef.missingPages(for: record) }.value
+        guard !Task.isCancelled else { return }
+        var completed = total - missing.count
+        progressByKey[key] = DownloadProgressSnapshot(
+            status: missing.isEmpty ? .completed : .running, completedPages: completed
+        )
+        guard !missing.isEmpty else { return }
 
         var windowBytes: Int64 = 0
         var windowStart = Date()
@@ -734,77 +713,52 @@ final class DownloadManager {
             )
         }
 
-        do {
-            if let firstPage = missing.first {
-                try Task.checkCancellation()
-                let dest = store.pageFileURL(gallery: gallery, page: firstPage, quality: quality)
-                let bytes = try await repository.downloadPageTo(
-                    gallery: gallery,
-                    number: firstPage,
-                    quality: quality,
-                    target: dest,
-                    session: session,
-                    metaMinutes: prefs.metaMinutes
-                )
-                completed += 1
-                emit(completedCount: completed, addedBytes: bytes)
-                missing.removeFirst()
-            }
+        let repo = repository
+        @Sendable func fetch(_ page: Int) async throws -> Int64 {
+            try Task.checkCancellation()
+            let dest = storeRef.pageFileURL(gallery: gallery, page: page, quality: quality)
+            return try await repo.downloadPageTo(
+                gallery: gallery, number: page, quality: quality, target: dest,
+                session: session, metaMinutes: prefs.metaMinutes
+            )
+        }
 
+        var failure: DownloadTaskStatus?
+        do {
+            // Prime the image route with one page before filling the parallel worker slots.
             var iterator = missing.makeIterator()
             try await withThrowingTaskGroup(of: Int64.self) { group in
                 func enqueueNext() {
-                    guard let nextPage = iterator.next() else { return }
-                    let dest = store.pageFileURL(gallery: gallery, page: nextPage, quality: quality)
-                    group.addTask {
-                        try Task.checkCancellation()
-                        return try await self.repository.downloadPageTo(
-                            gallery: gallery, number: nextPage, quality: quality, target: dest, session: session, metaMinutes: prefs.metaMinutes
-                        )
-                    }
+                    guard let next = iterator.next() else { return }
+                    group.addTask { try await fetch(next) }
                 }
-                for _ in 0..<min(effectiveWorkers, missing.count) { enqueueNext() }
+                enqueueNext()
+                var primed = false
                 while let bytes = try await group.next() {
+                    try Task.checkCancellation()
                     completed += 1
                     emit(completedCount: completed, addedBytes: bytes)
                     if prefs.wifiOnlyDownload && !isOnWiFi {
-                        group.cancelAll()
                         throw CatError("已切换到非 Wi-Fi 网络，下载已暂停。")
+                    }
+                    if !primed {
+                        for _ in 1..<effectiveWorkers { enqueueNext() }
+                        primed = true
                     }
                     enqueueNext()
                 }
             }
-
-            if store.record(for: key) != nil {
-                let finalCount = await Task.detached(priority: .utility) {
-                    storeRef.downloadedCount(for: record)
-                }.value
-                progressByKey[key] = DownloadProgressSnapshot(
-                    status: finalCount >= total ? .completed : .paused,
-                    completedPages: finalCount,
-                    bytesPerSec: 0
-                )
-            }
         } catch {
-            if store.record(for: key) != nil {
-                let finalCount = await Task.detached(priority: .utility) {
-                    storeRef.downloadedCount(for: record)
-                }.value
-                if Task.isCancelled || error.isCancellationError {
-                    progressByKey[key] = DownloadProgressSnapshot(status: .paused, completedPages: finalCount, bytesPerSec: 0)
-                } else {
-                    progressByKey[key] = DownloadProgressSnapshot(
-                        status: .failed(error.userMessage),
-                        completedPages: finalCount,
-                        bytesPerSec: 0
-                    )
-                }
-            }
+            failure = error.isCancellationError ? .paused : .failed(error.userMessage)
         }
-
-        activeTasks.removeValue(forKey: key)
-        recomputeActiveCount()
-        endBackgroundGraceIfIdle()
+        guard !Task.isCancelled else { return }
+        let finalCount = await Task.detached(priority: .utility) {
+            storeRef.downloadedCount(for: record)
+        }.value
+        guard !Task.isCancelled, store.record(for: key) != nil else { return }
+        progressByKey[key] = DownloadProgressSnapshot(
+            status: failure ?? (finalCount >= total ? .completed : .paused), completedPages: finalCount
+        )
     }
 
     private func suspendActiveDownloadsForBackground() {
@@ -812,13 +766,7 @@ final class DownloadManager {
             if let rec = store.record(for: key) {
                 pausedByBackgroundRecords[key] = rec
             }
-            activeTasks[key]?.cancel()
-            activeTasks.removeValue(forKey: key)
-            if var snap = progressByKey[key] {
-                snap.status = .paused
-                snap.bytesPerSec = 0
-                progressByKey[key] = snap
-            }
+            pauseTask(key)
         }
         recomputeActiveCount()
         scheduleBackgroundContinuationIfNeeded()

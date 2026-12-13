@@ -31,7 +31,6 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel as CoroutineChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -303,10 +302,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 val total = gallery.pages
                 if (total <= 0) return@withLock Result.failure(workDataOf("error" to "站点没有提供画廊页数。"))
 
-                val remaining = (1..total).filterNot { page ->
-                    val file = app.downloads.page(gallery, page, record.quality)
-                    file.isFile && file.length() > 0L
-                }
+                val remaining = app.downloads.missingPages(record)
                 val initialDone = total - remaining.size
                 if (remaining.isEmpty()) {
                     setProgress(workDataOf("completed" to total, "bytesPerSec" to 0L))
@@ -373,36 +369,26 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     // Pre-warm gallery overview index once before fanning out workers.
                     readerResult { app.repository.detail(gallery, 0) }
 
-                    // Prime showKey on the first page so subsequent workers hit the fast JSON showpage API immediately.
-                    val poolPages = if (parallel > 1 && remaining.size > 1) {
-                        val firstPage = remaining.first()
-                        val bytes = downloadPageWithRetry(firstPage)
+                    suspend fun transfer(page: Int) {
+                        currentCoroutineContext().ensureActive()
+                        val bytes = downloadPageWithRetry(page)
                         currentCoroutineContext().ensureActive()
                         completedCount.incrementAndGet()
                         emitStatus(bytes)
-                        remaining.drop(1)
-                    } else {
-                        remaining
                     }
 
-                    if (poolPages.isNotEmpty()) {
-                        val queue = CoroutineChannel<Int>(CoroutineChannel.UNLIMITED)
-                        poolPages.forEach { queue.trySend(it) }
-                        queue.close()
-                        val workerCount = minOf(parallel, poolPages.size)
-                        coroutineScope {
-                            repeat(workerCount) {
-                                launch(Dispatchers.IO) {
-                                    for (page in queue) {
-                                        currentCoroutineContext().ensureActive()
-                                        if (page % 16 == 0) {
-                                            launch { app.repository.warmPageIndex(gallery, page) }
-                                        }
-                                        val bytes = downloadPageWithRetry(page)
-                                        currentCoroutineContext().ensureActive()
-                                        completedCount.incrementAndGet()
-                                        emitStatus(bytes)
-                                    }
+                    // Prime showKey once; workers share the original list without a second
+                    // unbounded queue or copying thousands of remaining page numbers.
+                    val prime = parallel > 1 && remaining.size > 1
+                    if (prime) transfer(remaining.first())
+                    val cursor = AtomicInteger(if (prime) 1 else 0)
+                    coroutineScope {
+                        repeat(minOf(parallel, remaining.size - cursor.get())) {
+                            launch {
+                                while (true) {
+                                    val page = remaining.getOrNull(cursor.getAndIncrement()) ?: break
+                                    if (page % 16 == 0) launch { app.repository.warmPageIndex(gallery, page) }
+                                    transfer(page)
                                 }
                             }
                         }

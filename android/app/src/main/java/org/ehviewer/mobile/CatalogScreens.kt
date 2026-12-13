@@ -759,7 +759,7 @@ fun ShelfScreen(
     val cloudGrid = rememberLazyGridState()
     val backdrop = rememberPagerBackdrop(prefs.continuousScroll && shelf == Shelf.Cloud)
     val scope = rememberCoroutineScope()
-    val historyCount = remember(entries) { entries.values.count { it.page > 0 } }
+    val latestResume by vm.latestResume.collectAsStateWithLifecycle()
     val cloudLivePage = rememberContinuousCatalogPage(
         gridState = cloudGrid,
         state = state,
@@ -793,7 +793,7 @@ fun ShelfScreen(
     Column(Modifier.fillMaxSize().topSafePadding()) {
         Column(Modifier.fillMaxWidth().zIndex(2f).background(MaterialTheme.colorScheme.background)) {
             ScreenTitle("书库") {
-                if (shelf == Shelf.History && historyCount > 0) {
+                if (shelf == Shelf.History && latestResume != null) {
                     GlyphButton(Icons.Outlined.DeleteOutline, "清空阅读历史", { clearConfirm = true })
                 }
                 CatalogLayoutButton(vm, prefs.compactCatalog)
@@ -1127,6 +1127,27 @@ private fun LazyGridScope.full(key: String, content: @Composable () -> Unit) {
 }
 
 @Composable
+private fun RemoveCloudButton(onRemove: () -> Unit, modifier: Modifier = Modifier, onCover: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val extra = LocalEhColors.current
+    Box(
+        modifier
+            .size(if (onCover) 26.dp else 28.dp)
+            .clip(CircleShape)
+            .background(if (onCover) extra.badgeBg else colors.surfaceContainerHigh)
+            .clickable(onClickLabel = "移出云端收藏", onClick = onRemove),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Outlined.Clear,
+            contentDescription = "移出云端收藏",
+            tint = if (onCover) extra.badgeInk else colors.onSurfaceVariant,
+            modifier = Modifier.size(if (onCover) 14.dp else 16.dp)
+        )
+    }
+}
+
+@Composable
 private fun CompactGalleryCard(
     gallery: Gallery,
     page: Int,
@@ -1165,21 +1186,7 @@ private fun CompactGalleryCard(
                         modifier = Modifier.weight(1f)
                     )
                     if (onRemove != null) {
-                        Box(
-                            Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(colors.surfaceContainerHigh)
-                                .clickable(onClickLabel = "移出云端收藏", onClick = onRemove),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Outlined.Clear,
-                                contentDescription = "移出云端收藏",
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                        RemoveCloudButton(onRemove)
                     }
                 }
                 GalleryMetaPills(gallery)
@@ -1254,23 +1261,7 @@ private fun GalleryCell(
                 }
             }
             if (onRemove != null) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(LocalEhColors.current.badgeBg)
-                        .clickable(onClickLabel = "移出云端收藏", onClick = onRemove),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Outlined.Clear,
-                        contentDescription = "移出云端收藏",
-                        tint = LocalEhColors.current.badgeInk,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
+                RemoveCloudButton(onRemove, Modifier.align(Alignment.TopEnd).padding(6.dp), onCover = true)
             }
             if (gallery.pages > 0) {
                 CoverBadge("${gallery.pages} 页")

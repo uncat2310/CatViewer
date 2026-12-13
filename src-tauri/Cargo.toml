@@ -1,6 +1,6 @@
 [package]
 name = "catviewer-desktop"
-version = "2.1.15"
+version = "2.1.16"
 edition = "2024"
 license = "GPL-3.0-only"
 build = "build.rs"
@@ -9,6 +9,7 @@ build = "build.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+crc32fast = "1"
 tauri = { version = "2", features = [] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "system-proxy", "gzip", "brotli", "deflate", "json", "socks", "charset"] }
 scraper = "0.27"

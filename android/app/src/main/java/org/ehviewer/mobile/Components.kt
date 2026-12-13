@@ -711,10 +711,6 @@ fun ReaderToggleRows(prefs: Preferences, store: PreferencesStore) {
         InsetDivider()
     }
     SettingsSwitch("音量键翻页", prefs.volumeKeyFlip) { on -> store.update { it.copy(volumeKeyFlip = on) } }
-    InsetDivider()
-    SettingsSwitch("隐藏控制栏时显示页码", prefs.showReaderStatus, "轻点右下角页码可跳页") { on ->
-        store.update { it.copy(showReaderStatus = on) }
-    }
 }
 
 @Composable

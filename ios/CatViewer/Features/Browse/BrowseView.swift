@@ -365,7 +365,7 @@ struct ScopedSearchView: View {
         }
     }
 
-    private func load(url: URL, page: Int, fresh: Bool) async {
+    private func beginLoading() -> Int {
         prefetchTask?.cancel()
         prefetchTask = nil
         appendTask?.cancel()
@@ -373,8 +373,12 @@ struct ScopedSearchView: View {
         appendingMore = false
         appendError = nil
         loadGeneration &+= 1
-        let gen = loadGeneration
         result = LoadState(value: result.value, busy: true)
+        return loadGeneration
+    }
+
+    private func load(url: URL, page: Int, fresh: Bool) async {
+        let gen = beginLoading()
         do {
             let catalog = try await appState.repository.catalog(
                 url: url,
@@ -410,36 +414,13 @@ struct ScopedSearchView: View {
             return
         }
 
-        prefetchTask?.cancel()
-        prefetchTask = nil
-        appendTask?.cancel()
-        appendTask = nil
-        appendingMore = false
-        appendError = nil
-        loadGeneration &+= 1
-        let gen = loadGeneration
-        result = LoadState(value: result.value, busy: true)
+        let gen = beginLoading()
 
         do {
-            var cursor = try await appState.repository.catalog(
-                url: pages[knownStart] ?? baseRequest.url(),
-                session: appState.session,
-                metaMinutes: appState.preferences.metaMinutes
+            let (cursor, foundPages) = try await appState.catalogPath(
+                request: baseRequest, pages: pages, from: knownStart, to: targetPage,
+                isCurrent: { gen == loadGeneration }
             )
-            var foundPages = pages
-            for idx in (knownStart + 1)...targetPage {
-                try Task.checkCancellation()
-                guard gen == loadGeneration else { return }
-                guard let nextURL = cursor.next else {
-                    throw CatError("第 \(targetPage) 页超出列表范围。")
-                }
-                cursor = try await appState.repository.catalog(
-                    url: nextURL,
-                    session: appState.session,
-                    metaMinutes: appState.preferences.metaMinutes
-                )
-                foundPages[idx] = cursor.url
-            }
             guard gen == loadGeneration else { return }
             appState.imageCache.prewarmCovers(cursor.galleries, network: appState.network, session: appState.session, maxPixelSize: 520)
             pages = foundPages
@@ -467,8 +448,7 @@ struct ScopedSearchView: View {
         let gen = loadGeneration
         let expectedBaseURL = catalog.url
         let expectedNextURL = nextURL
-        let lastLoadedPage = pageStarts.last?.page ?? pageIndex
-        let nextPageNumber = lastLoadedPage > 0 ? lastLoadedPage + 1 : 0
+        let nextPageNumber = nextLoadingPage
 
         appendingMore = true
         appendError = nil
@@ -520,20 +500,6 @@ struct ScopedSearchView: View {
 
     private func schedulePrefetch(nextURL: URL?) {
         prefetchTask?.cancel()
-        prefetchTask = nil
-        guard let nextURL else { return }
-        let activeSession = appState.session
-        let metaMinutes = appState.preferences.metaMinutes
-        prefetchTask = Task {
-            try? await Task.sleep(for: .milliseconds(320))
-            guard !Task.isCancelled else { return }
-            if let nextCat = await appState.repository.prefetchCatalog(
-                url: nextURL,
-                session: activeSession,
-                metaMinutes: metaMinutes
-            ), !Task.isCancelled {
-                appState.imageCache.prewarmCovers(nextCat.galleries, network: appState.network, session: activeSession, limit: 16, maxPixelSize: 520)
-            }
-        }
+        prefetchTask = appState.prefetchPages(nextURL, delay: .milliseconds(320), coverLimits: [16])
     }
 }

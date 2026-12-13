@@ -251,25 +251,20 @@ pub fn image_url(url: &Url) -> bool {
         .any(matches_suffix)
 }
 
-fn parts(url: &Url) -> Vec<&str> {
-    url.path().trim_matches('/').split('/').collect()
-}
-
 fn is_hex_token(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 32
         && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub fn parse_gallery_id_token(url: &Url) -> Option<(u64, String)> {
-    let path = parts(url);
-    match path.as_slice() {
-        ["g", id, key] if is_hex_token(key) => {
-            let gid = id.parse::<u64>().ok().filter(|&n| n > 0)?;
-            Some((gid, (*key).to_string()))
-        }
-        _ => None,
-    }
+pub fn parse_gallery_id_token(url: &Url) -> Option<(u64, &str)> {
+    let (id, key) = url
+        .path()
+        .trim_matches('/')
+        .strip_prefix("g/")?
+        .split_once('/')?;
+    let gid = id.parse::<u64>().ok()?;
+    (gid > 0 && is_hex_token(key)).then_some((gid, key))
 }
 
 pub fn gallery_url(mut url: Url) -> Option<Url> {
@@ -283,15 +278,15 @@ pub fn gallery_url(mut url: Url) -> Option<Url> {
     Some(url)
 }
 
-pub fn parse_page_url(url: &Url, base: &Url) -> Option<(usize, String)> {
+fn parse_page_url(url: &Url, base: &Url, base_gid: u64) -> Option<(usize, String)> {
     if !site_url(url) || url.host_str() != base.host_str() {
         return None;
     }
-    let (base_gid, _) = parse_gallery_id_token(base)?;
-    let path = parts(url);
-    let ["s", ptoken, id_page] = path.as_slice() else {
-        return None;
-    };
+    let (ptoken, id_page) = url
+        .path()
+        .trim_matches('/')
+        .strip_prefix("s/")?
+        .split_once('/')?;
     if !is_hex_token(ptoken) {
         return None;
     }
@@ -300,7 +295,7 @@ pub fn parse_page_url(url: &Url, base: &Url) -> Option<(usize, String)> {
         return None;
     }
     let page = index.parse::<usize>().ok().filter(|&n| n > 0)?;
-    Some((page, (*ptoken).to_string()))
+    Some((page, ptoken.to_string()))
 }
 
 pub fn make_page_url(base: &Url, gid: u64, page: usize, ptoken: &str) -> Url {
@@ -324,11 +319,14 @@ macro_rules! re {
 }
 
 fn clean_text(element: ElementRef) -> String {
-    element
-        .text()
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut text = String::new();
+    for word in element.text().flat_map(str::split_whitespace) {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(word);
+    }
+    text
 }
 
 fn text(root: ElementRef, selector: &Selector) -> String {
@@ -443,7 +441,7 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             continue;
         }
         let cover = card
-            .select(sel!(".glthumb img, .gl3t img, .gl1e img, img"))
+            .select(sel!("img"))
             .find_map(|el| image_element(base, el));
 
         let category = text(card, sel!(".cn, .cs"));
@@ -503,12 +501,15 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             if tags.len() < 12 {
                 tags.push(full);
             }
+            if tags.len() == 12 && !language.is_empty() {
+                break;
+            }
         }
 
         galleries.push(Gallery {
+            token: token.to_owned(),
             url: url.into(),
             gid,
-            token,
             title,
             cover,
             category,
@@ -830,41 +831,33 @@ fn parse_sprite_style(base: &Url, style: &str) -> SpriteStyle {
 
 pub fn parse_previews(root: ElementRef, base: &Url) -> BTreeMap<usize, PreviewItem> {
     let mut map = BTreeMap::new();
+    let Some((gid, _)) = parse_gallery_id_token(base) else {
+        return map;
+    };
     for a in root.select(sel!("#gdt a[href]")) {
         let Some(href) = a.attr("href") else { continue };
         let Ok(url) = base.join(href) else { continue };
-        let Some((page, ptoken)) = parse_page_url(&url, base) else {
+        let Some((page, ptoken)) = parse_page_url(&url, base, gid) else {
             continue;
         };
 
-        // Case 1: New 2024+ / normal sprite preview: <a><div style="width:...;height:...;background:transparent url(...) -Xpx -Ypx no-repeat"></div></a>
-        let mut thumb_url = None;
-        let mut sprite_x = None;
-        let mut sprite_y = None;
-        let mut width = None;
-        let mut height = None;
-
-        if let Some(div) = a.select(sel!("div[style*='url(']")).next() {
-            if let Some(style) = div.attr("style") {
-                let (u, x, y, w, h) = parse_sprite_style(base, style);
-                thumb_url = u;
-                sprite_x = x;
-                sprite_y = y;
-                width = w;
-                height = h;
-            }
+        // Prefer the embedded sprite, then a standalone image, then legacy parent styles.
+        let (thumb_url, sprite_x, sprite_y, width, height) = if let Some(style) = a
+            .select(sel!("div[style*='url(']"))
+            .next()
+            .and_then(|div| div.attr("style"))
+        {
+            parse_sprite_style(base, style)
         } else if let Some(img) = a.select(sel!("img")).next() {
-            thumb_url = image_element(base, img);
-        } else if let Some(parent) = a.parent().and_then(ElementRef::wrap)
-            && let Some(style) = parent.attr("style")
-                && style.contains("url(") {
-                    let (u, x, y, w, h) = parse_sprite_style(base, style);
-                    thumb_url = u;
-                    sprite_x = x;
-                    sprite_y = y;
-                    width = w;
-                    height = h;
-                }
+            (image_element(base, img), None, None, None, None)
+        } else {
+            a.parent()
+                .and_then(ElementRef::wrap)
+                .and_then(|parent| parent.attr("style"))
+                .filter(|style| style.contains("url("))
+                .map(|style| parse_sprite_style(base, style))
+                .unwrap_or_default()
+        };
 
         map.insert(
             page,
@@ -906,14 +899,14 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
     let mut favorited_count = String::new();
 
     for row in root.select(sel!("#gdd tr")) {
-        let cells: Vec<_> = row.select(sel!("td")).map(clean_text).collect();
-        let [label, value] = cells.as_slice() else {
+        let mut cells = row.select(sel!("td")).map(clean_text);
+        let (Some(label), Some(value), None) = (cells.next(), cells.next(), cells.next()) else {
             continue;
         };
         match label.trim_end_matches(':') {
-            "Posted" => posted = value.clone(),
-            "Language" => language = value.clone(),
-            "File Size" => file_size = value.clone(),
+            "Posted" => posted = value,
+            "Language" => language = value,
+            "File Size" => file_size = value,
             "Length" => {
                 total = value
                     .split_whitespace()
@@ -923,7 +916,7 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
                     .parse()
                     .unwrap_or(0);
             }
-            "Favorited" => favorited_count = value.clone(),
+            "Favorited" => favorited_count = value,
             _ => {}
         }
     }
@@ -1035,7 +1028,7 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
         gallery: Gallery {
             url: base.clone().into(),
             gid,
-            token,
+            token: token.to_owned(),
             title,
             cover,
             category,

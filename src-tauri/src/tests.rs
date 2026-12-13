@@ -302,6 +302,9 @@ fn library_history_removal_preserves_favorites() {
     assert_eq!(remaining[0].gallery.gid, 101);
     assert!(remaining[0].favorite);
     assert_eq!(remaining[0].page, 0);
+    let reopened = Library::open(tmp.path().join("library.json")).unwrap();
+    assert_eq!(reopened.list().unwrap().len(), 1);
+    assert_eq!(reopened.get(&g1.url).unwrap().page, 0);
 }
 
 #[test]
@@ -1012,4 +1015,26 @@ fn cloud_sort_survives_folder_search_and_pagination() {
             format!("https://exhentai.org/favorites.php?next=20&inline_set={order}")
         );
     }
+}
+
+#[test]
+fn zip_crc_matches_standard_test_vector_in_both_headers() {
+    let mut zip = Vec::new();
+    crate::export::write_zip_entries(&mut zip, &[("test", b"123456789")]).unwrap();
+    let checksum = 0xcbf43926u32.to_le_bytes();
+    assert_eq!(&zip[14..18], checksum);
+    let central = 30 + "test".len() + 9;
+    assert_eq!(&zip[central + 16..central + 20], checksum);
+}
+
+#[test]
+fn sync_form_fields_override_only_matching_query_fields() {
+    let (token, cookie) = crate::auth::extract_sync_token_and_cookie(
+        "POST",
+        "/sync?token=abc&cookie=old",
+        &Default::default(),
+        b"c=new%3Dvalue",
+    );
+    assert_eq!(token, "abc");
+    assert_eq!(cookie, "new=value");
 }

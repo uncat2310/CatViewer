@@ -224,19 +224,10 @@ async fn fetch_catalog_url(
     bypass: bool,
     prewarm_covers: bool,
 ) -> Result<Catalog, String> {
-    let parsed = fetch_and_parse_catalog(&state.network, &state.cache, base.clone(), bypass).await?;
-
+    let parsed = fetch_and_parse_catalog(&state.network, &state.cache, base, bypass).await?;
     if prewarm_covers {
-        let cover_urls: Vec<String> = parsed
-            .galleries
-            .iter()
-            .filter_map(|g| g.cover.clone())
-            .collect();
-        state
-            .cache
-            .prewarm_thumbs(cover_urls, Some(base.to_string()));
+        state.cache.prewarm_covers(&parsed, usize::MAX);
     }
-
     Ok(parsed)
 }
 
@@ -298,23 +289,14 @@ async fn catalog(
             if prefetch_gen.load(std::sync::atomic::Ordering::SeqCst) != prefetch_seq {
                 return;
             }
-            let Ok(parsed_next) =
-                fetch_and_parse_catalog(&network, &cache, next_url.clone(), false).await
+            let Ok(parsed_next) = fetch_and_parse_catalog(&network, &cache, next_url, false).await
             else {
                 return;
             };
             if prefetch_gen.load(std::sync::atomic::Ordering::SeqCst) != prefetch_seq {
                 return;
             }
-            let cover_urls: Vec<String> = parsed_next
-                .galleries
-                .iter()
-                .take(16)
-                .filter_map(|g| g.cover.clone())
-                .collect();
-            if !cover_urls.is_empty() {
-                cache.prewarm_thumbs(cover_urls, Some(next_url.to_string()));
-            }
+            cache.prewarm_covers(&parsed_next, 16);
         });
     }
 
@@ -385,10 +367,10 @@ async fn catalog_jump(
 
         let mut cur_page = start_pg;
         let mut discovered = vec![(cur_page, current_url.to_string())];
-        let mut current_cat = fetch_catalog_url(&state, current_url, false, diff == 0).await?;
+        let mut current_cat = fetch_catalog_url(&state, current_url, false, false).await?;
 
         let going_forward = target > cur_page;
-        for step in 0..diff {
+        for _ in 0..diff {
             let next_str = if going_forward {
                 current_cat.next.clone()
             } else {
@@ -410,19 +392,10 @@ async fn catalog_jump(
                 cur_page.saturating_sub(1).max(1)
             };
             discovered.push((cur_page, next_url.to_string()));
-            let is_final = step + 1 == diff;
-            current_cat = fetch_catalog_url(&state, next_url, false, is_final).await?;
+            current_cat = fetch_catalog_url(&state, next_url, false, false).await?;
         }
-
-        // Ensure covers on the landing page are prewarmed even if we hit the end early
-        let cover_urls: Vec<String> = current_cat
-            .galleries
-            .iter()
-            .filter_map(|g| g.cover.clone())
-            .collect();
-        state
-            .cache
-            .prewarm_thumbs(cover_urls, Some(current_cat.current_url.clone()));
+        // Prewarm the landing page exactly once, even if the site has no further cursor.
+        state.cache.prewarm_covers(&current_cat, usize::MAX);
 
         return Ok(CatalogJumpResult {
             actual_page: cur_page,
@@ -490,19 +463,14 @@ async fn load_detail_inner(
         .clone()?
     };
 
-    // Immediately pre-warm cover + all unique detail preview sprites/thumbnails in Rust over HTTP/2!
-    let mut thumb_urls = Vec::with_capacity(parsed.previews.len() + 1);
-    if let Some(cov) = &parsed.gallery.cover {
-        thumb_urls.push(cov.clone());
-    }
-    for item in parsed.previews.values() {
-        if let Some(tu) = &item.thumb_url {
-            thumb_urls.push(tu.clone());
-        }
-    }
-    state
-        .cache
-        .prewarm_thumbs(thumb_urls, Some(parsed.gallery.url.clone()));
+    let previews = parsed
+        .previews
+        .values()
+        .filter_map(|p| p.thumb_url.as_deref());
+    state.cache.prewarm_thumbs(
+        parsed.gallery.cover.as_deref().into_iter().chain(previews),
+        &parsed.gallery.url,
+    );
 
     if prewarm_pages && overview_page == 0 && parsed.total > 0 {
         let resume_page = state
@@ -1040,12 +1008,9 @@ fn save_settings(
 #[tauri::command]
 async fn prune_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
     let cache = state.cache.clone();
-    tokio::task::spawn_blocking(move || {
-        cache.prune_disk_cache_if_needed();
-        cache.stats()
-    })
-    .await
-    .map_err(|e| format!("清理缓存任务异常：{e}"))
+    tokio::task::spawn_blocking(move || cache.prune_disk_cache_if_needed())
+        .await
+        .map_err(|e| format!("清理缓存任务异常：{e}"))
 }
 
 #[tauri::command]

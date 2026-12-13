@@ -13,6 +13,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -136,14 +138,8 @@ class GalleryRepository(
             catalogMemory.get(memKey)?.let { cached ->
                 if (cached.expires > nowMono) return cached.value
             }
-            inflightCatalogs[memKey]?.let { existing ->
-                return existing.await()
-            }
         }
-        val deferred = CompletableDeferred<Catalog>()
-        val joined = if (!fresh) inflightCatalogs.putIfAbsent(memKey, deferred) else null
-        if (joined != null) return joined.await()
-        return try {
+        suspend fun fetch(): Catalog {
             val result = withContext(Dispatchers.IO) {
                 if (!fresh) {
                     readCatalogSnapshot(scopeKey, url)?.takeIf(CatalogSnapshot::fresh)?.catalog?.let {
@@ -165,25 +161,12 @@ class GalleryRepository(
                 val ttlMs = maxOf(preferences.state.value.metaMinutes, 1) * 60_000L
                 catalogMemory.put(memKey, TimedCatalog(result, SystemClock.elapsedRealtime() + ttlMs))
             }
-            deferred.complete(result)
-            result
-        } catch (t: Throwable) {
-            deferred.completeExceptionally(t)
-            throw t
-        } finally {
-            inflightCatalogs.remove(memKey, deferred)
+            return result
         }
+        return if (fresh) fetch() else inflightCatalogs.joinOrFetch(memKey, ::fetch)
     }
 
-    /** Quietly prefetches a catalog URL into RAM + disk cache if not already fresh or in-flight. */
-    suspend fun prefetchCatalog(url: HttpUrl): Catalog? {
-        val session = sessions.awaitReady()
-        val memKey = "${session.cacheKey}|$url"
-        catalogMemory.get(memKey)?.let { cached ->
-            if (cached.expires > SystemClock.elapsedRealtime()) return cached.value
-        }
-        return runCatching { catalog(url, fresh = false) }.getOrNull()
-    }
+    suspend fun prefetchCatalog(url: HttpUrl): Catalog? = readerResult { catalog(url) }.getOrNull()
 
     private fun writeSnapshotFile(target: File, field: String, savedAt: Long, data: JSONObject) {
         val payload = JSONObject().put("savedAt", savedAt).put(field, data).toString()
@@ -753,13 +736,21 @@ class GalleryRepository(
     }
 
     private fun trimOffHotPath() {
-        val files = listOf(metadata, snapshots, pictures).flatMap { it.listFiles().orEmpty().asList() }
-            .filter { it.extension == "html" || it.extension == "json" || it.extension == "image" }
+        val files = buildList {
+            for (dir in listOf(metadata, snapshots, pictures)) {
+                dir.listFiles()?.filterTo(this) { file ->
+                    when (file.extension) {
+                        "html", "json", "image" -> true
+                        else -> false
+                    }
+                }
+            }
+        }
         val ceiling = preferences.state.value.cacheMb * 1024L * 1024L
         var bytes = files.sumOf(File::length)
         if (bytes <= ceiling) return
-        files.sortedBy { recentReads.get(it.path) ?: it.lastModified() }.forEach { file ->
-            if (bytes <= ceiling) return@forEach
+        for ((file, _) in evictionOrder(files, recentReads.snapshot())) {
+            if (bytes <= ceiling) break
             val size = file.length()
             if (file.delete()) bytes -= size
         }
@@ -768,6 +759,35 @@ class GalleryRepository(
     private fun openOutput(uri: Uri): OutputStream =
         context.contentResolver.openOutputStream(uri, "wt") ?: throw ReaderFailure("无法打开保存位置。")
 }
+
+// A user request that joined a cancelled prefetch still needs the catalog.
+// Retry ownership only while this caller is alive, never on HTTP or parser failures.
+internal suspend fun <T> ConcurrentHashMap<String, CompletableDeferred<T>>.joinOrFetch(
+    key: String, fetch: suspend () -> T
+): T {
+    val pending = CompletableDeferred<T>()
+    while (true) {
+        val active = putIfAbsent(key, pending) ?: break
+        try {
+            return active.await()
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            remove(key, active)
+        }
+    }
+    return try {
+        fetch().also { pending.complete(it) }
+    } catch (error: Throwable) {
+        pending.completeExceptionally(error)
+        throw error
+    } finally {
+        remove(key, pending)
+    }
+}
+
+// Freeze recency before sorting: a comparator must not query the filesystem or a mutable LRU.
+internal fun evictionOrder(files: List<File>, reads: Map<String, Long>): List<Pair<File, Long>> =
+    files.map { it to (reads[it.path] ?: it.lastModified()) }.sortedBy { it.second }
 
 internal fun stripe(key: String, size: Int): Int = (key.hashCode() and Int.MAX_VALUE) % size
 

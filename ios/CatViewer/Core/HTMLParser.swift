@@ -35,16 +35,14 @@ enum HTMLParser {
         var galleries: [Gallery] = []
         galleries.reserveCapacity(rawItems.count)
         for item in rawItems {
-            var foundAnchor: HTMLNode?
-            var foundURL: URL?
-            _ = item.first { node in
+            var foundURL: GalleryLink?
+            let foundAnchor = item.first { node in
                 guard node.tag == "a" else { return false }
                 let href = node.attr("href")
                 guard !href.isEmpty,
                       let resolved = resolve(href, relativeTo: base),
-                      let normalized = galleryAddress(resolved.absoluteString)
+                      let normalized = GalleryLink(resolved)
                 else { return false }
-                foundAnchor = node
                 foundURL = normalized
                 return true
             }
@@ -73,7 +71,7 @@ enum HTMLParser {
             let posted = item.first { $0.id.hasPrefix("posted_") }?.text ?? ""
 
             let gallery = Gallery(
-                url: normalizedURL.absoluteString,
+                link: normalizedURL,
                 title: title,
                 cover: cover,
                 category: category,
@@ -173,7 +171,7 @@ enum HTMLParser {
 
     static func detail(base: URL, html: String) throws -> GalleryDetail {
         let doc = HTMLDocument.parse(html)
-        guard let address = galleryAddress(base.absoluteString) else {
+        guard let address = GalleryLink(base) else {
             throw CatError("画廊链接无效。")
         }
         let title = doc.byId("gn")?.text ?? ""
@@ -192,7 +190,7 @@ enum HTMLParser {
             }
         }
 
-        let previews = parsePreviews(base: base, doc: doc)
+        let previews = parsePreviews(base: base, gid: address.gid, doc: doc)
         var cover = ""
         if let gd1 = doc.byId("gd1") {
             for styled in gd1.all(where: { $0.hasAttr("style") }) {
@@ -274,7 +272,7 @@ enum HTMLParser {
         let rating = Double(ratingRaw) != nil ? ratingRaw : ""
 
         let gallery = Gallery(
-            url: address.absoluteString,
+            link: address,
             title: title,
             cover: cover,
             category: category,
@@ -399,7 +397,7 @@ enum HTMLParser {
 
     static func favoriteOptions(html: String) throws -> FavoriteOptions {
         let doc = HTMLDocument.parse(html)
-        let inputs = doc.all(tag: "input").filter { $0.attr("name") == "favcat" }
+        let inputs = doc.all(tag: "input")
         let labels = doc.all(tag: "label")
 
         var seenSlots = Set<Int>()
@@ -407,7 +405,7 @@ enum HTMLParser {
         var checkedSlot: Int?
         var hasFavdel = false
 
-        for input in inputs {
+        for input in inputs where input.attr("name") == "favcat" {
             let val = input.attr("value")
             if val.caseInsensitiveCompare("favdel") == .orderedSame {
                 hasFavdel = true
@@ -436,7 +434,7 @@ enum HTMLParser {
             throw CatError("站点没有返回可识别的云端收藏夹，请稍后重试。")
         }
 
-        let applyValue = doc.all(tag: "input").first { $0.attr("name") == "apply" }?.attr("value") ?? ""
+        let applyValue = inputs.first { $0.attr("name") == "apply" }?.attr("value") ?? ""
         let isFavorited = hasFavdel || applyValue.caseInsensitiveCompare("Apply Changes") == .orderedSame
         guard !isFavorited || checkedSlot != nil else {
             throw CatError("无法确认当前收藏分类，请稍后重试。")
@@ -536,11 +534,7 @@ enum HTMLParser {
         return trusted ? url.absoluteString : nil
     }
 
-    private static func parsePreviews(base: URL, doc: HTMLNode) -> [Int: GalleryPreview] {
-        guard let normalized = galleryAddress(base.absoluteString) else { return [:] }
-        let gParts = normalized.pathComponents.filter { $0 != "/" }
-        guard gParts.count >= 2 else { return [:] }
-        let gid = gParts[1]
+    private static func parsePreviews(base: URL, gid: String, doc: HTMLNode) -> [Int: GalleryPreview] {
         guard let gdt = doc.byId("gdt") else { return [:] }
 
         var result: [Int: GalleryPreview] = [:]

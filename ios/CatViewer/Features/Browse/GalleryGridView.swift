@@ -257,17 +257,7 @@ private struct CompactGalleryRow: View {
                     .padding(.trailing, reserveTrailingSpace ? 30 : 0)
 
                 HStack(spacing: 6) {
-                    if !gallery.categoryLabel.isEmpty {
-                        StatusPill(
-                            text: gallery.categoryLabel,
-                            background: CatTheme.surfaceSecondary,
-                            foreground: CatTheme.inkPrimary,
-                            leadingDot: CatTheme.categoryColor(gallery.category)
-                        )
-                    }
-                    if !gallery.languageLabel.isEmpty {
-                        StatusPill(text: gallery.languageLabel)
-                    }
+                    gallery.metadataPills
                     if isOffline {
                         StatusPill(text: "已离线", background: CatTheme.successSoft, foreground: CatTheme.success)
                     }
@@ -284,12 +274,7 @@ private struct CompactGalleryRow: View {
                             .foregroundStyle(CatTheme.accent)
                     }
                     Spacer(minLength: 4)
-                    if !gallery.posted.isEmpty {
-                        Text(String(gallery.posted.prefix(16)))
-                            .font(.caption2)
-                            .monospacedDigit()
-                            .foregroundStyle(CatTheme.inkSecondary)
-                    }
+                    gallery.postedLabel
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
@@ -341,5 +326,30 @@ private struct SkeletonGalleryCard: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+extension Gallery {
+    @MainActor @ViewBuilder var metadataPills: some View {
+        if !categoryLabel.isEmpty {
+            StatusPill(
+                text: categoryLabel,
+                background: CatTheme.surfaceSecondary,
+                foreground: CatTheme.inkPrimary,
+                leadingDot: CatTheme.categoryColor(category)
+            )
+        }
+        if !languageLabel.isEmpty {
+            StatusPill(text: languageLabel)
+        }
+    }
+
+    @MainActor @ViewBuilder var postedLabel: some View {
+        if !posted.isEmpty {
+            Text(String(posted.prefix(16)))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(CatTheme.inkSecondary)
+        }
     }
 }

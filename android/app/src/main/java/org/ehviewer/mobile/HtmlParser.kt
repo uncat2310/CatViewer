@@ -6,6 +6,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
+import org.jsoup.select.QueryParser
 
 object HtmlParser {
     private val pageCount = Regex("""([\d,]+)\s+pages?\b""", RegexOption.IGNORE_CASE)
@@ -40,24 +41,33 @@ object HtmlParser {
 
     fun catalog(base: HttpUrl, html: String): Catalog {
         val doc = Jsoup.parse(html)
+        // Parse each repeated selector once per document, never sharing evaluator state across requests.
+        val anchors = QueryParser.parse("a[href]")
+        val titles = QueryParser.parse(".glink")
+        val tags = QueryParser.parse(".gt, .gtl")
+        val images = QueryParser.parse("img")
+        val categories = QueryParser.parse(".cn, .cs")
+        val ratings = QueryParser.parse(".ir")
+        val posted = QueryParser.parse("[id^=posted_]")
         val galleries = doc.select(".itg tr, .itg .gl1t, .itg .gl1e, .itg .gl1m").mapNotNull { item ->
-            val anchor = item.select("a[href]").firstNotNullOfOrNull { a ->
-                galleryAddress(base.resolve(a.attr("href"))?.toString().orEmpty())?.let { a to it }
+            val anchor = item.select(anchors).firstNotNullOfOrNull { a ->
+                base.resolve(a.attr("href"))?.let(::galleryAddress)?.let { a to it }
             } ?: return@mapNotNull null
-            val title = item.selectedText(".glink").ifBlank { anchor.first.text() }
+            val title = item.selectFirst(titles)?.text().orEmpty().ifBlank { anchor.first.text() }
             if (title.isBlank()) return@mapNotNull null
-            val language = item.select(".gt, .gtl").map { it.attr("title").ifBlank(it::text) }
-                .firstOrNull { it.startsWith("language:") && it !in ignoredLanguageTags }
-                ?.substringAfter(':').orEmpty()
+            val language = item.select(tags).firstNotNullOfOrNull { tag ->
+                tag.attr("title").ifBlank(tag::text)
+                    .takeIf { it.startsWith("language:") && it !in ignoredLanguageTags }
+            }?.substringAfter(':').orEmpty()
             Gallery(
                 url = anchor.second.toString(),
                 title = title,
-                cover = item.select("img").firstNotNullOfOrNull { imageUrl(base, it) }.orEmpty(),
-                category = item.selectedText(".cn, .cs"),
+                cover = item.select(images).firstNotNullOfOrNull { imageUrl(base, it) }.orEmpty(),
+                category = item.selectFirst(categories)?.text().orEmpty(),
                 pages = pages(item.text()),
                 language = language,
-                rating = rating(item.selectFirst(".ir")?.attr("style").orEmpty()),
-                posted = item.selectedText("[id^=posted_]"),
+                rating = rating(item.selectFirst(ratings)?.attr("style").orEmpty()),
+                posted = item.selectFirst(posted)?.text().orEmpty(),
                 id = anchor.second.pathSegments[1]
             )
         }.distinctBy(Gallery::key)
@@ -96,7 +106,7 @@ object HtmlParser {
 
     fun detail(base: HttpUrl, html: String): Detail {
         val doc = Jsoup.parse(html)
-        val address = galleryAddress(base.toString()) ?: throw ReaderFailure("画廊链接无效。")
+        val address = galleryAddress(base) ?: throw ReaderFailure("画廊链接无效。")
         val title = doc.selectedText("#gn")
         if (title.isBlank()) throw pageFailure(base, doc, "找不到画廊，链接可能已失效。")
         val info = doc.select("#gdd tr").mapNotNull { row ->

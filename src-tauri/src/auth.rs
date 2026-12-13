@@ -199,18 +199,22 @@ pub(crate) fn extract_sync_token_and_cookie(
     let mut token = String::new();
     let mut cookie = String::new();
 
-    // 1. Always check query string first (works for GET /sync?token=...&c=...)
-    if let Some(q) = target.split_once('?').map(|(_, q)| q) {
-        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
-            match k.as_ref() {
-                "token" => token = v.into_owned(),
-                "cookie" | "c" => cookie = v.into_owned(),
+    let mut apply_form = |bytes: &[u8]| {
+        for (key, value) in url::form_urlencoded::parse(bytes) {
+            match key.as_ref() {
+                "token" => token = value.into_owned(),
+                "cookie" | "c" => cookie = value.into_owned(),
                 _ => {}
             }
         }
+    };
+
+    // Query values are defaults, fields supplied in a POST body take precedence.
+    if let Some((_, query)) = target.split_once('?') {
+        apply_form(query.as_bytes());
     }
 
-    // 2. Check POST body (supports text/plain "TOKEN\nCOOKIE", JSON, and form-urlencoded)
+    // Check POST body (supports text/plain "TOKEN\nCOOKIE", JSON, and form-urlencoded)
     if method == "POST" && !body.is_empty() {
         let ct = headers
             .get("content-type")
@@ -237,13 +241,7 @@ pub(crate) fn extract_sync_token_and_cookie(
                 cookie = rest.trim().to_string();
             }
         } else {
-            for (k, v) in url::form_urlencoded::parse(body) {
-                match k.as_ref() {
-                    "token" => token = v.into_owned(),
-                    "cookie" | "c" => cookie = v.into_owned(),
-                    _ => {}
-                }
-            }
+            apply_form(body);
         }
     }
 

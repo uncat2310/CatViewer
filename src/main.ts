@@ -14,7 +14,6 @@ import {
   type CloudFavSlot,
   type Detail,
   type DownloadItem,
-  type Entry,
   type Gallery,
   type ImageQuotaInfo,
   type PreviewItem,
@@ -25,9 +24,10 @@ import {
   type UpdateProgressEvent,
   type View,
 } from './types';
+import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '2.1.15';
+const APP_VERSION = '2.1.16';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -140,13 +140,15 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+const categories = new Map(EH_CATEGORIES.map(c => [c.key.toLowerCase(), c]));
+
 function catColor(category: string): string {
-  const found = EH_CATEGORIES.find((c) => c.key.toLowerCase() === category.toLowerCase());
+  const found = categories.get(category.toLowerCase());
   return found?.color ?? '#8e8e93';
 }
 
 function catLabel(category: string): string {
-  const found = EH_CATEGORIES.find((c) => c.key.toLowerCase() === category.toLowerCase());
+  const found = categories.get(category.toLowerCase());
   return found ? found.label : category || '画廊';
 }
 
@@ -319,8 +321,8 @@ function clearSkeletonTimer() {
   }
 }
 
-let entries = new Map<string, Entry>();
-let downloads = new Map<number, DownloadItem>();
+const entries = new LibraryIndex();
+const downloads = new DownloadIndex();
 let requestSeq = 0;
 let savedScroll = 0;
 
@@ -330,10 +332,21 @@ let readerHudHidden = false;
 let readerFullscreen = false;
 let readerCachedCount = 0;
 let readerReturnView: 'detail' | 'downloads' | 'list' = 'detail';
-let readerCacheTimer: number | null = null;
+let cancelCachePoll: (() => void) | null = null;
 let webtoonObserver: IntersectionObserver | null = null;
 let webtoonScrollCleanup: (() => void) | null = null;
 let webtoonIgnoreScrollUntil = 0;
+let webtoonAnchor: Element | null = null;
+
+function releaseWebtoonAnchor() {
+  webtoonAnchor = null;
+  webtoonIgnoreScrollUntil = 0;
+}
+
+function alignWebtoon(slot: Element) {
+  webtoonAnchor = slot;
+  slot.scrollIntoView({ behavior: 'instant' });
+}
 let settingsSaveSeq = 0;
 const predecodedUrls = new Set<string>();
 const pageReloadNonces = new Map<number, number>();
@@ -662,10 +675,21 @@ async function runWithDeferredSkeleton(
   }
 }
 
+function catalogFilters(sec: Section, site: Site) {
+  return {
+    site: sec === 'top' ? 'public' as const : site,
+    feed: feedParam(sec),
+    query,
+    cats: sec === 'front' || sec === 'watched' ? excludedCatMask() : 0,
+    favcat: sec === 'cloud_favorites' ? cloudFavCat : null,
+  };
+}
+
 async function loadCatalog(
   nextCursor: string | null = null,
   forceRefresh = false,
   targetPage = 1,
+  initialIndexes?: Promise<unknown>,
 ) {
   const seq = ++requestSeq;
   if (!isFeedSection(section)) section = 'front';
@@ -682,15 +706,10 @@ async function loadCatalog(
   await runWithDeferredSkeleton(
     seq,
     async () => {
-      const data = await api.catalog({
-        site: section === 'top' ? 'public' : settings.site,
-        feed: feedParam(section),
-        query,
-        cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
-        favcat: section === 'cloud_favorites' ? cloudFavCat : null,
-        cursor: nextCursor,
-        forceRefresh,
-      });
+      const [data] = await Promise.all([
+        api.catalog({ ...catalogFilters(section, settings.site), cursor: nextCursor, forceRefresh }),
+        initialIndexes,
+      ]);
       if (seq !== requestSeq) return;
       catalog = routeRankings(data, section, settings.site);
       if (data.fav_folders.length > 0) {
@@ -781,11 +800,7 @@ async function goToCatalogPage(rawTarget: number) {
     seq,
     async () => {
       const res = await api.catalogJump({
-        site: section === 'top' ? 'public' : settings.site,
-        feed: feedParam(section),
-        query,
-        cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
-        favcat: section === 'cloud_favorites' ? cloudFavCat : null,
+        ...catalogFilters(section, settings.site),
         startCursor: jumpStartCursor,
         startPage: jumpStartPage,
         targetPage,
@@ -845,21 +860,15 @@ function updateLiveVisiblePageFromScroll() {
     } else {
       const sRect = scroller.getBoundingClientRect();
       const anchorY = sRect.top + Math.min(180, sRect.height * 0.28);
-      for (let i = pageBoundaries.length - 1; i >= 0; i--) {
-        const b = pageBoundaries[i];
-        const el = grid.children[b.startIndex] as HTMLElement | undefined;
-        if (el && el.getBoundingClientRect().top <= anchorY) {
-          detected = b.page;
-          break;
-        }
-      }
+      const boundary = lastVisibleBoundary(pageBoundaries.length, (i) => {
+        const card = grid.children[pageBoundaries[i].startIndex];
+        return !!card && card.getBoundingClientRect().top <= anchorY;
+      });
+      detected = pageBoundaries[boundary].page;
     }
   }
 
-  const changed = detected !== liveVisiblePage;
-  if (changed) {
-    liveVisiblePage = detected;
-  }
+  liveVisiblePage = detected;
   patchFloatingPagerNumberInPlace(scroller.scrollTop);
 }
 
@@ -956,11 +965,7 @@ async function appendNextCatalogPage() {
 
   try {
     const data = await api.catalog({
-      site: targetSec === 'top' ? 'public' : targetSite,
-      feed: feedParam(targetSec),
-      query,
-      cats: targetSec === 'front' || targetSec === 'watched' ? excludedCatMask() : 0,
-      favcat: targetSec === 'cloud_favorites' ? cloudFavCat : null,
+      ...catalogFilters(targetSec, targetSite),
       cursor: nextCursor,
       forceRefresh: false,
     });
@@ -975,13 +980,11 @@ async function appendNextCatalogPage() {
     }
 
     routeRankings(data, targetSec, targetSite);
-    const seen = new Set(targetCatalog.galleries.map((g) => g.url));
-    const newItems = data.galleries.filter((g) => !seen.has(g.url));
     const oldLen = targetCatalog.galleries.length;
+    const newItems = appendGalleries(targetCatalog.galleries, data.galleries);
 
     if (newItems.length > 0) {
       consecutiveEmptyAppends = 0;
-      targetCatalog.galleries.push(...newItems);
       pageBoundaries.push({ startIndex: oldLen, page: nextPage });
     } else {
       consecutiveEmptyAppends += 1;
@@ -999,13 +1002,9 @@ async function appendNextCatalogPage() {
     // Incremental DOM append into .gallery-grid — never wipe existing cards!
     const grid = document.querySelector<HTMLDivElement>('#content-inner .gallery-grid');
     if (grid && newItems.length > 0) {
-      const oldChildCount = grid.children.length;
       const removableMode = targetSec === 'cloud_favorites' ? 'cloud-fav' : false;
       const newCardsHtml = renderCardItemsHtml(newItems, 16, removableMode);
       grid.insertAdjacentHTML('beforeend', newCardsHtml);
-      for (let i = oldChildCount; i < grid.children.length; i++) {
-        wireSmoothImages(grid.children[i]);
-      }
     }
 
     saveTabState(true);
@@ -1126,7 +1125,7 @@ function flushReadProgress(): Promise<void> {
         page: job.page,
         total: job.total,
       });
-      entries.set(job.gallery.url, updated);
+      entries.put(updated);
     } catch {
       // non-fatal
     }
@@ -1138,21 +1137,6 @@ function saveReadProgress(gallery: Gallery, page: number, total: number) {
   pendingProgress = { gallery, page, total };
   if (progressSaveTimer !== null) window.clearTimeout(progressSaveTimer);
   progressSaveTimer = window.setTimeout(flushReadProgress, 1200);
-}
-
-const MAX_GALLERY_INDEX = 1500;
-const galleryIndex = new Map<string, Gallery>();
-
-function indexGallery(g: Gallery) {
-  if (galleryIndex.has(g.url)) {
-    galleryIndex.delete(g.url);
-  }
-  galleryIndex.set(g.url, g);
-  while (galleryIndex.size > MAX_GALLERY_INDEX) {
-    const oldest = galleryIndex.keys().next().value;
-    if (oldest === undefined) break;
-    galleryIndex.delete(oldest);
-  }
 }
 
 async function shareGallery(gallery: Gallery, urlOnly = false) {
@@ -1419,7 +1403,6 @@ function renderCardItemsHtml(
   eagerCount = 16,
   removableMode: false | 'history' | 'cloud-fav' = false,
 ): string {
-  for (const g of items) indexGallery(g);
   return items
     .map((item, idx) => {
       const entry = entries.get(item.url);
@@ -2044,9 +2027,7 @@ function renderLocalPagination(kind: 'favorites' | 'history', page: number, tota
 }
 
 function renderLocalCollection(kind: 'favorites' | 'history'): string {
-  const list = [...entries.values()]
-    .filter((e) => (kind === 'favorites' ? e.favorite : e.page > 0))
-    .sort((a, b) => b.visited - a.visited);
+  const list = entries.list(kind);
 
   const totalPages = Math.max(1, Math.ceil(list.length / LOCAL_PAGE_SIZE));
   let page = kind === 'favorites' ? localFavPage : localHistoryPage;
@@ -2112,7 +2093,7 @@ function renderDownloadsView(): string {
     </div></div>`;
   }
 
-  const activeCount = list.filter((d) => d.status === 'downloading').length;
+  const activeCount = downloads.activeCount;
   const doneCount = list.filter((d) => d.status === 'completed').length;
   const summaryText =
     activeCount > 0
@@ -2125,7 +2106,6 @@ function renderDownloadsView(): string {
     </div>
     <div class="download-list">${list
       .map((item) => {
-        indexGallery(item.gallery);
         const pct = item.total > 0 ? Math.min(100, Math.round((item.completed / item.total) * 100)) : 0;
         const cov = item.gallery.cover ? thumbSrc(item.gallery.cover, item.gallery.url) : '';
         const armed = armedDestructive === `del-${item.gallery.gid}`;
@@ -2469,16 +2449,13 @@ function wireDialogFallbacks() {
   attachDialogBackdropFallback(dialog);
 }
 
-function wireSmoothImages(container: ParentNode) {
-  container.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
-    if (img.complete && img.naturalWidth > 0) {
-      img.classList.add('img-ready');
-    } else {
-      img.addEventListener('load', () => img.classList.add('img-ready'), { once: true });
-      img.addEventListener('error', () => img.classList.add('img-ready'), { once: true });
-    }
-  });
+// Image events don't bubble. Capture them once instead of wiring every card on every render.
+function revealImage(event: Event) {
+  const img = event.target;
+  if (img instanceof HTMLImageElement && img.closest('#content-inner')) img.classList.add('img-ready');
 }
+app.addEventListener('load', revealImage, true);
+app.addEventListener('error', revealImage, true);
 
 function toggleSidebarInPlace() {
   sidebarCollapsed = !sidebarCollapsed;
@@ -2525,7 +2502,7 @@ function syncWindowControlsInPlace() {
 }
 
 function syncSidebarDownloadBadge() {
-  const activeCount = [...downloads.values()].filter((d) => d.status === 'downloading').length;
+  const activeCount = downloads.activeCount;
   syncCountBadge(document.querySelector('.nav-item[data-nav="downloads"]'), 'nav-count', activeCount);
 }
 
@@ -3158,7 +3135,7 @@ function renderShell(restoreScroll = false, animate = false) {
   stopCatalogContinuousTrackers();
   ensureFilterPopover();
 
-  const activeDownloads = [...downloads.values()].filter((d) => d.status === 'downloading').length;
+  const activeDownloads = downloads.activeCount;
   const pageHtml =
     view === 'detail'
       ? renderDetailView()
@@ -3284,7 +3261,6 @@ function renderShell(restoreScroll = false, animate = false) {
     const shouldAnimate = animate || viewKey !== lastViewKey;
     lastViewKey = viewKey;
     inner.innerHTML = pageHtml;
-    wireSmoothImages(inner);
     if (shouldAnimate && !loading) {
       inner.classList.remove('view-enter');
       void inner.offsetWidth;
@@ -3345,6 +3321,7 @@ function readerStepDestination(
 }
 
 function stopWebtoonTrackers() {
+  releaseWebtoonAnchor();
   if (webtoonObserver) {
     webtoonObserver.disconnect();
     webtoonObserver = null;
@@ -3356,10 +3333,8 @@ function stopWebtoonTrackers() {
 }
 
 function stopReaderTimers() {
-  if (readerCacheTimer) {
-    window.clearInterval(readerCacheTimer);
-    readerCacheTimer = null;
-  }
+  cancelCachePoll?.();
+  cancelCachePoll = null;
   stopWebtoonTrackers();
 }
 
@@ -3399,30 +3374,31 @@ function openReader(startPage: number, returnTo: 'detail' | 'downloads' | 'list'
 }
 
 function startReaderCachePoll() {
-  if (readerCacheTimer) {
-    window.clearInterval(readerCacheTimer);
-    readerCacheTimer = null;
-  }
+  cancelCachePoll?.();
+  if (!detail) return;
+  const { gallery, total } = detail;
+  let stopped = false;
+  let timer: number | undefined;
+  cancelCachePoll = () => {
+    stopped = true;
+    window.clearTimeout(timer);
+  };
   const refresh = async () => {
-    if (view !== 'reader' || !detail) return;
     try {
-      const list = await api.cachedPages(detail.gallery.url, detail.total);
-      if (view !== 'reader' || !detail) return;
-      readerCachedCount = list.length;
-      const textEl = document.querySelector('#reader-cache-text');
-      const dotEl = document.querySelector('#reader-cache-dot');
-      if (textEl) textEl.textContent = `${readerCachedCount}/${detail.total}`;
-      if (dotEl) dotEl.classList.toggle('ready', readerCachedCount >= detail.total);
-      if (readerCachedCount >= detail.total && readerCacheTimer) {
-        window.clearInterval(readerCacheTimer);
-        readerCacheTimer = null;
+      const pages = await api.cachedPages(gallery.url, total);
+      if (stopped) return;
+      if (pages.length !== readerCachedCount) {
+        readerCachedCount = pages.length;
+        const text = document.querySelector('#reader-cache-text');
+        if (text) text.textContent = `${readerCachedCount}/${total}`;
+        document.querySelector('#reader-cache-dot')?.classList.toggle('ready', readerCachedCount >= total);
       }
     } catch {
-      // ignore
+      // A transient failure should not stop polling.
     }
+    if (!stopped && readerCachedCount < total) timer = window.setTimeout(refresh, 2000);
   };
   void refresh();
-  readerCacheTimer = window.setInterval(refresh, 2000);
 }
 
 function sliderPct(page: number, total: number): string {
@@ -3548,6 +3524,21 @@ function updateReaderHud() {
   }
 }
 
+function readerImage(galleryUrl: string, pageNum: number, total: number, priority: RequestPriority = 'auto') {
+  const img = new Image();
+  img.fetchPriority = priority;
+  img.alt = `第 ${pageNum} 页`;
+  img.decoding = 'async';
+  const nonce = pageReloadNonces.get(pageNum);
+  if (nonce !== undefined) {
+    img.addEventListener('load', () => {
+      if (img.isConnected && pageReloadNonces.get(pageNum) === nonce) pageReloadNonces.delete(pageNum);
+    }, { once: true });
+  }
+  img.src = pageSrc(galleryUrl, pageNum, total, nonce);
+  return img;
+}
+
 function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number): HTMLDivElement {
   const box = document.createElement('div');
   box.className = 'reader-img-box';
@@ -3558,19 +3549,10 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
   overlay.innerHTML = `<div class="spinner"></div><span>正在加载第 ${pageNum} 页…</span>`;
   box.appendChild(overlay);
 
-  const img = document.createElement('img');
+  const img = readerImage(galleryUrl, pageNum, total, 'high');
   img.className = 'reader-img';
-  img.alt = `第 ${pageNum} 页`;
-  img.setAttribute('fetchpriority', 'high');
-  img.decoding = 'async';
   img.style.opacity = '0';
-  const nonce = pageReloadNonces.get(pageNum);
-  img.src = pageSrc(galleryUrl, pageNum, total, nonce);
-
   img.addEventListener('load', () => {
-    if (nonce !== undefined && pageReloadNonces.get(pageNum) === nonce) {
-      pageReloadNonces.delete(pageNum);
-    }
     overlay.remove();
     img.style.opacity = '1';
   });
@@ -3591,19 +3573,23 @@ function loadWebtoonSlotImage(
 ) {
   slot.dataset.loaded = '1';
   slot.innerHTML = `<span class="webtoon-page-tag">${pageNum} / ${total}</span><div class="spinner"></div>`;
-  const img = document.createElement('img');
-  img.alt = `第 ${pageNum} 页`;
-  img.decoding = 'async';
-  const nonce = pageReloadNonces.get(pageNum);
-  img.src = pageSrc(galleryUrl, pageNum, total, nonce);
+  const img = readerImage(galleryUrl, pageNum, total);
+  img.style.display = 'none';
   img.addEventListener('load', () => {
-    if (nonce !== undefined && pageReloadNonces.get(pageNum) === nonce) {
-      pageReloadNonces.delete(pageNum);
-    }
+    if (img.parentElement !== slot || !slot.isConnected) return;
+    const stage = slot.parentElement!;
+    const before = webtoonAnchor ? null : slot.getBoundingClientRect();
+    const above = before && before.bottom <= stage.getBoundingClientRect().top + 1;
+    slot.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+    slot.style.setProperty('--page-width', `${img.naturalWidth}px`);
     slot.querySelector('.spinner')?.remove();
     slot.style.minHeight = 'auto';
+    img.style.display = '';
+    if (webtoonAnchor && pageNum <= readerPage) alignWebtoon(webtoonAnchor);
+    else if (above) stage.scrollTop += slot.getBoundingClientRect().height - before.height;
   });
   img.addEventListener('error', () => {
+    if (img.parentElement !== slot) return;
     slot.querySelector('.spinner')?.remove();
     img.remove();
     const btn = document.createElement('button');
@@ -3622,7 +3608,7 @@ function reloadReaderPages(pages: number[], label: string) {
   for (const p of pages) pageReloadNonces.set(p, now);
   if (settings.reader_mode === 'webtoon') {
     const p = pages[0];
-    const slot = document.querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${p}"]`);
+    const slot = document.getElementById('reader-stage')?.children[p - 1] as HTMLDivElement | undefined;
     if (slot) loadWebtoonSlotImage(slot, detail.gallery.url, p, detail.total);
   } else {
     updateReaderStage();
@@ -3668,45 +3654,53 @@ function updateReaderStage() {
     stage.classList.add('webtoon-mode');
     stage.innerHTML = '';
     const frag = document.createDocumentFragment();
+    const slots: HTMLDivElement[] = [];
     for (let p = 1; p <= d.total; p++) {
       const slot = document.createElement('div');
       slot.className = 'webtoon-slot';
       slot.dataset.page = String(p);
-      slot.innerHTML = `<span class="webtoon-page-tag">${p} / ${d.total}</span><div class="spinner"></div>`;
+      slots.push(slot);
       frag.appendChild(slot);
     }
     stage.appendChild(frag);
 
-    // Observer is strictly for lazy-loading images, never for clobbering readerPage.
+    // Cold pages have no spinner or image. Preserve measured geometry when a page leaves
+    // the buffered viewport so scrolling back, resizing and changing fit don't move the anchor.
     webtoonObserver = new IntersectionObserver(
-      (recs) => {
-        for (const rec of recs) {
-          if (!rec.isIntersecting) continue;
-          const slot = rec.target as HTMLDivElement;
-          const p = Number(slot.dataset.page);
-          if (!slot.dataset.loaded) {
-            loadWebtoonSlotImage(slot, d.gallery.url, p, d.total);
+      (records, observer) => {
+        if (observer !== webtoonObserver) return;
+        for (const record of records) {
+          const slot = record.target as HTMLDivElement;
+          if (!record.isIntersecting) {
+            if (slot.dataset.loaded && !slot.querySelector('button')) {
+              slot.replaceChildren();
+              delete slot.dataset.loaded;
+            }
+          } else if (!slot.dataset.loaded) {
+            loadWebtoonSlotImage(slot, d.gallery.url, Number(slot.dataset.page), d.total);
           }
         }
       },
       { root: stage, rootMargin: '900px 0px' },
     );
-    const slots = Array.from(stage.querySelectorAll<HTMLDivElement>('.webtoon-slot'));
-    slots.forEach((el) => webtoonObserver?.observe(el));
+    for (const slot of slots) webtoonObserver.observe(slot);
 
-    // Jump directly to current page before enabling user scroll tracking.
     webtoonIgnoreScrollUntil = performance.now() + 260;
-    stage
-      .querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${readerPage}"]`)
-      ?.scrollIntoView({ behavior: 'instant' as ScrollBehavior });
+    alignWebtoon(slots[readerPage - 1]);
 
     let scrollRaf: number | null = null;
     const onWebtoonScroll = () => {
       if (performance.now() < webtoonIgnoreScrollUntil) return;
+      if (webtoonAnchor) {
+        // Scrollbars and assistive technologies may scroll without a preceding wheel event.
+        const offset = webtoonAnchor.getBoundingClientRect().top - stage.getBoundingClientRect().top;
+        if (Math.abs(offset) < 1 || (offset > 0 && stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 1)) return;
+        releaseWebtoonAnchor();
+      }
       if (scrollRaf !== null) return;
       scrollRaf = window.requestAnimationFrame(() => {
         scrollRaf = null;
-        if (view !== 'reader' || settings.reader_mode !== 'webtoon' || !detail || !slots.length) return;
+        if (webtoonAnchor || view !== 'reader' || settings.reader_mode !== 'webtoon' || !detail || !slots.length) return;
         const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 8;
         let detected = readerPage;
         if (atBottom) {
@@ -3737,8 +3731,22 @@ function updateReaderStage() {
         }
       });
     };
+    let stageWidth = stage.clientWidth;
+    const resize = new ResizeObserver(() => {
+      if (stageWidth === stage.clientWidth || !stage.isConnected) return;
+      stageWidth = stage.clientWidth;
+      alignWebtoon(slots[readerPage - 1]);
+    });
+    resize.observe(stage);
+    stage.addEventListener('wheel', releaseWebtoonAnchor, { passive: true });
+    stage.addEventListener('pointerdown', releaseWebtoonAnchor);
+    document.addEventListener('keydown', releaseWebtoonAnchor, true);
     stage.addEventListener('scroll', onWebtoonScroll, { passive: true });
     webtoonScrollCleanup = () => {
+      resize.disconnect();
+      stage.removeEventListener('wheel', releaseWebtoonAnchor);
+      stage.removeEventListener('pointerdown', releaseWebtoonAnchor);
+      document.removeEventListener('keydown', releaseWebtoonAnchor, true);
       stage.removeEventListener('scroll', onWebtoonScroll);
       if (scrollRaf !== null) {
         window.cancelAnimationFrame(scrollRaf);
@@ -3768,10 +3776,19 @@ function jumpReaderTo(page: number) {
   if (next === readerPage) return;
   readerPage = next;
   if (settings.reader_mode === 'webtoon') {
-    webtoonIgnoreScrollUntil = performance.now() + 500;
-    document
-      .querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${readerPage}"]`)
-      ?.scrollIntoView({ behavior: 'smooth' });
+    // Crossing cold slots with smooth scrolling loads intermediate pages and invalidates
+    // the destination as their heights change. Only animate known, adjacent positions.
+    const stage = document.getElementById('reader-stage');
+    const target = stage?.children[readerPage - 1] as HTMLElement | undefined;
+    if (target && stage) {
+      const near = target.style.aspectRatio && Math.abs(target.offsetTop - stage.scrollTop) <= stage.clientHeight * 2;
+      const smooth = near && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      webtoonIgnoreScrollUntil = performance.now() + (smooth ? 500 : 100);
+      if (smooth) {
+        webtoonAnchor = null;
+        target.scrollIntoView({ behavior: 'smooth' });
+      } else alignWebtoon(target);
+    }
     updateReaderHud();
     saveReadProgress(detail.gallery, readerPage, detail.total);
     predecodeUpcoming(detail.gallery.url, readerPage, detail.total);
@@ -3921,7 +3938,7 @@ async function openExternalUrl(url: string) {
 async function removeHistoryEntry(url: string) {
   try {
     const updated = await api.libraryRemoveHistory(url);
-    if (updated) entries.set(url, updated);
+    if (updated) entries.put(updated);
     else entries.delete(url);
     showStatus('已从阅读历史移除。');
     renderShell(false, false);
@@ -3944,7 +3961,7 @@ function applyCloudChange(url: string, slot: number | null, name: string, previo
     }
   }
   if (slot !== null && (cloudFavCat === null || slot === cloudFavCat)) return;
-  catalog.galleries.splice(index, 1);
+  removeGallery(catalog.galleries, index);
   if (catalog.total_results !== null) catalog.total_results = Math.max(0, catalog.total_results - 1);
   pageBoundaries = pageBoundaries.map((b) => ({
     ...b,
@@ -3979,7 +3996,7 @@ function confirmCloudRemoval(title: string): Promise<boolean> {
 
 async function quickRemoveCloudFavorite(url: string) {
   if (!requireLoginFor('移出云端收藏') || pendingCloudRemovals.has(url)) return;
-  const item = catalog?.galleries.find((g) => g.url === url);
+  const item = catalog && galleryByUrl(catalog.galleries).get(url);
   if (!item || !await confirmCloudRemoval(item.title) || !session.logged_in) return;
   pendingCloudRemovals.add(url);
   try {
@@ -4002,7 +4019,7 @@ async function toggleLocalFavorite(gallery: Gallery, total: number | null) {
       page: null,
       total,
     });
-    entries.set(gallery.url, updated);
+    entries.put(updated);
     showStatus(wanted ? '已加入本地收藏。' : '已移出本地收藏。');
     if (view === 'detail' && detail?.gallery.url === gallery.url) {
       const btn = document.querySelector<HTMLButtonElement>('[data-action="toggle-favorite"]');
@@ -4032,7 +4049,7 @@ async function startGalleryDownload(
       pageTotal = d.total;
     }
     const item = await api.downloadStart(gallery, pageTotal);
-    downloads.set(item.gallery.gid, item);
+    downloads.put(item);
     syncSidebarDownloadBadge();
     if (statusText) showStatus(statusText);
     if (rerender) renderShell(false, false);
@@ -4149,6 +4166,7 @@ app.addEventListener('change', (event) => {
       if (stage) {
         stage.classList.toggle('fit-width', nextFit === 'width');
         stage.classList.toggle('fit-original', nextFit === 'original');
+        alignWebtoon(stage.children[readerPage - 1]);
       }
     } else {
       updateReaderStage();
@@ -4627,8 +4645,7 @@ app.addEventListener('click', async (event) => {
       clearArmedDestructive();
       try {
         const remaining = await api.libraryClearHistory();
-        entries.clear();
-        for (const e of remaining) entries.set(e.gallery.url, e);
+        entries.replace(remaining);
         showStatus('阅读历史已清空（本地收藏完整保留）。');
         renderShell(false, true);
       } catch (e) {
@@ -4877,13 +4894,13 @@ async function bootstrap() {
   const libraryPromise = api
     .libraryList()
     .then((loadedEntries) => {
-      for (const e of loadedEntries) entries.set(e.gallery.url, e);
+      entries.replace(loadedEntries);
     })
     .catch(() => {});
   const downloadsPromise = api
     .downloadList()
     .then((loadedDownloads) => {
-      for (const d of loadedDownloads) downloads.set(d.gallery.gid, d);
+      for (const d of loadedDownloads) downloads.put(d);
     })
     .catch(() => {});
 
@@ -4903,10 +4920,8 @@ async function bootstrap() {
     showStatus(`初始化失败：${errMsg(e)}`);
   }
 
-  // 2. Kick off catalog load immediately — never blocked by window queries or event listen() registrations!
-  const firstCatalog = Promise.all([libraryPromise, downloadsPromise]).then(() =>
-    loadCatalog(null, false, 1),
-  );
+  // Overlap the first request with local storage. Render the result with its badges ready.
+  const firstCatalog = loadCatalog(null, false, 1, Promise.all([libraryPromise, downloadsPromise]));
 
   // 3. Register all Tauri window & event listeners concurrently in parallel
   const win = getCurrentWindow();
@@ -4962,8 +4977,8 @@ async function bootstrap() {
     listen<DownloadItem>('download-progress', (event) => {
       const item = event.payload;
       const prev = downloads.get(item.gallery.gid);
-      downloads.set(item.gallery.gid, item);
-      syncSidebarDownloadBadge();
+      downloads.put(item);
+      if (prev?.status !== item.status) syncSidebarDownloadBadge();
 
       if (view === 'downloads') {
         const row = document.querySelector<HTMLDivElement>(
@@ -5260,7 +5275,7 @@ function initContextMenu() {
     if (card?.dataset.open) {
       event.preventDefault();
       const url = card.dataset.open;
-      const g = galleryIndex.get(url) ?? entries.get(url)?.gallery;
+      const g = isFeedView(view) && catalog ? galleryByUrl(catalog.galleries).get(url) : entries.get(url)?.gallery;
       if (!g) return;
       const entry = entries.get(url);
       const dl = downloads.get(g.gid);

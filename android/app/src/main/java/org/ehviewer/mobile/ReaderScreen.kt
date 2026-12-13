@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -16,7 +15,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -57,6 +55,7 @@ import androidx.compose.material.icons.automirrored.outlined.NavigateNext
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -75,7 +74,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -90,13 +88,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -110,7 +104,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -122,7 +119,6 @@ import coil.compose.AsyncImage
 import coil.imageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -169,7 +165,8 @@ fun ReaderScreen(
     }
 
     val stride = if (two) 2 else 1
-    var pendingTarget by rememberSaveable(gallery.key) { mutableIntStateOf(initialStart) }
+    // A pending turn belongs to its current gesture. Rotation or changing modes cancels it.
+    var pendingTarget by remember(gallery.key, mode, prefs.pageTurn) { mutableIntStateOf(current) }
     val go: (Int) -> Unit = { page ->
         val clamped = page.coerceIn(1, total)
         pendingTarget = clamped
@@ -257,7 +254,47 @@ fun ReaderScreen(
         LaunchedEffect(images, current, stride, prefs.prefetch, backwards, decode, scroll) {
             images.update(current, stride, prefs.prefetch, backwards, decode, scrolling = scroll)
         }
-        key(mode) {
+        fun onDisplayed(number: Int, file: File) {
+            if (current == number) {
+                visibleFile = file
+                vm.recordPage(gallery, number)
+            }
+        }
+
+        @Composable
+        fun SpreadLayer(spreadIdx: Int, modifier: Modifier, zoomedPages: MutableSet<Int>?) {
+            val ordered = remember(spreadIdx, total, stride, rtl) { readerSpreadPages(spreadIdx, total, stride, rtl) }
+            Row(
+                modifier
+                    .fillMaxSize()
+                    .background(rc.canvas),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ordered.forEachIndexed { slotIndex, number ->
+                    PageImage(
+                        number = number,
+                        images = images,
+                        decode = decode,
+                        active = current == number,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        scrolling = false,
+                        tapZoneEnabled = prefs.tapZoneFlip,
+                        slotIndex = slotIndex,
+                        slotCount = ordered.size,
+                        onToggleControls = { controls = !controls },
+                        onTapLeft = { stepDelta(if (rtl) 1 else -1) },
+                        onTapRight = { stepDelta(if (rtl) -1 else 1) },
+                        onZoomChanged = { zoomed ->
+                            if (zoomed) zoomedPages?.add(number) else zoomedPages?.remove(number)
+                        },
+                        onDisplayed = { file -> onDisplayed(number, file) }
+                    )
+                }
+            }
+        }
+
+        key(mode, prefs.pageTurn) {
             val initial = current.coerceIn(1, total)
             val initialJumpSequence = remember { target.sequence }
             if (mode == ReadingMode.Scroll) {
@@ -295,12 +332,7 @@ fun ReaderScreen(
                             modifier = Modifier.fillMaxWidth(),
                             scrolling = true,
                             onToggleControls = { controls = !controls },
-                            onDisplayed = {
-                                if (current == number) {
-                                    visibleFile = it
-                                    vm.recordPage(gallery, number)
-                                }
-                            }
+                            onDisplayed = { onDisplayed(number, it) }
                         )
                     }
                 }
@@ -332,10 +364,8 @@ fun ReaderScreen(
                 }
                 LaunchedEffect(pager, total, stride) {
                     snapshotFlow { pager.currentPage }.collect { index ->
-                        val spreadPages = readerSpreadPages(index, total, stride, rtl = false)
-                        val first = spreadPages.first()
-                        val last = spreadPages.last()
-                        if (current !in first..last) onVisible(first)
+                        val first = index * stride + 1
+                        if (current !in first until first + stride) onVisible(first)
                     }
                 }
                 HorizontalPager(
@@ -344,37 +374,7 @@ fun ReaderScreen(
                     modifier = Modifier.fillMaxSize(),
                     beyondViewportPageCount = 2
                 ) { index ->
-                    val ordered = readerSpreadPages(index, total, stride, rtl)
-                    Row(
-                        Modifier
-                            .fillMaxSize()
-                            .background(rc.canvas),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ordered.forEachIndexed { slotIndex, number ->
-                            PageImage(
-                                number = number,
-                                images = images,
-                                decode = decode,
-                                active = current == number,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                scrolling = false,
-                                tapZoneEnabled = prefs.tapZoneFlip,
-                                slotIndex = slotIndex,
-                                slotCount = ordered.size,
-                                onToggleControls = { controls = !controls },
-                                onTapLeft = { stepDelta(if (rtl) 1 else -1) },
-                                onTapRight = { stepDelta(if (rtl) -1 else 1) },
-                                onDisplayed = {
-                                    if (current == number) {
-                                        visibleFile = it
-                                        vm.recordPage(gallery, number)
-                                    }
-                                }
-                            )
-                        }
-                    }
+                    SpreadLayer(index, Modifier, null)
                 }
             } else {
                 DeterministicPageTurnCanvas(
@@ -387,25 +387,16 @@ fun ReaderScreen(
                     target = target,
                     initialJumpSequence = initialJumpSequence,
                     images = images,
-                    decode = decode,
-                    tapZoneEnabled = prefs.tapZoneFlip,
                     canvasColor = rc.canvas,
                     onVisible = onVisible,
-                    onToggleControls = { controls = !controls },
-                    onStepDelta = stepDelta,
-                    onDisplayed = { number, file ->
-                        if (current == number) {
-                            visibleFile = file
-                            vm.recordPage(gallery, number)
-                        }
-                    }
+                    spreadLayer = { index, modifier, zoomed -> SpreadLayer(index, modifier, zoomed) }
                 )
             }
         }
 
         // Interactive ambient page badge when HUD is hidden (tapping opens page jump dialog)
         AnimatedVisibility(
-            visible = !controls && prefs.showReaderStatus,
+            visible = !controls && total > 1,
             enter = fadeIn(tween(animMs)),
             exit = fadeOut(tween(animMs)),
             modifier = Modifier
@@ -416,17 +407,17 @@ fun ReaderScreen(
         ) {
             Surface(
                 onClick = { jumpDialog = true },
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = rc.statusBg,
+                contentColor = colors.onSurface,
                 border = BorderStroke(0.5.dp, rc.controlBorder),
-                shadowElevation = 2.dp
+                modifier = Modifier.semantics {
+                    contentDescription = "第 $current 页，共 $total 页，点按跳页"
+                }
             ) {
-                Text(
-                    "$current / $total",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    color = colors.onSurface.copy(alpha = 0.92f),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+                Box(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                    ReaderPageLabel(current, total)
+                }
             }
         }
 
@@ -443,11 +434,10 @@ fun ReaderScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = rc.controls,
                 contentColor = colors.onSurface,
-                border = BorderStroke(0.5.dp, rc.controlBorder),
-                shadowElevation = 4.dp
+                border = BorderStroke(0.5.dp, rc.controlBorder)
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -463,10 +453,12 @@ fun ReaderScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         val turnSuffix = if (mode == ReadingMode.Scroll) "" else " · ${prefs.pageTurn.label}"
+                        val source = if (request.offline) "本地" else prefs.quality.label
                         Text(
-                            "${mode.shortLabel}$turnSuffix · ${prefs.quality.label}",
+                            "${mode.shortLabel}$turnSuffix · $source",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,
+                            overflow = TextOverflow.Ellipsis,
                             maxLines = 1
                         )
                     }
@@ -480,7 +472,7 @@ fun ReaderScreen(
 
         // Bottom Floating Scrubber Capsule
         AnimatedVisibility(
-            visible = controls,
+            visible = controls && total > 1,
             enter = fadeIn(tween(animMs)) + slideInVertically(tween(animMs)) { it / 2 },
             exit = fadeOut(tween(animMs)) + slideOutVertically(tween(animMs)) { it / 2 },
             modifier = Modifier
@@ -495,7 +487,7 @@ fun ReaderScreen(
                 total = total,
                 stride = stride,
                 rtl = rtl,
-                readyCountState = images.readyCount,
+                labelSpace = (minOf(maxWidth, 640.dp) - 220.dp).coerceAtLeast(0.dp),
                 go = go,
                 openJump = { jumpDialog = true }
             )
@@ -519,7 +511,14 @@ fun ReaderScreen(
                     .padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("阅读设置", style = MaterialTheme.typography.titleLarge)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("阅读设置", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "已载入 ${images.readyCount.value} 页",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant
+                    )
+                }
 
                 SegmentedSetting(
                     title = "阅读方向与布局",
@@ -546,14 +545,16 @@ fun ReaderScreen(
                     )
                 }
 
-                SegmentedSetting(
-                    title = "图片质量",
-                    items = PictureQuality.entries,
-                    selected = prefs.quality,
-                    label = PictureQuality::label,
-                    onSelect = { q -> store.update { it.copy(quality = q) } },
-                    subtitle = prefs.quality.subtitle
-                )
+                if (!request.offline) {
+                    SegmentedSetting(
+                        title = "图片质量",
+                        items = PictureQuality.entries,
+                        selected = prefs.quality,
+                        label = PictureQuality::label,
+                        onSelect = { q -> store.update { it.copy(quality = q) } },
+                        subtitle = prefs.quality.subtitle
+                    )
+                }
 
                 InsetGroup {
                     ReaderToggleRows(prefs, store)
@@ -562,18 +563,19 @@ fun ReaderScreen(
                 HorizontalDivider(thickness = 0.75.dp, color = LocalEhColors.current.hairline)
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            settingsSheet = false
-                            reloadVisibleSpread(images)
-                        },
-                        enabled = !request.offline,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Gap(6.dp)
-                        Text("换线重载")
+                    if (!request.offline) {
+                        OutlinedButton(
+                            onClick = {
+                                settingsSheet = false
+                                reloadVisibleSpread(images)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Gap(6.dp)
+                            Text("换线重载")
+                        }
                     }
                     OutlinedButton(
                         onClick = {
@@ -616,6 +618,38 @@ private fun ReaderIcon(icon: ImageVector, description: String, action: () -> Uni
     }
 }
 
+@Composable
+private fun ReaderPageLabel(page: Int, total: Int, labelSpace: Dp? = null) {
+    val style = MaterialTheme.typography.labelLarge.copy(
+        fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"
+    )
+    // Keep the track fixed across digit boundaries. Leave room to scrub at large font sizes.
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val width = remember(total, measurer, style, density, labelSpace) {
+        with(density) { measurer.measure("$total / $total", style).size.width.toDp() }
+    }
+    val compact = labelSpace != null && width > labelSpace
+    val reserved = when {
+        labelSpace == null -> 0.dp
+        compact -> with(density) { measurer.measure(total.toString(), style).size.width.toDp() }
+        else -> width
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            if (compact) page.toString() else "$page / $total",
+            modifier = Modifier.widthIn(min = reserved),
+            textAlign = TextAlign.Center,
+            style = style,
+            maxLines = 1
+        )
+        Icon(Icons.Outlined.UnfoldMore, contentDescription = null, modifier = Modifier.size(16.dp))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderFooter(
@@ -623,11 +657,10 @@ private fun ReaderFooter(
     total: Int,
     stride: Int,
     rtl: Boolean,
-    readyCountState: State<Int>,
+    labelSpace: Dp,
     go: (Int) -> Unit,
     openJump: () -> Unit
 ) {
-    val readyCount by readyCountState
     val colors = MaterialTheme.colorScheme
     val rc = LocalReaderColors.current
     var drag by remember(current, rtl, total) { mutableStateOf<Float?>(null) }
@@ -640,93 +673,60 @@ private fun ReaderFooter(
         inactiveTrackColor = rc.track
     )
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(26.dp),
         color = rc.controls,
         contentColor = colors.onSurface,
-        border = BorderStroke(0.5.dp, rc.controlBorder),
-        shadowElevation = 4.dp
+        border = BorderStroke(0.5.dp, rc.controlBorder)
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-            if (total > 1) {
-                CompositionLocalProvider(
-                    LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-                ) {
-                    Slider(
-                        value = (drag ?: current.toFloat()).coerceIn(1f, total.toFloat()),
-                        onValueChange = { drag = it },
-                        onValueChangeFinished = { drag?.let { go(kotlin.math.round(it).toInt()) }; drag = null },
-                        valueRange = 1f..total.toFloat(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp)
-                            .semantics { contentDescription = "阅读进度" },
-                        colors = sliderColors,
-                        track = { value ->
-                            SliderDefaults.Track(
-                                sliderState = value,
-                                modifier = Modifier.height(4.dp),
-                                colors = sliderColors,
-                                drawStopIndicator = null
-                            )
-                        }
-                    )
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ReaderIcon(
+                Icons.AutoMirrored.Outlined.NavigateBefore,
+                if (rtl) "下一页" else "上一页",
+                { go(if (rtl) forward else back) },
+                if (rtl) forward <= total else back > 0
+            )
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
             ) {
-                ReaderIcon(
-                    Icons.AutoMirrored.Outlined.NavigateBefore,
-                    if (rtl) "下一页" else "上一页",
-                    { go(if (rtl) forward else back) },
-                    if (rtl) forward <= total else back > 0
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TextButton(onClick = openJump) {
-                        Text(
-                            "${drag?.let { kotlin.math.round(it).toInt() } ?: current} / $total",
-                            color = colors.onSurface,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum"
-                            )
+                Slider(
+                    value = (drag ?: current.toFloat()).coerceIn(1f, total.toFloat()),
+                    onValueChange = { drag = it },
+                    onValueChangeFinished = {
+                        drag?.let { go(kotlin.math.round(it).toInt()) }
+                        drag = null
+                    },
+                    valueRange = 1f..total.toFloat(),
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                        .semantics { contentDescription = "阅读进度" },
+                    colors = sliderColors,
+                    thumb = { Box(Modifier.size(16.dp).background(colors.primary, CircleShape)) },
+                    track = { value ->
+                        SliderDefaults.Track(
+                            sliderState = value,
+                            modifier = Modifier.height(4.dp),
+                            colors = sliderColors,
+                            thumbTrackGapSize = 0.dp,
+                            drawStopIndicator = null
                         )
                     }
-                    if (readyCount > 0) {
-                        Row(
-                            Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(rc.pillBg)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (readyCount >= 3) rc.readyDot else colors.primary)
-                            )
-                            Text(
-                                "已预载 $readyCount",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                ReaderIcon(
-                    Icons.AutoMirrored.Outlined.NavigateNext,
-                    if (rtl) "上一页" else "下一页",
-                    { go(if (rtl) back else forward) },
-                    if (rtl) back > 0 else forward <= total
                 )
             }
+            val preview = drag?.let { kotlin.math.round(it).toInt() } ?: current
+            TextButton(
+                onClick = openJump,
+                modifier = Modifier.semantics { contentDescription = "第 $preview 页，共 $total 页，点按跳页" }
+            ) {
+                ReaderPageLabel(preview, total, labelSpace)
+            }
+            ReaderIcon(
+                Icons.AutoMirrored.Outlined.NavigateNext,
+                if (rtl) "上一页" else "下一页",
+                { go(if (rtl) back else forward) },
+                if (rtl) back > 0 else forward <= total
+            )
         }
     }
 }
@@ -754,113 +754,39 @@ private fun DeterministicPageTurnCanvas(
     target: Jump,
     initialJumpSequence: Int,
     images: ReaderPageWindow,
-    decode: PageDecodeSize,
-    tapZoneEnabled: Boolean,
     canvasColor: Color,
     onVisible: (Int) -> Unit,
-    onToggleControls: () -> Unit,
-    onStepDelta: (Int) -> Unit,
-    onDisplayed: (Int, File) -> Unit
+    spreadLayer: @Composable (Int, Modifier, MutableSet<Int>) -> Unit
 ) {
     val pageCount = readerSpreadCount(total, stride)
     var settledIdx by remember(total, stride) {
         mutableIntStateOf(readerSpreadIndex(initialPage, total, stride))
     }
-    var dragDirection by remember(total, stride) { mutableIntStateOf(0) }
-    val progress = remember(total, stride) { Animatable(0f) }
     val zoomedPages = remember { mutableSetOf<Int>() }
-    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
-    var settleJob by remember { mutableStateOf<Job?>(null) }
-
-    val curlShadowBrush = remember(rtl) {
-        Brush.horizontalGradient(
-            if (rtl) listOf(Color.Black.copy(alpha = 0.28f), Color.Black)
-            else listOf(Color.Black, Color.Black.copy(alpha = 0.28f))
-        )
-    }
-    val curlFoldBrush = remember(rtl) {
-        Brush.horizontalGradient(
-            if (rtl) listOf(Color.Black, Color.Transparent)
-            else listOf(Color.Transparent, Color.Black)
-        )
-    }
-    val coverEdgeShadowBrush = remember(rtl) {
-        Brush.horizontalGradient(
-            if (rtl) listOf(Color.Black.copy(alpha = 0.32f), Color.Transparent)
-            else listOf(Color.Transparent, Color.Black.copy(alpha = 0.32f))
-        )
-    }
-
     val latestOnVisible by rememberUpdatedState(onVisible)
-    val latestPageTurn by rememberUpdatedState(pageTurn)
-    val latestRtl by rememberUpdatedState(rtl)
-
-    fun commitSpread(destIdx: Int, explicitPage: Int? = null) {
-        val clamped = destIdx.coerceIn(0, pageCount - 1)
-        settledIdx = clamped
-        dragDirection = 0
-        zoomedPages.clear()
-        val destPage = explicitPage ?: readerSpreadPages(clamped, total, stride, rtl = false).first()
-        latestOnVisible(destPage)
+    val latestCurrent by rememberUpdatedState(current)
+    val latestImages by rememberUpdatedState(images)
+    val motion = remember(total, stride, rtl, pageTurn) {
+        PageTurnMotion(
+            scope, pageTurn, rtl, pageCount,
+            index = { settledIdx },
+            prepare = { index ->
+                readerSpreadPages(index, total, stride, rtl).forEach(latestImages::present)
+            },
+            settled = { destination, explicitPage ->
+                val sameSpread = destination == settledIdx
+                if (!sameSpread) zoomedPages.clear()
+                settledIdx = destination
+                latestOnVisible(explicitPage ?: if (sameSpread) latestCurrent else destination * stride + 1)
+            }
+        )
     }
 
     LaunchedEffect(target.sequence) {
-        if (target.sequence == initialJumpSequence) return@LaunchedEffect
-        val destIdx = readerSpreadIndex(target.page, total, stride)
-        images.present(target.page)
-        settleJob?.cancel()
-        settleJob = null
-        val diff = destIdx - settledIdx
-        val animEnabled = android.animation.ValueAnimator.areAnimatorsEnabled()
-        if (diff == 0 || latestPageTurn == PageTurnStyle.None || kotlin.math.abs(diff) != 1 || !animEnabled) {
-            progress.snapTo(0f)
-            commitSpread(destIdx, target.page)
-        } else {
-            dragDirection = diff
-            try {
-                progress.snapTo(0f)
-                val durationMs = if (latestPageTurn == PageTurnStyle.Curl) 240 else 200
-                progress.animateTo(1f, tween(durationMs, easing = FastOutSlowInEasing))
-            } finally {
-                withContext(NonCancellable) {
-                    progress.snapTo(0f)
-                    commitSpread(destIdx, target.page)
-                }
-            }
-        }
-    }
-
-    @Composable
-    fun SpreadLayer(spreadIdx: Int, modifier: Modifier) {
-        val ordered = readerSpreadPages(spreadIdx, total, stride, rtl)
-        Row(
-            modifier
-                .fillMaxSize()
-                .background(canvasColor),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            ordered.forEachIndexed { slotIndex, number ->
-                PageImage(
-                    number = number,
-                    images = images,
-                    decode = decode,
-                    active = spreadIdx == settledIdx && current == number,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    scrolling = false,
-                    tapZoneEnabled = tapZoneEnabled,
-                    slotIndex = slotIndex,
-                    slotCount = ordered.size,
-                    onToggleControls = onToggleControls,
-                    onTapLeft = { onStepDelta(if (rtl) 1 else -1) },
-                    onTapRight = { onStepDelta(if (rtl) -1 else 1) },
-                    onZoomChanged = { zoomed ->
-                        if (zoomed) zoomedPages.add(number) else zoomedPages.remove(number)
-                    },
-                    onDisplayed = { file -> onDisplayed(number, file) }
-                )
-            }
+        if (target.sequence != initialJumpSequence) {
+            val destination = readerSpreadIndex(target.page, total, stride)
+            motion.jump(destination, target.page)
         }
     }
 
@@ -868,228 +794,18 @@ private fun DeterministicPageTurnCanvas(
         Modifier
             .fillMaxSize()
             .clipToBounds()
-            .onSizeChanged { viewportWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(pageCount, rtl, pageTurn) {
-                var accumDx = 0f
-                var lastDelta = 0f
-                var activeDir = 0
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        if (zoomedPages.isNotEmpty()) {
-                            activeDir = 0
-                            return@detectHorizontalDragGestures
-                        }
-                        settleJob?.cancel()
-                        settleJob = null
-                        accumDx = 0f
-                        lastDelta = 0f
-                        activeDir = 0
-                    },
-                    onHorizontalDrag = { _, dragAmount ->
-                        if (zoomedPages.isNotEmpty() || viewportWidthPx <= 1f) return@detectHorizontalDragGestures
-                        accumDx += dragAmount
-                        lastDelta = dragAmount
-                        val dir = if (latestRtl) {
-                            if (accumDx > 0f) 1 else if (accumDx < 0f) -1 else 0
-                        } else {
-                            if (accumDx < 0f) 1 else if (accumDx > 0f) -1 else 0
-                        }
-                        val validDir = if (dir != 0 && (settledIdx + dir) in 0 until pageCount) dir else 0
-                        activeDir = validDir
-                        if (latestPageTurn == PageTurnStyle.None) {
-                            return@detectHorizontalDragGestures
-                        }
-                        if (validDir == 0) {
-                            dragDirection = 0
-                            scope.launch { progress.snapTo(0f) }
-                        } else {
-                            dragDirection = validDir
-                            val frac = (kotlin.math.abs(accumDx) / viewportWidthPx).coerceIn(0f, 1f)
-                            scope.launch { progress.snapTo(frac) }
-                        }
-                    },
-                    onDragCancel = {
-                        if (activeDir == 0 && dragDirection == 0) return@detectHorizontalDragGestures
-                        settleJob?.cancel()
-                        settleJob = scope.launch {
-                            try {
-                                progress.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
-                            } finally {
-                                withContext(NonCancellable) {
-                                    progress.snapTo(0f)
-                                    dragDirection = 0
-                                }
-                            }
-                        }
-                    },
-                    onDragEnd = {
-                        val dir = activeDir
-                        if (dir == 0 || (settledIdx + dir) !in 0 until pageCount) {
-                            dragDirection = 0
-                            scope.launch { progress.snapTo(0f) }
-                            return@detectHorizontalDragGestures
-                        }
-                        val destIdx = settledIdx + dir
-                        val frac = (kotlin.math.abs(accumDx) / viewportWidthPx).coerceIn(0f, 1f)
-                        val flickForward = if (latestRtl) {
-                            (dir == 1 && lastDelta > 12f) || (dir == -1 && lastDelta < -12f)
-                        } else {
-                            (dir == 1 && lastDelta < -12f) || (dir == -1 && lastDelta > 12f)
-                        }
-                        val shouldCommit = frac > 0.16f || flickForward
-                        if (latestPageTurn == PageTurnStyle.None || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                            scope.launch {
-                                progress.snapTo(0f)
-                                if (shouldCommit) commitSpread(destIdx) else dragDirection = 0
-                            }
-                            return@detectHorizontalDragGestures
-                        }
-                        settleJob?.cancel()
-                        settleJob = scope.launch {
-                            if (shouldCommit) {
-                                try {
-                                    val remain = (1f - progress.value).coerceIn(0.05f, 1f)
-                                    val baseMs = if (latestPageTurn == PageTurnStyle.Curl) 230 else 190
-                                    progress.animateTo(
-                                        1f,
-                                        tween((baseMs * remain).toInt().coerceIn(70, baseMs), easing = FastOutSlowInEasing)
-                                    )
-                                } finally {
-                                    withContext(NonCancellable) {
-                                        progress.snapTo(0f)
-                                        commitSpread(destIdx)
-                                    }
-                                }
-                            } else {
-                                try {
-                                    progress.animateTo(0f, tween(160, easing = FastOutSlowInEasing))
-                                } finally {
-                                    withContext(NonCancellable) {
-                                        progress.snapTo(0f)
-                                        dragDirection = 0
-                                    }
-                                }
-                            }
-                        }
-                    }
-                )
-            }
+            .pointerInput(motion) { motion.track(this) { zoomedPages.isNotEmpty() } }
     ) {
-        val dir = dragDirection
-        val targetIdx = (settledIdx + dir).coerceIn(0, pageCount - 1)
-        val animating = dir != 0 && targetIdx != settledIdx && pageTurn != PageTurnStyle.None
-
-        if (!animating) {
-            key(settledIdx) {
-                SpreadLayer(settledIdx, Modifier)
-            }
-        } else if (dir > 0) {
-            // Forward turn: targetIdx is underneath (drawn FIRST), settledIdx leaves ON TOP (drawn SECOND).
-            key(targetIdx) {
-                SpreadLayer(
-                    targetIdx,
-                    Modifier
-                        .graphicsLayer {
-                            if (pageTurn == PageTurnStyle.Cover) {
-                                val s = 0.97f + 0.03f * progress.value
-                                scaleX = s
-                                scaleY = s
-                            }
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            val remain = (1f - progress.value).coerceIn(0f, 1f)
-                            if (remain > 0.001f) {
-                                if (pageTurn == PageTurnStyle.Curl) {
-                                    drawRect(brush = curlShadowBrush, alpha = remain * 0.36f)
-                                } else {
-                                    drawRect(color = Color.Black, alpha = remain * 0.24f)
-                                }
-                            }
-                        }
-                )
-            }
-            key(settledIdx) {
-                SpreadLayer(
-                    settledIdx,
-                    Modifier
-                        .graphicsLayer {
-                            val p = progress.value
-                            if (pageTurn == PageTurnStyle.Curl) {
-                                cameraDistance = 18f * density
-                                transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
-                                rotationY = if (rtl) p * 92f else -p * 92f
-                                alpha = if (p > 0.88f) ((1f - p) / 0.12f).coerceIn(0f, 1f) else 1f
-                            } else {
-                                translationX = (if (rtl) p else -p) * size.width
-                            }
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            val p = progress.value
-                            if (p > 0.001f && p < 0.999f) {
-                                if (pageTurn == PageTurnStyle.Curl) {
-                                    drawRect(brush = curlFoldBrush, alpha = p * 0.24f)
-                                } else {
-                                    drawRect(brush = coverEdgeShadowBrush, alpha = 0.28f)
-                                }
-                            }
-                        }
-                )
-            }
-        } else {
-            // Backward turn: settledIdx rests underneath (drawn FIRST), targetIdx arrives ON TOP (drawn SECOND).
-            key(settledIdx) {
-                SpreadLayer(
-                    settledIdx,
-                    Modifier
-                        .graphicsLayer {
-                            if (pageTurn == PageTurnStyle.Cover) {
-                                val s = 1f - 0.03f * progress.value
-                                scaleX = s
-                                scaleY = s
-                            }
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            val p = progress.value.coerceIn(0f, 1f)
-                            if (p > 0.001f) {
-                                if (pageTurn == PageTurnStyle.Curl) {
-                                    drawRect(brush = curlShadowBrush, alpha = p * 0.36f)
-                                } else {
-                                    drawRect(color = Color.Black, alpha = p * 0.24f)
-                                }
-                            }
-                        }
-                )
-            }
-            key(targetIdx) {
-                SpreadLayer(
-                    targetIdx,
-                    Modifier
-                        .graphicsLayer {
-                            val remain = (1f - progress.value).coerceIn(0f, 1f)
-                            if (pageTurn == PageTurnStyle.Curl) {
-                                cameraDistance = 18f * density
-                                transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
-                                rotationY = if (rtl) remain * 92f else -remain * 92f
-                                alpha = if (progress.value < 0.12f) (progress.value / 0.12f).coerceIn(0f, 1f) else 1f
-                            } else {
-                                translationX = (if (rtl) remain else -remain) * size.width
-                            }
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            val remain = (1f - progress.value).coerceIn(0f, 1f)
-                            if (remain > 0.001f && remain < 0.999f) {
-                                if (pageTurn == PageTurnStyle.Curl) {
-                                    drawRect(brush = curlFoldBrush, alpha = remain * 0.24f)
-                                } else {
-                                    drawRect(brush = coverEdgeShadowBrush, alpha = 0.28f)
-                                }
-                            }
-                        }
-                )
+        val dir = motion.direction
+        // Keep each spread at one keyed call site through drag, reversal and commit.
+        // The higher index always rests underneath, at its final size and position.
+        val neighbor = settledIdx + dir
+        for (index in maxOf(settledIdx, neighbor) downTo minOf(settledIdx, neighbor)) {
+            key(index) {
+                val moving = dir != 0 && index == minOf(settledIdx, neighbor)
+                val sheet = if (moving) Modifier.turnSheet(motion, pageTurn, rtl, dir > 0, canvasColor)
+                else Modifier
+                spreadLayer(index, sheet.graphicsLayer {}, zoomedPages)
             }
         }
     }
@@ -1127,6 +843,31 @@ private fun PageImage(
         if (displayed && active && file != null) report(file.file)
     }
 
+    @Composable
+    fun PageContent(imageModifier: Modifier) {
+        if (file != null) {
+            val model = remember(file, decode, context) { decode.request(context, file) }
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                modifier = imageModifier,
+                alignment = when {
+                    scrolling || slotCount == 1 || decode.fit != Fit.Screen -> Alignment.Center
+                    slotIndex == 0 -> Alignment.CenterEnd
+                    else -> Alignment.CenterStart
+                },
+                contentScale = if (scrolling) ContentScale.FillWidth else when (decode.fit) {
+                    Fit.Width -> ContentScale.FillWidth
+                    Fit.Actual -> ContentScale.None
+                    Fit.Screen -> ContentScale.Fit
+                },
+                onSuccess = { displayed = true },
+                onError = { images.decodeFailed(number, file) }
+            )
+        }
+        PageStatusOverlay(number, load, onRetry = { images.retry(number, reload = true) })
+    }
+
     if (scrolling) {
         val aspectRatio = file?.aspect?.takeIf { it > 0f }?.coerceIn(0.06f, 4f) ?: 0.72f
         Box(
@@ -1140,18 +881,7 @@ private fun PageImage(
                 .pointerInput(number) { detectTapGestures(onTap = { currentToggle() }) },
             contentAlignment = Alignment.Center
         ) {
-            if (file != null) {
-                val model = remember(file, decode, context) { decode.request(context, file) }
-                AsyncImage(
-                    model = model,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.FillWidth,
-                    onSuccess = { displayed = true },
-                    onError = { images.decodeFailed(number, file) }
-                )
-            }
-            PageStatusOverlay(number, load, onRetry = { images.retry(number, reload = true) })
+            PageContent(Modifier.fillMaxSize())
         }
         return
     }
@@ -1276,31 +1006,18 @@ private fun PageImage(
             .transformable(transform, canPan = { targetZoom > 1.02f }),
         contentAlignment = Alignment.Center
     ) {
-        if (file != null) {
-            val model = remember(file, decode, context) { decode.request(context, file) }
-            AsyncImage(
-                model = model,
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val z = effectiveZoom
-                        scaleX = z
-                        scaleY = z
-                        val clamped = clampZoomOffset(Offset(effectiveX, effectiveY), z, size.width, size.height)
-                        translationX = clamped.x
-                        translationY = clamped.y
-                    },
-                contentScale = when (decode.fit) {
-                    Fit.Width -> ContentScale.FillWidth
-                    Fit.Actual -> ContentScale.None
-                    Fit.Screen -> ContentScale.Fit
-                },
-                onSuccess = { displayed = true },
-                onError = { images.decodeFailed(number, file) }
-            )
-        }
-        PageStatusOverlay(number, load, onRetry = { images.retry(number, reload = true) })
+        PageContent(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val z = effectiveZoom
+                    scaleX = z
+                    scaleY = z
+                    val clamped = clampZoomOffset(Offset(effectiveX, effectiveY), z, size.width, size.height)
+                    translationX = clamped.x
+                    translationY = clamped.y
+                }
+        )
     }
 }
 

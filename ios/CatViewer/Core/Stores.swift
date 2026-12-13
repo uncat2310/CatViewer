@@ -285,25 +285,49 @@ final class DownloadStore: @unchecked Sendable {
         return records[key]
     }
 
-    func pageFileURL(gallery: Gallery, page: Int, quality: PictureQuality) -> URL {
+    private func pageDirectory(_ gallery: Gallery, quality: PictureQuality) -> URL {
         offlineRoot
             .appendingPathComponent(gallery.key, isDirectory: true)
             .appendingPathComponent(quality.rawValue, isDirectory: true)
-            .appendingPathComponent(String(format: "%05d.image", page))
+    }
+
+    func pageFileURL(gallery: Gallery, page: Int, quality: PictureQuality) -> URL {
+        pageDirectory(gallery, quality: quality)
+            .appendingPathComponent(String(format: "%05d.image", page), isDirectory: false)
+    }
+
+    /// Read the existing pages once, including file metadata. New downloads have no files to probe.
+    private func forEachDownloadedPage(in record: DownloadRecord, visit: (Int) -> Void) {
+        let dir = pageDirectory(record.gallery, quality: record.quality)
+        let directory = open(dir.path, O_RDONLY | O_DIRECTORY)
+        guard directory >= 0 else { return }
+        defer { close(directory) }
+        guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
+        var info = stat()
+        for name in items {
+            // Canonical %05d names, excluding alternate spellings like +0001 or 000001.
+            guard name.hasSuffix(".image"), name.utf8.count >= 11,
+                  name.utf8.count == 11 || !name.hasPrefix("0"),
+                  !name.hasPrefix("+"), let page = Int(name.dropLast(6)),
+                  page > 0, page <= record.gallery.pages,
+                  fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                  info.st_mode & S_IFMT == S_IFREG, info.st_size > 0
+            else { continue }
+            visit(page)
+        }
     }
 
     func downloadedCount(for record: DownloadRecord) -> Int {
-        let dir = offlineRoot
-            .appendingPathComponent(record.gallery.key, isDirectory: true)
-            .appendingPathComponent(record.quality.rawValue, isDirectory: true)
-        guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
-            return 0
-        }
-        return items.filter { url in
-            guard url.pathExtension == "image" else { return false }
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            return size > 0
-        }.count
+        var count = 0
+        forEachDownloadedPage(in: record) { _ in count += 1 }
+        return count
+    }
+
+    func missingPages(for record: DownloadRecord) -> IndexSet {
+        guard record.gallery.pages > 0 else { return [] }
+        var missing = IndexSet(integersIn: 1...record.gallery.pages)
+        forEachDownloadedPage(in: record) { missing.remove($0) }
+        return missing
     }
 
     @discardableResult

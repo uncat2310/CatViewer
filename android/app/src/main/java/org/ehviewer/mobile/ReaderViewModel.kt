@@ -10,8 +10,6 @@ import androidx.work.WorkInfo
 import coil.imageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +17,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -87,7 +86,14 @@ internal fun nearestKnownPage(known: Set<Int>, target: Int): Int =
 internal fun pageForItemIndex(pageStarts: List<PageBoundary>, itemIndex: Int, fallbackPage: Int): Int {
     if (pageStarts.isEmpty()) return fallbackPage
     val clamped = itemIndex.coerceAtLeast(0)
-    return pageStarts.lastOrNull { it.startIndex <= clamped }?.page ?: pageStarts.first().page
+    // Upper bound: fully duplicated or removed pages may share their start index.
+    var low = 0
+    var high = pageStarts.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (pageStarts[mid].startIndex <= clamped) low = mid + 1 else high = mid
+    }
+    return pageStarts[(low - 1).coerceAtLeast(0)].page
 }
 
 internal fun shiftPageBoundariesAfterRemoval(
@@ -138,7 +144,7 @@ internal fun mergeAppendedCatalog(current: BrowseState, nextCat: Catalog): Pair<
 class ReaderViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     val app = application as ReaderApplication
     val preferences = app.preferences.state
-    val library = app.library.entries
+    internal val library = app.library.entries
     val latestResume = app.library.latestResume
     val downloads = app.downloads.records
     val work = MutableStateFlow<Map<String, WorkInfo>>(emptyMap())
@@ -199,20 +205,19 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         viewModelScope.launch {
             app.sessions.state.collectLatest { session.value = it }
         }
-        viewModelScope.launch {
-            // Initialize WorkManager off the Main Thread so frame 1 stays unblocked.
-            val workFlow = withContext(Dispatchers.IO) { app.transfer.work }
-            var prevStates: Map<String, WorkInfo.State> = emptyMap()
-            workFlow.collectLatest { map ->
-                work.value = map
-                val nextStates = map.mapValues { it.value.state }
-                if (nextStates != prevStates) {
-                    prevStates = nextStates
-                    refreshCounts()
-                }
-            }
+        viewModelScope.launch(Dispatchers.IO) {
+            app.transfer.work.collect { work.value = it }
         }
-        viewModelScope.launch { downloads.collectLatest { refreshCounts() } }
+        viewModelScope.launch(Dispatchers.IO) {
+            val index = DownloadCounts()
+            // Ignore byte-progress ticks. A terminal state or a replacement worker invalidates
+            // only its own directory, and one collector serializes scans and publication.
+            val states = work.map { jobs -> jobs.mapValues { it.value.id to it.value.state } }
+                .distinctUntilChanged()
+            combine(downloads, states) { records, runs ->
+                index.refresh(records, runs, app.downloads::downloaded)
+            }.collect { counts.value = it }
+        }
         val restored = saved.get<String>("detail")?.let { raw ->
             readerResult { Gallery.fromJson(org.json.JSONObject(raw)) }.getOrNull()
         }
@@ -554,7 +559,20 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         cancelCatalogJobs(cloud)
         val baseToken = current.scrollResetToken
         val targetResetToken = if (resetScroll) baseToken + 1 else baseToken
-        val initialPageStarts = if (index > 0) listOf(PageBoundary(0, index)) else emptyList()
+        fun pageState(catalog: Catalog, busy: Boolean = false) = current.copy(
+            result = Load(catalog, busy = busy),
+            index = index,
+            pages = when {
+                index <= 0 -> current.pages
+                fresh -> mapOf(index to catalog.url)
+                else -> current.pages + (index to catalog.url)
+            },
+            pageStarts = if (index > 0) listOf(PageBoundary(0, index)) else emptyList(),
+            appending = false,
+            appendError = null,
+            scrollResetToken = targetResetToken,
+            pullRefreshing = false
+        )
         state.value = current.copy(
             result = Load(retainedValue, busy = true),
             appending = false,
@@ -571,16 +589,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                     ?: return false
                 shownSnapshot = snap.catalog
                 prewarmCovers(snap.catalog.galleries)
-                val hydrated = current.copy(
-                    result = Load(snap.catalog, busy = !snap.fresh),
-                    index = index,
-                    pages = if (index > 0) current.pages + (index to snap.catalog.url) else current.pages,
-                    pageStarts = initialPageStarts,
-                    appending = false,
-                    appendError = null,
-                    scrollResetToken = targetResetToken,
-                    pullRefreshing = false
-                )
+                val hydrated = pageState(snap.catalog, busy = !snap.fresh)
                 if (snap.fresh) {
                     commitCatalog(state, hydrated)
                     scheduleNextCatalogPrefetch(cloud, snap.catalog.next)
@@ -621,47 +630,16 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 app.repository.catalog(url, fresh || shownSnapshot != null)
             }.fold(
                 { result ->
-                    prewarmCovers(result.galleries)
-                    val snapCatalog = shownSnapshot
-                    val unchanged = snapCatalog != null &&
-                        snapCatalog.galleries.map(Gallery::key) == result.galleries.map(Gallery::key) &&
-                        snapCatalog.next == result.next &&
-                        snapCatalog.previous == result.previous
-                    val finalCatalog = if (unchanged) requireNotNull(snapCatalog) else result
-                    val updatedPages = when {
-                        index <= 0 -> current.pages
-                        fresh -> mapOf(index to finalCatalog.url)
-                        else -> current.pages + (index to finalCatalog.url)
-                    }
-                    commitCatalog(
-                        state,
-                        current.copy(
-                            result = Load(finalCatalog),
-                            index = index,
-                            pages = updatedPages,
-                            pageStarts = initialPageStarts,
-                            appending = false,
-                            appendError = null,
-                            scrollResetToken = targetResetToken,
-                            pullRefreshing = false
-                        )
-                    )
-                    scheduleNextCatalogPrefetch(cloud, finalCatalog.next)
+                    // Identical keys alone do not imply unchanged page counts, folders or titles.
+                    if (shownSnapshot?.galleries != result.galleries) prewarmCovers(result.galleries)
+                    commitCatalog(state, pageState(result))
+                    scheduleNextCatalogPrefetch(cloud, result.next)
                 },
                 { error ->
                     val snapCatalog = shownSnapshot
                     if (snapCatalog != null) {
                         // Keep cached content usable when offline or temporarily unreachable without marking it fresh.
-                        state.value = current.copy(
-                            result = Load(snapCatalog),
-                            index = index,
-                            pages = if (index > 0) current.pages + (index to snapCatalog.url) else current.pages,
-                            pageStarts = initialPageStarts,
-                            appending = false,
-                            appendError = null,
-                            scrollResetToken = targetResetToken,
-                            pullRefreshing = false
-                        )
+                        state.value = pageState(snapCatalog)
                         message.value = "当前显示缓存内容，${error.userMessage()}"
                     } else {
                         if (retainedValue != null) message.value = error.userMessage()
@@ -726,35 +704,34 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         val forceFresh = refresh || state.detail.error != null
         _detail.value = state.copy(detail = Load(state.detail.value, busy = true))
         detailJob = viewModelScope.launch {
-            var shownCached: Detail? = null
-            if (!forceFresh) {
-                val cached = readerResult { app.repository.cachedDetail(state.seed, overview) }.getOrNull()
-                if (cached != null) {
-                    val (detailValue, isFresh) = cached
-                    shownCached = detailValue
-                    saved["detail"] = detailValue.gallery.toJson().toString()
-                    val openArchive = _detail.value?.openArchiveOnLoad == true
-                    _detail.value = DetailState(detailValue.gallery, Load(detailValue, busy = !isFresh), overview, openArchive, _detail.value?.confirmedFavorite)
-                    if (overview == 0) warmReadingStart(detailValue.gallery)
-                    if (isFresh) return@launch
-                }
+            fun show(value: Detail, busy: Boolean = false) {
+                val active = _detail.value ?: return
+                saved["detail"] = value.gallery.toJson().toString()
+                _detail.value = active.copy(
+                    seed = value.gallery,
+                    detail = Load(value, busy = busy),
+                    overview = overview,
+                    confirmedFavorite = if (refresh) null else active.confirmedFavorite
+                )
             }
-            readerResult { app.repository.detail(state.seed, overview, fresh = forceFresh || shownCached != null) }.fold(
+            val cached = if (forceFresh) null
+                else readerResult { app.repository.cachedDetail(state.seed, overview) }.getOrNull()
+            if (cached != null) {
+                show(cached.first, busy = !cached.second)
+                if (overview == 0) warmReadingStart(cached.first.gallery)
+                if (cached.second) return@launch
+            }
+            readerResult { app.repository.detail(state.seed, overview, fresh = forceFresh || cached != null) }.fold(
                 { value ->
-                    saved["detail"] = value.gallery.toJson().toString()
-                    val openArchive = _detail.value?.openArchiveOnLoad == true
-                    _detail.value = DetailState(value.gallery, Load(value), overview, openArchive, if (refresh) null else _detail.value?.confirmedFavorite)
-                    if (overview == 0 && shownCached == null) warmReadingStart(value.gallery)
+                    show(value)
+                    if (overview == 0 && cached == null) warmReadingStart(value.gallery)
                 },
                 { error ->
-                    val fallback = shownCached
-                    if (fallback != null) {
-                        val openArchive = _detail.value?.openArchiveOnLoad == true
-                        _detail.value = DetailState(fallback.gallery, Load(fallback), overview, openArchive, _detail.value?.confirmedFavorite)
-                    } else {
-                        val openArchive = _detail.value?.openArchiveOnLoad == true
-                        _detail.value = (_detail.value ?: state).copy(detail = Load(state.detail.value, error = error.userMessage()), openArchiveOnLoad = openArchive)
-                    }
+                    val active = _detail.value ?: return@fold
+                    _detail.value = active.copy(
+                        detail = if (cached != null) Load(cached.first)
+                        else Load(state.detail.value, error = error.userMessage())
+                    )
                 }
             )
         }
@@ -772,12 +749,9 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 // Step 1: Fetch start page first to prime showKey for fast JSON showpage API
                 readerResult { app.repository.page(gallery, start, prefs.quality) }
                 // Step 2: Parallel prefetch of next 1..3 pages while user views Details
-                val nextPages = ((start + 1)..minOf(gallery.pages, start + extraCount)).toList()
-                if (nextPages.isNotEmpty()) {
-                    coroutineScope {
-                        nextPages.map { p ->
-                            async { readerResult { app.repository.page(gallery, p, prefs.quality) } }
-                        }.awaitAll()
+                coroutineScope {
+                    for (page in (start + 1)..minOf(gallery.pages, start + extraCount)) {
+                        launch { readerResult { app.repository.page(gallery, page, prefs.quality) } }
                     }
                 }
             }
@@ -966,7 +940,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         message.value = "已加入下载队列"
     }
 
-    fun deleteDownload(record: DownloadRecord) = runTask("已移除下载") { app.transfer.remove(record); refreshCounts() }
+    fun deleteDownload(record: DownloadRecord) = runTask("已移除下载") { app.transfer.remove(record) }
 
     fun clearHistory() {
         app.library.clearHistory()
@@ -1097,12 +1071,6 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 _savingFavorite.value = false
             }
         }
-    }
-
-    private suspend fun refreshCounts() {
-        val records = downloads.value
-        val result = withContext(Dispatchers.IO) { records.mapValues { (_, record) -> app.downloads.downloaded(record) } }
-        if (records == downloads.value) counts.value = result
     }
 
     private fun refreshCacheSize() {

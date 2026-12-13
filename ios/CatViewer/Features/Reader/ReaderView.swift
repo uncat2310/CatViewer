@@ -225,38 +225,8 @@ struct ReaderView: View {
                 },
                 onToggleControls: toggleControls
             )
-        } else if pageTurn == .curl {
-            PageCurlReaderCanvas(
-                window: window,
-                mode: mode,
-                fitMode: prefs.fit,
-                tapZoneEnabled: prefs.tapZoneFlip,
-                reduceMotion: reduceMotion,
-                totalPages: totalPages,
-                currentPage: currentPage,
-                jumpToken: jumpToken,
-                onSpreadChanged: handleSpreadChanged,
-                onToggleControls: toggleControls,
-                onStep: step
-            )
-            .ignoresSafeArea()
-        } else if pageTurn == .cover {
-            CoverReaderCanvas(
-                window: window,
-                mode: mode,
-                fitMode: prefs.fit,
-                tapZoneEnabled: prefs.tapZoneFlip,
-                reduceMotion: reduceMotion,
-                totalPages: totalPages,
-                viewport: viewport,
-                currentPage: currentPage,
-                jumpToken: jumpToken,
-                onSpreadChanged: handleSpreadChanged,
-                onToggleControls: toggleControls,
-                onStep: step
-            )
         } else {
-            PagedReaderCanvas(
+            let input = ReaderCanvasInput(
                 window: window,
                 mode: mode,
                 pageTurn: pageTurn,
@@ -271,6 +241,11 @@ struct ReaderView: View {
                 onToggleControls: toggleControls,
                 onStep: step
             )
+            switch pageTurn {
+            case .curl: PageCurlReaderCanvas(input: input).ignoresSafeArea()
+            case .cover: CoverReaderCanvas(input: input)
+            default: PagedReaderCanvas(input: input)
+            }
         }
     }
 
@@ -546,9 +521,8 @@ private struct SpreadPageContentView: View {
     }
 }
 
-// MARK: - Isolated Paged Reader Canvas (Slide / None, Pure LTR ScrollView)
-
-private struct PagedReaderCanvas: View {
+@MainActor
+private struct ReaderCanvasInput {
     let window: ReaderPageWindow
     let mode: ReadingMode
     let pageTurn: PageTurnStyle
@@ -563,67 +537,54 @@ private struct PagedReaderCanvas: View {
     let onToggleControls: () -> Void
     let onStep: (Int) -> Void
 
+    var spreadCount: Int { readerSpreadCount(totalPages: totalPages, mode: mode) }
+    var targetSlot: Int { readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode) }
+
+    func notify(_ slot: Int) {
+        onSpreadChanged(readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: mode))
+    }
+
+    func layer(slot: Int, active: Bool, zoomedPages: Binding<Set<Int>>) -> some View {
+        let spread = readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: mode)
+        return SpreadPageContentView(
+            window: window,
+            spread: spread,
+            mode: mode,
+            fitMode: fitMode,
+            tapZoneEnabled: tapZoneEnabled,
+            isActive: active,
+            onZoomChanged: { pageNum, zoomed in
+                if zoomed { zoomedPages.wrappedValue.insert(pageNum) }
+                else { zoomedPages.wrappedValue.remove(pageNum) }
+            },
+            onToggleControls: onToggleControls,
+            onStep: onStep
+        )
+        .frame(width: viewport.width, height: viewport.height)
+        .id(slot)
+    }
+}
+
+// MARK: - Isolated Paged Reader Canvas (Slide / None, Pure LTR ScrollView)
+
+private struct PagedReaderCanvas: View {
+    let input: ReaderCanvasInput
+
     @State private var visualSlot: Int?
     @State private var zoomedPages: Set<Int> = []
     @State private var readyForCallbacks: Bool = false
 
-    private var spreadCount: Int {
-        readerSpreadCount(totalPages: totalPages, mode: mode)
-    }
-
-    init(
-        window: ReaderPageWindow,
-        mode: ReadingMode,
-        pageTurn: PageTurnStyle,
-        fitMode: FitMode,
-        tapZoneEnabled: Bool,
-        reduceMotion: Bool,
-        totalPages: Int,
-        viewport: CGSize,
-        currentPage: Int,
-        jumpToken: Int,
-        onSpreadChanged: @escaping (ReaderSpread) -> Void,
-        onToggleControls: @escaping () -> Void,
-        onStep: @escaping (Int) -> Void
-    ) {
-        self.window = window
-        self.mode = mode
-        self.pageTurn = pageTurn
-        self.fitMode = fitMode
-        self.tapZoneEnabled = tapZoneEnabled
-        self.reduceMotion = reduceMotion
-        self.totalPages = max(1, totalPages)
-        self.viewport = viewport
-        self.currentPage = currentPage
-        self.jumpToken = jumpToken
-        self.onSpreadChanged = onSpreadChanged
-        self.onToggleControls = onToggleControls
-        self.onStep = onStep
-        _visualSlot = State(initialValue: readerVisualSlot(forPage: currentPage, totalPages: self.totalPages, mode: mode))
+    init(input: ReaderCanvasInput) {
+        self.input = input
+        _visualSlot = State(initialValue: input.targetSlot)
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 0) {
-                    ForEach(0..<spreadCount, id: \.self) { slot in
-                        let spread = readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: mode)
-                        SpreadPageContentView(
-                            window: window,
-                            spread: spread,
-                            mode: mode,
-                            fitMode: fitMode,
-                            tapZoneEnabled: tapZoneEnabled,
-                            isActive: visualSlot == slot,
-                            onZoomChanged: { pageNum, zoomed in
-                                if zoomed { zoomedPages.insert(pageNum) }
-                                else { zoomedPages.remove(pageNum) }
-                            },
-                            onToggleControls: onToggleControls,
-                            onStep: onStep
-                        )
-                        .frame(width: viewport.width, height: viewport.height)
-                        .id(slot)
+                    ForEach(0..<input.spreadCount, id: \.self) { slot in
+                        input.layer(slot: slot, active: visualSlot == slot, zoomedPages: $zoomedPages)
                     }
                 }
                 .scrollTargetLayout()
@@ -634,7 +595,7 @@ private struct PagedReaderCanvas: View {
             .environment(\.layoutDirection, .leftToRight)
             .ignoresSafeArea()
             .onAppear {
-                let target = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
+                let target = input.targetSlot
                 if visualSlot != target {
                     visualSlot = target
                 }
@@ -645,14 +606,14 @@ private struct PagedReaderCanvas: View {
             .onChange(of: visualSlot) { _, newSlot in
                 zoomedPages.removeAll()
                 guard readyForCallbacks, let newSlot else { return }
-                onSpreadChanged(readerSpread(atVisualSlot: newSlot, totalPages: totalPages, mode: mode))
+                input.notify(newSlot)
             }
-            .onChange(of: jumpToken) { _, _ in
+            .onChange(of: input.jumpToken) { _, _ in
                 zoomedPages.removeAll()
-                let target = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
+                let target = input.targetSlot
                 if visualSlot != target {
                     let distance = abs(target - (visualSlot ?? target))
-                    if pageTurn != .none && !reduceMotion && distance == 1 {
+                    if input.pageTurn != .none && !input.reduceMotion && distance == 1 {
                         withAnimation(.easeOut(duration: 0.20)) {
                             visualSlot = target
                         }
@@ -661,7 +622,7 @@ private struct PagedReaderCanvas: View {
                     }
                 }
             }
-            .onChange(of: viewport) { _, _ in
+            .onChange(of: input.viewport) { _, _ in
                 if let active = visualSlot {
                     proxy.scrollTo(active, anchor: .center)
                 }
@@ -678,18 +639,7 @@ private struct CoverReaderCanvas: View {
         case pullingPreviousOver(incoming: Int)
     }
 
-    let window: ReaderPageWindow
-    let mode: ReadingMode
-    let fitMode: FitMode
-    let tapZoneEnabled: Bool
-    let reduceMotion: Bool
-    let totalPages: Int
-    let viewport: CGSize
-    let currentPage: Int
-    let jumpToken: Int
-    let onSpreadChanged: (ReaderSpread) -> Void
-    let onToggleControls: () -> Void
-    let onStep: (Int) -> Void
+    let input: ReaderCanvasInput
 
     @State private var currentSlot: Int
     @State private var dragX: CGFloat = 0
@@ -700,42 +650,14 @@ private struct CoverReaderCanvas: View {
     @State private var isProgrammaticAnimating: Bool = false
     @GestureState private var isUserDragging: Bool = false
 
-    private var spreadCount: Int {
-        readerSpreadCount(totalPages: totalPages, mode: mode)
-    }
-
-    init(
-        window: ReaderPageWindow,
-        mode: ReadingMode,
-        fitMode: FitMode,
-        tapZoneEnabled: Bool,
-        reduceMotion: Bool,
-        totalPages: Int,
-        viewport: CGSize,
-        currentPage: Int,
-        jumpToken: Int,
-        onSpreadChanged: @escaping (ReaderSpread) -> Void,
-        onToggleControls: @escaping () -> Void,
-        onStep: @escaping (Int) -> Void
-    ) {
-        self.window = window
-        self.mode = mode
-        self.fitMode = fitMode
-        self.tapZoneEnabled = tapZoneEnabled
-        self.reduceMotion = reduceMotion
-        self.totalPages = max(1, totalPages)
-        self.viewport = viewport
-        self.currentPage = currentPage
-        self.jumpToken = jumpToken
-        self.onSpreadChanged = onSpreadChanged
-        self.onToggleControls = onToggleControls
-        self.onStep = onStep
-        _currentSlot = State(initialValue: readerVisualSlot(forPage: currentPage, totalPages: self.totalPages, mode: mode))
-        _lastJumpToken = State(initialValue: jumpToken)
+    init(input: ReaderCanvasInput) {
+        self.input = input
+        _currentSlot = State(initialValue: input.targetSlot)
+        _lastJumpToken = State(initialValue: input.jumpToken)
     }
 
     var body: some View {
-        let w = max(1, viewport.width)
+        let w = max(1, input.viewport.width)
         let progress = min(1.0, max(0.0, abs(dragX) / w))
 
         ZStack {
@@ -756,13 +678,13 @@ private struct CoverReaderCanvas: View {
                 switch role {
                 case .turningCurrentAway:
                     spreadLayer(slot: currentSlot, active: true)
-                        .shadow(color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14, x: mode.isRTL ? -6 : 6, y: 0)
+                        .shadow(color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14, x: input.mode.isRTL ? -6 : 6, y: 0)
                         .offset(x: dragX)
                         .zIndex(2)
                 case let .pullingPreviousOver(incoming):
-                    let incomingOffset = mode.isRTL ? (w + dragX) : (-w + dragX)
+                    let incomingOffset = input.mode.isRTL ? (w + dragX) : (-w + dragX)
                     spreadLayer(slot: incoming, active: false)
-                        .shadow(color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14, x: mode.isRTL ? -6 : 6, y: 0)
+                        .shadow(color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14, x: input.mode.isRTL ? -6 : 6, y: 0)
                         .offset(x: incomingOffset)
                         .zIndex(2)
                 }
@@ -772,7 +694,7 @@ private struct CoverReaderCanvas: View {
                     .zIndex(2)
             }
         }
-        .frame(width: viewport.width, height: viewport.height)
+        .frame(width: input.viewport.width, height: input.viewport.height)
         .clipped()
         .contentShape(Rectangle())
         .simultaneousGesture(
@@ -811,13 +733,13 @@ private struct CoverReaderCanvas: View {
                 }
             }
         }
-        .onChange(of: jumpToken) { _, newToken in
+        .onChange(of: input.jumpToken) { _, newToken in
             guard newToken != lastJumpToken else { return }
             lastJumpToken = newToken
-            let target = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
+            let target = input.targetSlot
             animateProgrammaticTransition(to: target, width: w)
         }
-        .onChange(of: viewport) { _, _ in
+        .onChange(of: input.viewport) { _, _ in
             if activeRole != nil || dragX != 0 {
                 animGeneration &+= 1
                 commitSlot(currentSlot, notifyParent: false)
@@ -828,37 +750,21 @@ private struct CoverReaderCanvas: View {
     }
 
     private func spreadLayer(slot: Int, active: Bool) -> some View {
-        let spread = readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: mode)
-        return SpreadPageContentView(
-            window: window,
-            spread: spread,
-            mode: mode,
-            fitMode: fitMode,
-            tapZoneEnabled: tapZoneEnabled,
-            isActive: active,
-            onZoomChanged: { pageNum, zoomed in
-                if zoomed { zoomedPages.insert(pageNum) }
-                else { zoomedPages.remove(pageNum) }
-            },
-            onToggleControls: onToggleControls,
-            onStep: onStep
-        )
-        .frame(width: viewport.width, height: viewport.height)
-        .id(slot)
+        input.layer(slot: slot, active: active, zoomedPages: $zoomedPages)
     }
 
     private func adjacentSlot(from slot: Int, forward: Bool) -> Int? {
-        let step = (mode.isRTL ? -1 : 1) * (forward ? 1 : -1)
+        let step = (input.mode.isRTL ? -1 : 1) * (forward ? 1 : -1)
         let candidate = slot + step
-        return (0..<spreadCount).contains(candidate) ? candidate : nil
+        return (0..<input.spreadCount).contains(candidate) ? candidate : nil
     }
 
     private func updateDrag(dx: CGFloat, width: CGFloat) {
-        let isForwardDrag = mode.isRTL ? (dx > 0) : (dx < 0)
+        let isForwardDrag = input.mode.isRTL ? (dx > 0) : (dx < 0)
         if isForwardDrag {
             if let next = adjacentSlot(from: currentSlot, forward: true) {
                 activeRole = .turningCurrentAway(underneath: next)
-                dragX = mode.isRTL ? min(width, max(0, dx)) : max(-width, min(0, dx))
+                dragX = input.mode.isRTL ? min(width, max(0, dx)) : max(-width, min(0, dx))
             } else {
                 activeRole = nil
                 dragX = dx * 0.22
@@ -866,7 +772,7 @@ private struct CoverReaderCanvas: View {
         } else if dx != 0 {
             if let prev = adjacentSlot(from: currentSlot, forward: false) {
                 activeRole = .pullingPreviousOver(incoming: prev)
-                dragX = mode.isRTL ? max(-width, min(0, dx)) : min(width, max(0, dx))
+                dragX = input.mode.isRTL ? max(-width, min(0, dx)) : min(width, max(0, dx))
             } else {
                 activeRole = nil
                 dragX = dx * 0.22
@@ -888,17 +794,17 @@ private struct CoverReaderCanvas: View {
 
         switch role {
         case let .turningCurrentAway(underneath):
-            let effective = mode.isRTL ? max(dx, predictedDx) : -min(dx, predictedDx)
-            let direct = mode.isRTL ? dx : -dx
+            let effective = input.mode.isRTL ? max(dx, predictedDx) : -min(dx, predictedDx)
+            let direct = input.mode.isRTL ? dx : -dx
             shouldCommit = direct > threshold || effective > velocityThreshold
             destSlot = underneath
-            endX = mode.isRTL ? width : -width
+            endX = input.mode.isRTL ? width : -width
         case let .pullingPreviousOver(incoming):
-            let effective = mode.isRTL ? -min(dx, predictedDx) : max(dx, predictedDx)
-            let direct = mode.isRTL ? -dx : dx
+            let effective = input.mode.isRTL ? -min(dx, predictedDx) : max(dx, predictedDx)
+            let direct = input.mode.isRTL ? -dx : dx
             shouldCommit = direct > threshold || effective > velocityThreshold
             destSlot = incoming
-            endX = mode.isRTL ? -width : width
+            endX = input.mode.isRTL ? -width : width
         }
 
         animGeneration &+= 1
@@ -924,7 +830,7 @@ private struct CoverReaderCanvas: View {
     }
 
     private func animateProgrammaticTransition(to rawTarget: Int, width: CGFloat) {
-        let target = min(max(0, rawTarget), spreadCount - 1)
+        let target = min(max(0, rawTarget), input.spreadCount - 1)
         zoomedPages.removeAll()
         animGeneration &+= 1
         let gen = animGeneration
@@ -940,13 +846,13 @@ private struct CoverReaderCanvas: View {
         }
 
         guard target != currentSlot else { return }
-        if reduceMotion || abs(target - currentSlot) != 1 {
+        if input.reduceMotion || abs(target - currentSlot) != 1 {
             commitSlot(target, notifyParent: false)
             return
         }
 
-        let isAdvancing = mode.isRTL ? (target < currentSlot) : (target > currentSlot)
-        let endX: CGFloat = isAdvancing ? (mode.isRTL ? width : -width) : (mode.isRTL ? -width : width)
+        let isAdvancing = input.mode.isRTL ? (target < currentSlot) : (target > currentSlot)
+        let endX: CGFloat = isAdvancing ? (input.mode.isRTL ? width : -width) : (input.mode.isRTL ? -width : width)
         var setupTx = Transaction()
         setupTx.disablesAnimations = true
         withTransaction(setupTx) {
@@ -973,7 +879,7 @@ private struct CoverReaderCanvas: View {
             isProgrammaticAnimating = false
         }
         if notifyParent {
-            onSpreadChanged(readerSpread(atVisualSlot: slot, totalPages: totalPages, mode: mode))
+            input.notify(slot)
         }
     }
 }
@@ -994,20 +900,10 @@ private final class SpreadHostController: UIHostingController<SpreadPageContentV
 }
 
 private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
-    let window: ReaderPageWindow
-    let mode: ReadingMode
-    let fitMode: FitMode
-    let tapZoneEnabled: Bool
-    let reduceMotion: Bool
-    let totalPages: Int
-    let currentPage: Int
-    let jumpToken: Int
-    let onSpreadChanged: (ReaderSpread) -> Void
-    let onToggleControls: () -> Void
-    let onStep: (Int) -> Void
+    let input: ReaderCanvasInput
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
+        Coordinator(parent: input)
     }
 
     func makeUIViewController(context: Context) -> UIPageViewController {
@@ -1023,9 +919,9 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
         for gr in pvc.gestureRecognizers where gr is UITapGestureRecognizer {
             gr.isEnabled = false
         }
-        let startSlot = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
+        let startSlot = input.targetSlot
         context.coordinator.currentSlot = startSlot
-        context.coordinator.lastJumpToken = jumpToken
+        context.coordinator.lastJumpToken = input.jumpToken
         let initialVC = context.coordinator.makeHostController(forVisualSlot: startSlot)
         pvc.setViewControllers([initialVC], direction: .forward, animated: false)
         return pvc
@@ -1033,27 +929,27 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
 
     func updateUIViewController(_ pvc: UIPageViewController, context: Context) {
         let coord = context.coordinator
-        coord.parent = self
+        coord.parent = input
         coord.updatePanEnabled(on: pvc)
 
-        if coord.lastFitMode != fitMode || coord.lastTapZoneEnabled != tapZoneEnabled {
-            coord.lastFitMode = fitMode
-            coord.lastTapZoneEnabled = tapZoneEnabled
+        if coord.lastFitMode != input.fitMode || coord.lastTapZoneEnabled != input.tapZoneEnabled {
+            coord.lastFitMode = input.fitMode
+            coord.lastTapZoneEnabled = input.tapZoneEnabled
             if let visible = pvc.viewControllers?.first as? SpreadHostController {
                 visible.rootView = coord.makeRootView(forVisualSlot: visible.visualSlot)
             }
         }
 
-        if coord.lastJumpToken != jumpToken {
-            coord.lastJumpToken = jumpToken
-            let targetSlot = readerVisualSlot(forPage: currentPage, totalPages: totalPages, mode: mode)
+        if coord.lastJumpToken != input.jumpToken {
+            coord.lastJumpToken = input.jumpToken
+            let targetSlot = input.targetSlot
             coord.navigate(on: pvc, toVisualSlot: targetSlot)
         }
     }
 
     @MainActor
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
-        var parent: PageCurlReaderCanvas
+        var parent: ReaderCanvasInput
         var currentSlot: Int = 0
         var lastJumpToken: Int = 0
         var lastFitMode: FitMode
@@ -1063,15 +959,13 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
         private var zoomedPages: Set<Int> = []
         private weak var pageViewController: UIPageViewController?
 
-        init(parent: PageCurlReaderCanvas) {
+        init(parent: ReaderCanvasInput) {
             self.parent = parent
             self.lastFitMode = parent.fitMode
             self.lastTapZoneEnabled = parent.tapZoneEnabled
         }
 
-        private var spreadCount: Int {
-            readerSpreadCount(totalPages: parent.totalPages, mode: parent.mode)
-        }
+        private var spreadCount: Int { parent.spreadCount }
 
         func makeRootView(forVisualSlot slot: Int) -> SpreadPageContentView {
             let spread = readerSpread(atVisualSlot: slot, totalPages: parent.totalPages, mode: parent.mode)
@@ -1175,7 +1069,7 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
             zoomedPages.removeAll()
             updatePanEnabled(on: pageViewController)
             currentSlot = visible.visualSlot
-            parent.onSpreadChanged(readerSpread(atVisualSlot: visible.visualSlot, totalPages: parent.totalPages, mode: parent.mode))
+            parent.notify(visible.visualSlot)
         }
     }
 }
@@ -1341,13 +1235,7 @@ private struct ZoomablePageView: View {
                         handleEdgeOrToggleTap(at: location, in: geo.size)
                     }
                 } else {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text("第 \(pageNumber) 页")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(CatTheme.inkSecondary)
-                    }
+                    ReaderLoadingPage(pageNumber: pageNumber, spacing: 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .onTapGesture(count: 1) { location in
@@ -1460,6 +1348,21 @@ private struct ZoomablePageView: View {
     }
 }
 
+private struct ReaderLoadingPage: View {
+    let pageNumber: Int
+    let spacing: CGFloat
+
+    var body: some View {
+        VStack(spacing: spacing) {
+            ProgressView()
+            Text("第 \(pageNumber) 页")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(CatTheme.inkSecondary)
+        }
+    }
+}
+
 private struct WebtoonPageView: View {
     let pageNumber: Int
     let slot: PageSlotState
@@ -1491,13 +1394,7 @@ private struct WebtoonPageView: View {
                 }
                 .padding(20)
             } else {
-                VStack(spacing: 8) {
-                    ProgressView()
-                    Text("第 \(pageNumber) 页")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(CatTheme.inkSecondary)
-                }
+                ReaderLoadingPage(pageNumber: pageNumber, spacing: 8)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

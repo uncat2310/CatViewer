@@ -2629,6 +2629,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   justify-content: flex-start;
 }
 .reader-stage.webtoon-mode {
+  overflow-anchor: none;
   flex-direction: column;
   justify-content: flex-start;
   align-items: center;
@@ -2661,6 +2662,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 .reader-stage.fit-original .reader-img { max-width: none; max-height: none; width: auto; height: auto; }
 
 .webtoon-slot {
+  flex: none;
   width: min(96%, 960px);
   min-height: 460px;
   display: flex;
@@ -2671,7 +2673,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 }
 .webtoon-slot img { width: 100%; height: auto; display: block; }
 .reader-stage.webtoon-mode.fit-width .webtoon-slot { width: 100%; }
-.reader-stage.webtoon-mode.fit-original .webtoon-slot { width: auto; max-width: none; }
+.reader-stage.webtoon-mode.fit-original .webtoon-slot { width: var(--page-width, auto); max-width: none; }
 .reader-stage.webtoon-mode.fit-original .webtoon-slot img { width: auto; max-width: none; }
 .webtoon-page-tag {
   position: absolute;

@@ -198,7 +198,7 @@ internal class ReaderPageWindow(
         val newlyVisible = nextVisible - visible
         visible = nextVisible
         ordered = next
-        near = if (spec.fit == Fit.Actual) emptySet() else next.filterNot(visible::contains).take(safeStride + 4).toSet()
+        near = if (spec.fit == Fit.Actual) emptySet() else next.subList(visibleCount, minOf(next.size, visibleCount + safeStride + 4)).toSet()
         size = spec
         val retainLow = (clamped - safeStride - 1).coerceAtLeast(1)
         val retainHigh = (clamped + safeStride + 1).coerceAtMost(total)
@@ -300,10 +300,11 @@ internal class ReaderPageWindow(
         // Prioritize the visible page completely before launching new background prefetch transfers.
         var available = if (visibleStillLoading) 0 else (baseLimit - activeBackground).coerceAtLeast(0)
         val now = SystemClock.elapsedRealtime()
-        val immediateNext = ordered.filterNot(visible::contains).take(2).toSet()
         var earliestRetryDelay = Long.MAX_VALUE
 
-        for (number in ordered.filterNot(visible::contains)) {
+        // readerPageOrder always places the whole visible spread first.
+        for (index in visible.size until ordered.size) {
+            val number = ordered[index]
             warm(number)
             if (available <= 0) continue
             val state = slot(number)
@@ -313,14 +314,13 @@ internal class ReaderPageWindow(
                 available--
                 load(number)
             } else {
-                val urgent = number in immediateNext
-                val maxAttempts = if (urgent) 3 else 2
+                val urgent = index - visible.size < 2
                 if (shouldAutoRetryPrefetch(err, state.autoRetries, now, state.nextRetryAt, urgent)) {
                     state.autoRetries++
                     state.state.value = Load(busy = true)
                     available--
                     load(number)
-                } else if (state.autoRetries < maxAttempts && state.nextRetryAt > now &&
+                } else if (state.nextRetryAt > now &&
                     shouldAutoRetryPrefetch(err, state.autoRetries, state.nextRetryAt, state.nextRetryAt, urgent)
                 ) {
                     earliestRetryDelay = minOf(earliestRetryDelay, state.nextRetryAt - now)
@@ -360,7 +360,7 @@ internal class ReaderPageWindow(
             )
             item.transfer = null
             recount()
-            if (number in near || number in visible) warm(number)
+            if (number in visible) warm(number)
             pump()
         }
     }
@@ -370,13 +370,14 @@ internal class ReaderPageWindow(
         val slot = slot(number)
         val spec = size ?: return
         val page = slot.state.value.value ?: return
-        if (slot.decode != null) return
+        // A mounted page already has an AsyncImage request. Warm only offscreen pages.
+        if (slot.mounted > 0 || slot.decode != null) return
         slot.decode = scope.launch {
             try {
                 val result = decodeSlots.withPermit { loader.execute(spec.request(context, page)) }
-                if (result is ErrorResult) slot.decode = null
+                if (result is ErrorResult && slot.decode === coroutineContext[Job]) slot.decode = null
             } catch (t: Throwable) {
-                slot.decode = null
+                if (slot.decode === coroutineContext[Job]) slot.decode = null
                 throw t
             }
         }

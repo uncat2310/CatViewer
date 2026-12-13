@@ -69,7 +69,6 @@ data class Preferences(
     val continuousScroll: Boolean = true,
     val tapZoneFlip: Boolean = true,
     val volumeKeyFlip: Boolean = true,
-    val showReaderStatus: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val lastShelf: String = Shelf.Cloud.name
 )
@@ -426,14 +425,17 @@ fun HttpUrl.isSite(): Boolean =
     scheme == "https" && port == 443 && username.isEmpty() && password.isEmpty() &&
         Site.entries.any { it.host == host }
 
-fun galleryAddress(raw: String): HttpUrl? {
-    val url = raw.trim().toHttpUrlOrNull() ?: return null
+fun galleryAddress(raw: String): HttpUrl? = raw.trim().toHttpUrlOrNull()?.let(::galleryAddress)
+
+internal fun galleryAddress(url: HttpUrl): HttpUrl? {
     if (!url.isSite()) return null
     val parts = url.pathSegments.filter(String::isNotEmpty)
     if (parts.size != 3 || parts[0] != "g" || parts[1].toLongOrNull()?.let { it > 0 } != true ||
         !galleryTokenRegex.matches(parts[2])
     ) return null
-    return url.newBuilder().encodedPath("/g/${parts[1]}/${parts[2]}/")
+    val path = "/g/${parts[1]}/${parts[2]}/"
+    if (url.encodedPath == path && url.encodedQuery == null && url.fragment == null) return url
+    return url.newBuilder().encodedPath(path)
         .query(null).fragment(null).build()
 }
 

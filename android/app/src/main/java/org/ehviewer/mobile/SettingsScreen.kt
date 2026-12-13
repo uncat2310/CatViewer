@@ -78,6 +78,23 @@ private val metaMinuteOptions = listOf(0, 5, 15, 30, 60, 120)
 private val cacheMbOptions = listOf(128, 256, 512, 1024, 2048)
 
 @Composable
+private fun <T> AppearanceSetting(
+    title: String,
+    items: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit
+) {
+    SegmentedSetting(
+        title, items, selected, label, onSelect,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+        titleColor = MaterialTheme.colorScheme.onSurface,
+        spacing = 10.dp
+    )
+}
+
+@Composable
 fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
@@ -281,40 +298,28 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             // 2. Appearance Group (Inline Segmented Controls!)
             item(key = "appearance") {
                 InsetGroup(title = "外观") {
-                    SegmentedSetting(
+                    AppearanceSetting(
                         title = "界面主题",
                         items = Appearance.entries,
                         selected = prefs.appearance,
                         label = Appearance::label,
-                        onSelect = { theme -> store.update { it.copy(appearance = theme) } },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        titleColor = colors.onSurface,
-                        spacing = 10.dp
+                        onSelect = { theme -> store.update { it.copy(appearance = theme) } }
                     )
                     InsetDivider()
-                    SegmentedSetting(
+                    AppearanceSetting(
                         title = "画廊列表布局",
                         items = catalogLayoutOptions,
                         selected = prefs.compactCatalog,
                         label = { if (it) "详细列表" else "封面网格" },
-                        onSelect = { compact -> store.update { it.copy(compactCatalog = compact) } },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        titleColor = colors.onSurface,
-                        spacing = 10.dp
+                        onSelect = { compact -> store.update { it.copy(compactCatalog = compact) } }
                     )
                     InsetDivider()
-                    SegmentedSetting(
+                    AppearanceSetting(
                         title = "列表浏览方式",
                         items = browsePagingOptions,
                         selected = prefs.continuousScroll,
                         label = { if (it) "连续滚动" else "传统分页" },
-                        onSelect = { continuous -> vm.setContinuousScroll(continuous) },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        titleColor = colors.onSurface,
-                        spacing = 10.dp
+                        onSelect = { continuous -> vm.setContinuousScroll(continuous) }
                     )
                 }
             }

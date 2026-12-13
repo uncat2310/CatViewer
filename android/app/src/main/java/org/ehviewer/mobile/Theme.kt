@@ -75,8 +75,6 @@ data class ReaderPalette(
     val controls: Color,
     val controlBorder: Color,
     val statusBg: Color,
-    val pillBg: Color,
-    val readyDot: Color,
     val track: Color
 )
 
@@ -85,8 +83,6 @@ private val lightReaderPalette = ReaderPalette(
     controls = Color(0xF7FFFFFF),
     controlBorder = Color(0x16000000),
     statusBg = Color(0xE0FFFFFF),
-    pillBg = Color(0x0E000000),
-    readyDot = Color(0xFF1F8A4C),
     track = Color(0x22000000)
 )
 
@@ -95,8 +91,6 @@ private val darkReaderPalette = ReaderPalette(
     controls = Color(0xF01C1C1E),
     controlBorder = Color(0x22FFFFFF),
     statusBg = Color(0xC4141416),
-    pillBg = Color(0x1EFFFFFF),
-    readyDot = Color(0xFF34C759),
     track = Color(0x38FFFFFF)
 )
 
