@@ -1002,7 +1002,7 @@ private struct CoverReaderCanvas: View {
         }
 
         let isAdvancing = mode.isRTL ? (target < currentSlot) : (target > currentSlot)
-        let endX: CGFloat
+        let endX: CGFloat = isAdvancing ? (mode.isRTL ? width : -width) : (mode.isRTL ? -width : width)
         var setupTx = Transaction()
         setupTx.disablesAnimations = true
         withTransaction(setupTx) {
@@ -1010,11 +1010,9 @@ private struct CoverReaderCanvas: View {
             if isAdvancing {
                 activeRole = .turningCurrentAway(underneath: target)
                 dragX = 0
-                endX = mode.isRTL ? width : -width
             } else {
                 activeRole = .pullingPreviousOver(incoming: target)
                 dragX = 0
-                endX = mode.isRTL ? -width : width
             }
         }
 
