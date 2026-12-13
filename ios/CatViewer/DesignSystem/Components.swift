@@ -88,11 +88,13 @@ struct CachedCoverView: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let memKey = urlString.isEmpty ? "" : "cover:\(urlString):\(Int(maxPixelSize))"
+        let displayImage = image ?? (memKey.isEmpty ? nil : appState.imageCache.memoryImage(for: memKey))
         ZStack {
             CatTheme.surfaceTertiary
 
-            if let image {
-                Image(uiImage: image)
+            if let displayImage {
+                Image(uiImage: displayImage)
                     .resizable()
                     .scaledToFill()
                     .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -225,13 +227,19 @@ struct PaginationCapsule: View {
                     jumpText = currentPage > 0 ? String(currentPage) : ""
                     showJumpAlert = true
                 } label: {
-                    Text(currentPage > 0 ? "第 \(currentPage) 页" : "末页")
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(CatTheme.accent)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(CatTheme.accentSoft, in: Capsule())
+                    HStack(spacing: 6) {
+                        if busy {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
+                        Text(currentPage > 0 ? "第 \(currentPage) 页" : "末页")
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(CatTheme.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(CatTheme.accentSoft, in: Capsule())
                 }
                 .disabled(busy)
                 .accessibilityLabel("跳转到指定页码")

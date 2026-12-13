@@ -13,8 +13,8 @@ final class ImageCache: @unchecked Sendable {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         self.coverDirectory = caches.appendingPathComponent("CatViewer/covers", isDirectory: true)
         try? FileManager.default.createDirectory(at: coverDirectory, withIntermediateDirectories: true)
-        memory.countLimit = 180
-        memory.totalCostLimit = 96 * 1024 * 1024 // 96 MB RAM budget
+        memory.countLimit = 280
+        memory.totalCostLimit = 128 * 1024 * 1024 // 128 MB RAM budget
     }
 
     func memoryImage(for key: String) -> UIImage? {
@@ -89,15 +89,15 @@ final class ImageCache: @unchecked Sendable {
         return await task.value
     }
 
-    func prewarmCovers(_ galleries: [Gallery], network: NetworkClient, session: Session) {
-        let targets = galleries.prefix(12).map(\.cover).filter { !$0.isEmpty }
+    func prewarmCovers(_ galleries: [Gallery], network: NetworkClient, session: Session, limit: Int = 25, maxPixelSize: CGFloat = 520) {
+        let targets = galleries.prefix(limit).map(\.cover).filter { !$0.isEmpty }
         guard !targets.isEmpty else { return }
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             await withTaskGroup(of: Void.self) { group in
                 for cover in targets {
                     group.addTask {
-                        _ = await self.loadCover(urlString: cover, maxPixelSize: 480, network: network, session: session)
+                        _ = await self.loadCover(urlString: cover, maxPixelSize: maxPixelSize, network: network, session: session)
                     }
                 }
             }

@@ -234,6 +234,7 @@ struct ScopedSearchView: View {
     @State private var pageIndex: Int = 1
     @State private var pages: [Int: URL] = [:]
     @State private var loadGeneration: Int = 0
+    @State private var prefetchTask: Task<Void, Never>? = nil
 
     private var baseRequest: CatalogRequest {
         CatalogRequest(site: site, channel: .latest, query: query)
@@ -310,9 +311,14 @@ struct ScopedSearchView: View {
                 await load(url: baseRequest.url(), page: 1, fresh: false)
             }
         }
+        .onDisappear {
+            prefetchTask?.cancel()
+            prefetchTask = nil
+        }
     }
 
     private func load(url: URL, page: Int, fresh: Bool) async {
+        prefetchTask?.cancel()
         loadGeneration &+= 1
         let gen = loadGeneration
         result = LoadState(value: result.value, busy: true)
@@ -328,6 +334,21 @@ struct ScopedSearchView: View {
             if page > 0 { pages[page] = catalog.url }
             pageIndex = page
             result = LoadState(value: catalog)
+            if let nextURL = catalog.next {
+                let activeSession = appState.session
+                let metaMinutes = appState.preferences.metaMinutes
+                prefetchTask = Task {
+                    try? await Task.sleep(for: .milliseconds(320))
+                    guard !Task.isCancelled else { return }
+                    if let nextCat = await appState.repository.prefetchCatalog(
+                        url: nextURL,
+                        session: activeSession,
+                        metaMinutes: metaMinutes
+                    ), !Task.isCancelled {
+                        appState.imageCache.prewarmCovers(nextCat.galleries, network: appState.network, session: activeSession, limit: 16)
+                    }
+                }
+            }
         } catch {
             guard gen == loadGeneration else { return }
             result = LoadState(value: result.value, error: error.userMessage)

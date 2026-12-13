@@ -57,6 +57,13 @@ actor GalleryRepository {
         let retryAt: Date
     }
 
+    private struct TimedCatalog {
+        let value: Catalog
+        let expires: Date
+    }
+
+    private var catalogMemoryCache: [String: TimedCatalog] = [:]
+    private var inflightCatalogs: [String: Task<Catalog, Error>] = [:]
     private var detailsCache: [String: TimedDetail] = [:]
     private var routesCache: [String: RouteKey] = [:]
     private var pageMetaCache: [String: TimedPage] = [:]
@@ -96,11 +103,41 @@ actor GalleryRepository {
     }
 
     func catalog(url: URL, session: Session, metaMinutes: Int, fresh: Bool = false) async throws -> Catalog {
-        let result = try await fetchMetadata(url: url, session: session, metaMinutes: metaMinutes, fresh: fresh) {
-            try HTMLParser.catalog(base: $0, html: $1)
+        let key = "\(session.cacheKey)|\(url.absoluteString)"
+        let now = Date()
+        if !fresh, let mem = catalogMemoryCache[key], mem.expires > now {
+            return mem.value
         }
-        writeSnapshot(scopeKey: session.cacheKey, url: url, catalog: result)
+        if !fresh, let existing = inflightCatalogs[key] {
+            return try await existing.value
+        }
+        let task = Task<Catalog, Error> {
+            let result = try await self.fetchMetadata(url: url, session: session, metaMinutes: metaMinutes, fresh: fresh) { u, html in
+                try HTMLParser.catalog(base: u, html: html)
+            }
+            self.writeSnapshot(scopeKey: session.cacheKey, url: url, catalog: result)
+            return result
+        }
+        inflightCatalogs[key] = task
+        defer { inflightCatalogs.removeValue(forKey: key) }
+        let result = try await task.value
+        let ttl = TimeInterval(max(metaMinutes, 1) * 60)
+        catalogMemoryCache[key] = TimedCatalog(value: result, expires: Date().addingTimeInterval(ttl))
+        if catalogMemoryCache.count > 36 {
+            if let oldest = catalogMemoryCache.min(by: { $0.value.expires < $1.value.expires })?.key {
+                catalogMemoryCache.removeValue(forKey: oldest)
+            }
+        }
         return result
+    }
+
+    /// Quietly prefetches a catalog URL into memory/disk cache if not already fresh or in-flight.
+    func prefetchCatalog(url: URL, session: Session, metaMinutes: Int) async -> Catalog? {
+        let key = "\(session.cacheKey)|\(url.absoluteString)"
+        if let mem = catalogMemoryCache[key], mem.expires > Date() {
+            return mem.value
+        }
+        return try? await catalog(url: url, session: session, metaMinutes: metaMinutes, fresh: false)
     }
 
     private func writeSnapshot(scopeKey: String, url: URL, catalog: Catalog) {
@@ -621,6 +658,7 @@ actor GalleryRepository {
     }
 
     func clearCatalogCache() {
+        catalogMemoryCache.removeAll()
         detailsCache.removeAll()
         routesCache.removeAll()
         pageMetaCache.removeAll()

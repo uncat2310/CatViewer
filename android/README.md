@@ -44,7 +44,7 @@
 
 ### 下载安装
 
-前往 [Releases 页面](https://github.com/uncat2310/CatViewer/releases/latest) 下载最新 `CatViewer-Android_2.1.6.apk` 直接安装（旧版用户可直接无损覆盖升级，保留所有登录态、收藏与离线记录）。
+前往 [Releases 页面](https://github.com/uncat2310/CatViewer/releases/latest) 下载最新 `CatViewer-Android_2.1.7.apk` 直接安装（旧版用户可直接无损覆盖升级，保留所有登录态、收藏与离线记录）。
 
 ### 本地构建与测试
 

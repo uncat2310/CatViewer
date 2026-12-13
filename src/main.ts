@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '2.1.6';
+const APP_VERSION = '2.1.7';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -546,8 +546,8 @@ async function loadCatalog(
   } catch (e) {
     if (seq !== requestSeq) return;
     errorText = errMsg(e);
-    if (detail) {
-      showStatus(`加载画廊预览失败：${errorText}`);
+    if (catalog) {
+      showStatus(`翻页或刷新失败：${errorText}`);
     }
   } finally {
     if (seq === requestSeq) {
@@ -628,8 +628,8 @@ async function goToCatalogPage(rawTarget: number) {
   } catch (e) {
     if (seq !== requestSeq) return;
     errorText = errMsg(e);
-    if (detail) {
-      showStatus(`加载画廊预览失败：${errorText}`);
+    if (catalog) {
+      showStatus(`翻页或刷新失败：${errorText}`);
     }
   } finally {
     if (seq === requestSeq) {
@@ -1103,14 +1103,14 @@ function renderCatalogView(): string {
         </div>`
       : '';
 
-  if (loading) {
+  if (loading && !catalog) {
     const skeletons = Array.from(
       { length: 15 },
       () => `<div class="gallery-card" aria-hidden="true"><div class="skel skel-plate"></div><div class="skel skel-line"></div><div class="skel skel-line-sm"></div></div>`,
     ).join('');
     return `${stripHtml}${folderBarHtml}<div class="gallery-grid" role="status" aria-label="正在加载画廊">${skeletons}</div>`;
   }
-  if (errorText) {
+  if (errorText && !catalog) {
     return `${stripHtml}${folderBarHtml}<div class="empty-state">
       <h2>无法加载画廊</h2>
       <p>${esc(errorText)}</p>

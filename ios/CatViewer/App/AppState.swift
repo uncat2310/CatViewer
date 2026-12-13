@@ -58,6 +58,8 @@ final class AppState {
     private var catalogCache: [CatalogRequest: (Date, BrowseState)] = [:]
     private var browseTask: Task<Void, Never>?
     private var cloudTask: Task<Void, Never>?
+    private var browsePrefetchTask: Task<Void, Never>?
+    private var cloudPrefetchTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var started = false
 
@@ -320,7 +322,13 @@ final class AppState {
             return
         }
 
-        if isCloud { cloudTask?.cancel() } else { browseTask?.cancel() }
+        if isCloud {
+            cloudTask?.cancel()
+            cloudPrefetchTask?.cancel()
+        } else {
+            browseTask?.cancel()
+            browsePrefetchTask?.cancel()
+        }
         let loadingState = BrowseState(
             request: current.request,
             result: LoadState(value: current.result.value, busy: true),
@@ -347,6 +355,7 @@ final class AppState {
                 }
                 let committed = BrowseState(request: current.request, result: LoadState(value: cursor), pageIndex: targetPage, pages: foundPages)
                 commitCatalog(isCloud: isCloud, value: committed)
+                scheduleNextPagePrefetch(isCloud: isCloud, nextURL: cursor.next)
             } catch {
                 if Task.isCancelled || error.isCancellationError { return }
                 let failed = BrowseState(
@@ -369,7 +378,13 @@ final class AppState {
         fresh: Bool,
         retained: Catalog?
     ) {
-        if isCloud { cloudTask?.cancel() } else { browseTask?.cancel() }
+        if isCloud {
+            cloudTask?.cancel()
+            cloudPrefetchTask?.cancel()
+        } else {
+            browseTask?.cancel()
+            browsePrefetchTask?.cancel()
+        }
 
         let busyState = BrowseState(
             request: base.request,
@@ -402,6 +417,7 @@ final class AppState {
                     )
                     if snap.fresh {
                         commitCatalog(isCloud: isCloud, value: hydrated)
+                        scheduleNextPagePrefetch(isCloud: isCloud, nextURL: snap.catalog.next)
                         return
                     } else {
                         if isCloud { cloudState = hydrated } else { browseState = hydrated }
@@ -434,6 +450,7 @@ final class AppState {
                     pages: nextPages
                 )
                 commitCatalog(isCloud: isCloud, value: committed)
+                scheduleNextPagePrefetch(isCloud: isCloud, nextURL: result.next)
             } catch {
                 if Task.isCancelled || error.isCancellationError { return }
                 if let snap = shownSnapshot {
@@ -471,7 +488,41 @@ final class AppState {
         if isCloud { cloudState = value } else { browseState = value }
     }
 
+    private func scheduleNextPagePrefetch(isCloud: Bool, nextURL: URL?) {
+        if isCloud {
+            cloudPrefetchTask?.cancel()
+            cloudPrefetchTask = nil
+        } else {
+            browsePrefetchTask?.cancel()
+            browsePrefetchTask = nil
+        }
+        guard let nextURL else { return }
+        let activeSession = session
+        let metaMinutes = preferences.metaMinutes
+        let task = Task { [weak self] in
+            // Let current page's covers finish first so prefetch never competes for bandwidth
+            try? await Task.sleep(for: .milliseconds(320))
+            guard let self, !Task.isCancelled else { return }
+            if let nextCatalog = await self.repository.prefetchCatalog(
+                url: nextURL,
+                session: activeSession,
+                metaMinutes: metaMinutes
+            ), !Task.isCancelled {
+                self.imageCache.prewarmCovers(
+                    nextCatalog.galleries,
+                    network: self.network,
+                    session: activeSession,
+                    limit: 16,
+                    maxPixelSize: 520
+                )
+            }
+        }
+        if isCloud { cloudPrefetchTask = task } else { browsePrefetchTask = task }
+    }
+
     func invalidateCatalogs() {
+        browsePrefetchTask?.cancel()
+        cloudPrefetchTask?.cancel()
         catalogCache.removeAll()
         loadCatalog(browseState.request, fresh: true)
         if selectedShelf == .cloud && session.connected {

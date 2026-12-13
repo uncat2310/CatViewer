@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,6 +110,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     private var browseJob: Job? = null
     private var cloudJob: Job? = null
+    private var browsePrefetchJob: Job? = null
+    private var cloudPrefetchJob: Job? = null
     private var detailJob: Job? = null
     private var firstPageWarmup: Job? = null
     private var updateJob: Job? = null
@@ -324,7 +327,13 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             message.value = "离已访问页太远，请先通过下一页接近目标。"
             return
         }
-        if (cloud) cloudJob?.cancel() else browseJob?.cancel()
+        if (cloud) {
+            cloudJob?.cancel()
+            cloudPrefetchJob?.cancel()
+        } else {
+            browseJob?.cancel()
+            browsePrefetchJob?.cancel()
+        }
         val job = viewModelScope.launch {
             state.value = current.copy(result = Load(current.result.value, busy = true))
             readerResult {
@@ -336,7 +345,10 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                     found[index] = cursor.url
                 }
                 current.copy(result = Load(cursor), index = page, pages = found)
-            }.fold({ commitCatalog(state, it) }, {
+            }.fold({
+                commitCatalog(state, it)
+                scheduleNextCatalogPrefetch(cloud, it.result.value?.next)
+            }, {
                 state.value = current.copy(result = Load(current.result.value, error = it.userMessage()))
             })
         }
@@ -353,7 +365,13 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         fromPull: Boolean = false
     ) {
         val cloud = current.request.channel == Channel.Cloud
-        if (cloud) cloudJob?.cancel() else browseJob?.cancel()
+        if (cloud) {
+            cloudJob?.cancel()
+            cloudPrefetchJob?.cancel()
+        } else {
+            browseJob?.cancel()
+            browsePrefetchJob?.cancel()
+        }
         state.value = current.copy(
             result = Load(retainedValue, busy = true),
             pullRefreshing = fromPull && retainedValue != null
@@ -382,6 +400,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                     )
                     if (snap.fresh) {
                         commitCatalog(state, hydrated)
+                        scheduleNextCatalogPrefetch(cloud, snap.catalog.next)
                         return@launch
                     } else {
                         state.value = hydrated
@@ -420,6 +439,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                             pullRefreshing = false
                         )
                     )
+                    scheduleNextCatalogPrefetch(cloud, finalCatalog.next)
                 },
                 { error ->
                     val snapCatalog = shownSnapshot
@@ -444,13 +464,31 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         if (cloud) cloudJob = job else browseJob = job
     }
 
-    private fun prewarmCovers(galleries: List<Gallery>) {
+    private fun scheduleNextCatalogPrefetch(cloud: Boolean, nextUrl: HttpUrl?) {
+        if (cloud) {
+            cloudPrefetchJob?.cancel()
+            cloudPrefetchJob = null
+        } else {
+            browsePrefetchJob?.cancel()
+            browsePrefetchJob = null
+        }
+        if (nextUrl == null) return
+        val job = viewModelScope.launch {
+            // Let current page's covers finish first so prefetch never competes for bandwidth.
+            delay(320L)
+            val nextCatalog = app.repository.prefetchCatalog(nextUrl) ?: return@launch
+            prewarmCovers(nextCatalog.galleries, limit = 16)
+        }
+        if (cloud) cloudPrefetchJob = job else browsePrefetchJob = job
+    }
+
+    private fun prewarmCovers(galleries: List<Gallery>, limit: Int = 25) {
         if (galleries.isEmpty()) return
         val loader = app.imageLoader
         val width = ((app.resources.displayMetrics.widthPixels - (39 * app.resources.displayMetrics.density).toInt()) / 2)
             .coerceIn(220, 560)
         val height = (width / 0.73f).toInt()
-        galleries.take(12).forEach { gallery ->
+        galleries.take(limit).forEach { gallery ->
             val cover = gallery.cover
             if (cover.isBlank()) return@forEach
             loader.enqueue(

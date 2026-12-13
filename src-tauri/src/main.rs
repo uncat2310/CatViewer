@@ -144,6 +144,7 @@ struct AppState {
     downloads: Arc<DownloadManager>,
     sync_server: Arc<SyncServerState>,
     reader_active: Arc<std::sync::atomic::AtomicBool>,
+    catalog_prefetch_gen: Arc<std::sync::atomic::AtomicU64>,
 }
 
 fn checked_gallery(url: &str) -> Result<Url, String> {
@@ -255,7 +256,60 @@ async fn catalog(
         build_feed_base_url(host, feed.as_deref(), &query, cats, favcat)
     };
 
-    fetch_catalog_url(&state, base, force_refresh.unwrap_or(false), true).await
+    let prefetch_seq = state
+        .catalog_prefetch_gen
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    let cat = fetch_catalog_url(&state, base, force_refresh.unwrap_or(false), true).await?;
+
+    // Quietly prefetch the next page's HTML + top covers in the background so "下一页" opens instantaneously
+    if let Some(next_str) = cat.next.clone().filter(|s| !s.is_empty())
+        && let Ok(mut next_url) = Url::parse(&next_str)
+        && site_url(&next_url)
+        && next_url.host_str() == Some(host)
+    {
+        next_url.set_fragment(None);
+        let cache = state.cache.clone();
+        let network = state.network.clone();
+        let prefetch_gen = state.catalog_prefetch_gen.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            if prefetch_gen.load(std::sync::atomic::Ordering::SeqCst) != prefetch_seq {
+                return;
+            }
+            let next_key = next_url.as_str().to_string();
+            let parsed_next = if let Some(hit) = cache.get_cached_catalog(&next_key) {
+                hit
+            } else if let Ok(doc) = network.html(next_url.clone()).await {
+                if prefetch_gen.load(std::sync::atomic::Ordering::SeqCst) != prefetch_seq {
+                    return;
+                }
+                match gallery::parse_catalog(&next_url, &doc) {
+                    Ok(parsed) => {
+                        cache.put_cached_catalog(next_key, parsed.clone());
+                        parsed
+                    }
+                    Err(_) => return,
+                }
+            } else {
+                return;
+            };
+            if prefetch_gen.load(std::sync::atomic::Ordering::SeqCst) != prefetch_seq {
+                return;
+            }
+            let cover_urls: Vec<String> = parsed_next
+                .galleries
+                .iter()
+                .take(16)
+                .filter_map(|g| g.cover.clone())
+                .collect();
+            if !cover_urls.is_empty() {
+                cache.prewarm_thumbs(cover_urls, Some(next_url.to_string()));
+            }
+        });
+    }
+
+    Ok(cat)
 }
 
 #[tauri::command]
@@ -1329,6 +1383,7 @@ fn main() {
                 downloads,
                 sync_server: Arc::new(SyncServerState::default()),
                 reader_active,
+                catalog_prefetch_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             });
 
             apply_window_theme(&app_handle, &initial_theme, false);

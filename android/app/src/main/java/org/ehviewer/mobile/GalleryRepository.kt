@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.util.LruCache
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -42,12 +43,15 @@ class GalleryRepository(
     private val routeLocks = List(16) { Mutex() }
     // Pace E-Hentai showpage JSON API calls so multi-page prefetch bursts never trip anti-flood limits.
     private val showPageGate = Semaphore(2)
+    private val catalogMemory = LruCache<String, TimedCatalog>(24)
+    private val inflightCatalogs = ConcurrentHashMap<String, CompletableDeferred<Catalog>>()
     private val details = LruCache<String, TimedDetail>(36)
     private val routes = LruCache<String, RouteKey>(24)
     private val pageMeta = LruCache<String, TimedPage>(160)
     private val recentReads = LruCache<String, Long>(1024)
     private val slowHosts = ConcurrentHashMap<String, Long>()
 
+    private data class TimedCatalog(val value: Catalog, val expires: Long)
     private data class TimedDetail(val value: Detail, val expires: Long)
     private data class TimedPage(val value: ImagePage, val expires: Long)
     private data class RouteKey(val value: String?, val retryAt: Long = 0)
@@ -86,13 +90,48 @@ class GalleryRepository(
 
     suspend fun catalog(url: HttpUrl, fresh: Boolean = false): Catalog {
         val session = sessions.awaitReady()
-        val result = metadata(url, fresh, HtmlParser::catalog)
-        if (session == sessions.value) {
-            withContext(Dispatchers.IO) {
-                writeCatalogSnapshot(session.cacheKey(), url, result, System.currentTimeMillis())
+        val memKey = "${session.cacheKey()}|$url"
+        val nowMono = SystemClock.elapsedRealtime()
+        if (!fresh) {
+            catalogMemory.get(memKey)?.let { cached ->
+                if (cached.expires > nowMono) return cached.value
+            }
+            inflightCatalogs[memKey]?.let { existing ->
+                return existing.await()
             }
         }
-        return result
+        val deferred = CompletableDeferred<Catalog>()
+        val joined = if (!fresh) inflightCatalogs.putIfAbsent(memKey, deferred) else null
+        if (joined != null) {
+            return joined.await()
+        }
+        return try {
+            val result = metadata(url, fresh, HtmlParser::catalog)
+            if (session == sessions.value) {
+                val ttlMs = maxOf(preferences.state.value.metaMinutes, 1) * 60_000L
+                catalogMemory.put(memKey, TimedCatalog(result, SystemClock.elapsedRealtime() + ttlMs))
+                withContext(Dispatchers.IO) {
+                    writeCatalogSnapshot(session.cacheKey(), url, result, System.currentTimeMillis())
+                }
+            }
+            deferred.complete(result)
+            result
+        } catch (t: Throwable) {
+            deferred.completeExceptionally(t)
+            throw t
+        } finally {
+            inflightCatalogs.remove(memKey, deferred)
+        }
+    }
+
+    /** Quietly prefetches a catalog URL into RAM + disk cache if not already fresh or in-flight. */
+    suspend fun prefetchCatalog(url: HttpUrl): Catalog? {
+        val session = sessions.awaitReady()
+        val memKey = "${session.cacheKey()}|$url"
+        catalogMemory.get(memKey)?.let { cached ->
+            if (cached.expires > SystemClock.elapsedRealtime()) return cached.value
+        }
+        return runCatching { catalog(url, fresh = false) }.getOrNull()
     }
 
     private fun writeCatalogSnapshot(scopeKey: String, url: HttpUrl, catalog: Catalog, savedAt: Long) {
@@ -618,6 +657,7 @@ class GalleryRepository(
     }
 
     fun clearCatalogCache() = synchronized(diskLock) {
+        catalogMemory.evictAll()
         details.evictAll()
         routes.evictAll()
         pageMeta.evictAll()
