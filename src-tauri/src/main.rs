@@ -706,56 +706,28 @@ async fn cloud_favorite_update(
         .take(200)
         .collect();
 
-    let resp_html = if let Some(slot) = favcat {
-        let clamped = slot.min(9);
-        let slot_str = clamped.to_string();
-        state
-            .network
-            .post_form(
-                popup_url.clone(),
-                &[
-                    ("favcat", slot_str.as_str()),
-                    ("favnote", clean_note.as_str()),
-                    ("apply", "Add to Favorites"),
-                    ("update", "1"),
-                ],
-                Some(&popup_url),
-                "云端收藏",
-            )
-            .await?
+    let next_slot = favcat.map(|slot| slot.min(9));
+    let category = next_slot.map_or_else(|| "favdel".to_owned(), |slot| slot.to_string());
+    let (apply, sent_note) = if next_slot.is_some() {
+        ("Add to Favorites", clean_note.as_str())
     } else {
-        state
-            .network
-            .post_form(
-                popup_url.clone(),
-                &[
-                    ("favcat", "favdel"),
-                    ("favnote", ""),
-                    ("apply", "Apply Changes"),
-                    ("update", "1"),
-                ],
-                Some(&popup_url),
-                "云端收藏",
-            )
-            .await?
+        ("Apply Changes", "")
     };
-
-    let lower = resp_html.to_ascii_lowercase();
-    if resp_html.trim().is_empty()
-        || lower.contains("requires you to log on")
-        || lower.contains("must be logged in")
-    {
-        return Err("登录态已失效，请重新登录 E-Hentai 账号。".into());
-    }
-    if lower.contains("invalid gallery") || lower.contains("not found") {
-        return Err("目标画廊不存在或已删除，无法更新云端收藏。".into());
-    }
-    if lower.contains("<form")
-        && let Ok(parsed) = gallery::parse_fav_popup(&resp_html)
-        && parsed.current_slot != favcat.map(|s| s.min(9))
-    {
-        return Err("站点未确认云端收藏变更，请重试。".into());
-    }
+    // A successful write may return an unrelated form. Only the fresh popup represents state.
+    state
+        .network
+        .post_form(
+            popup_url.clone(),
+            &[
+                ("favcat", &category),
+                ("favnote", sent_note),
+                ("apply", apply),
+                ("update", "1"),
+            ],
+            Some(&popup_url),
+            "云端收藏",
+        )
+        .await?;
 
     state
         .catalog_prefetch_gen
@@ -764,17 +736,14 @@ async fn cloud_favorite_update(
         .cache
         .invalidate_cloud_favorite_caches(canonical.as_str());
 
-    let (next_slot, next_name) = match favcat {
-        Some(s) => {
-            let clamped = s.min(9);
-            let label = slot_name
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| format!("Favorites {clamped}"));
-            (Some(clamped), label)
-        }
-        None => (None, String::new()),
-    };
+    let readback = state.network.html(popup_url).await;
+    gallery::verify_favorite(readback.as_deref().ok(), next_slot, sent_note)?;
+    let next_name = next_slot.map_or_else(String::new, |slot| {
+        slot_name
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| format!("Favorites {slot}"))
+    });
 
     Ok(CloudFavUpdateResult {
         cloud_fav_slot: next_slot,

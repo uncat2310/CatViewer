@@ -135,6 +135,11 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(detail.uploader, "CatUploader")
         XCTAssertEqual(detail.size, "128.4 MiB")
         XCTAssertEqual(detail.favoritedCount, "120 次")
+        XCTAssertFalse(detail.isCloudFavorite)
+        let saved = html + "<a id='favoritelink'>精选画师</a>"
+        let unsaved = html + "<a id='favoritelink'>Add to Favorites</a>"
+        XCTAssertTrue(try HTMLParser.detail(base: base, html: saved).isCloudFavorite)
+        XCTAssertFalse(try HTMLParser.detail(base: base, html: unsaved).isCloudFavorite)
         XCTAssertEqual(detail.tags.first?.namespace, "artist")
         XCTAssertEqual(detail.tags.first?.tags, ["neko_sensei"])
         XCTAssertEqual(detail.comments.first?.author, "ReaderOne")
@@ -365,5 +370,78 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(catalog.galleries.count, 1)
         XCTAssertEqual(catalog.galleries[0].pages, 145)
         XCTAssertEqual(catalog.galleries[0].posted, "2026-12-13 22:30")
+    }
+}
+
+extension CatViewerCoreTests {
+    private func favoritePopup(saved: Bool, note: String = "") -> String {
+        let remove = saved ? "<input name='favcat' value='favdel'>" : ""
+        return """
+            <form id="galpop">
+              <input type="radio" name="favcat" value="0" id="fav0" checked="checked">
+              <label for="fav0">默认</label>
+              \(remove)
+              <textarea name="favnote">\(note)</textarea>
+            </form>
+            """
+    }
+
+    func testCloudFavoriteIgnoresUnrelatedPostFormAndReadsBackOnce() async throws {
+        var requests: [String] = []
+        try await GalleryRepository.submitFavorite(slot: 0, note: "A  & B\nlogged in") { form in
+            if let form {
+                requests.append("POST")
+                XCTAssertEqual(Dictionary(uniqueKeysWithValues: form)["favcat"], "0")
+                return "<form id='close'></form><script>window.close()</script>"
+            }
+            requests.append("GET")
+            return self.favoritePopup(saved: true, note: "A  &amp; B\r\nlogged in")
+        }
+        XCTAssertEqual(requests, ["POST", "GET"])
+    }
+
+    func testCloudFavoriteRemovalWithDefaultRadioStillChecked() async throws {
+        try await GalleryRepository.submitFavorite(slot: nil, note: "ignored") { form in
+            if let form {
+                let fields = Dictionary(uniqueKeysWithValues: form)
+                XCTAssertEqual(fields["favcat"], "favdel")
+                XCTAssertEqual(fields["favnote"], "")
+                return ""
+            }
+            return self.favoritePopup(saved: false)
+        }
+    }
+
+    func testCloudFavoriteRejectsWrongCategoryAndUnchangedNote() async {
+        for slot in [0, 2] {
+            do {
+                try await GalleryRepository.submitFavorite(slot: slot, note: "新备注") { form in
+                    form == nil ? self.favoritePopup(saved: true, note: "旧备注") : "OK"
+                }
+                XCTFail("Incorrect server state must not be reported as saved")
+            } catch {
+                XCTAssertTrue(error.userMessage.contains(slot == 0 ? "备注" : "收藏状态"))
+            }
+        }
+    }
+
+    func testCloudFavoriteUnknownReadbackDoesNotResubmitOrBlameLogin() async {
+        var writes = 0
+        do {
+            try await GalleryRepository.submitFavorite(slot: 1, note: "") { form in
+                if form != nil { writes += 1 }
+                return "<form></form>"
+            }
+            XCTFail("Unconfirmed state must not be reported as saved")
+        } catch {
+            XCTAssertTrue(error.userMessage.contains("暂时无法确认"))
+            XCTAssertFalse(error.userMessage.contains("登录"))
+        }
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testCloudFavoriteAmbiguousSelectionIsNotRemoval() {
+        let html = favoritePopup(saved: true).replacingOccurrences(of: "checked=\"checked\"", with: "")
+        XCTAssertThrowsError(try HTMLParser.favoriteOptions(html: html))
     }
 }

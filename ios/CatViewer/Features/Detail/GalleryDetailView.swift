@@ -5,6 +5,7 @@ struct GalleryDetailView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let seed: Gallery
     var openArchiveOnLoad: Bool = false
@@ -13,6 +14,7 @@ struct GalleryDetailView: View {
     @State private var overviewPage: Int = 0
     @State private var commentsExpanded: Bool = false
     @State private var showCloudSheet: Bool = false
+    @State private var confirmedFavorite: Bool?
     @State private var showArchiveSheet: Bool = false
     @State private var showClearProgressAlert: Bool = false
     @State private var didAutoOpenArchive: Bool = false
@@ -22,6 +24,9 @@ struct GalleryDetailView: View {
     private var gallery: Gallery { latest?.gallery ?? seed }
     private var entry: LibraryEntry? { appState.library[gallery.key] }
     private var isLocalFavorite: Bool { entry?.favorite == true }
+    private var isCloudFavorite: Bool {
+        appState.session.connected && (confirmedFavorite ?? latest?.isCloudFavorite ?? false)
+    }
     private var savedProgress: Int { entry?.page ?? 0 }
     private var downloadRecord: DownloadRecord? { appState.downloads[gallery.key] }
     private var downloadedPages: Int { appState.downloadManager.progressByKey[gallery.key]?.completedPages ?? 0 }
@@ -113,15 +118,19 @@ struct GalleryDetailView: View {
                 .accessibilityLabel("更多操作")
             }
         }
-        .task(id: seed.key) {
+        .task(id: seed.key + appState.session.cacheKey) {
+            confirmedFavorite = nil
+            detailState = LoadState(busy: true)
             await loadDetail(overview: 0, forceFresh: false)
         }
         .onDisappear {
             warmupTask?.cancel()
         }
         .sheet(isPresented: $showCloudSheet) {
-            CloudFavoritesSheet(gallery: gallery)
-                .environment(appState)
+            CloudFavoritesSheet(gallery: gallery) { saved in
+                confirmedFavorite = saved
+            }
+            .environment(appState)
         }
         .sheet(isPresented: $showArchiveSheet) {
             if let archiveURL = latest?.archive {
@@ -274,7 +283,11 @@ struct GalleryDetailView: View {
                 appState.toggleLocalFavorite(gallery: gallery)
             }
 
-            quickCell(symbol: "icloud", label: "云端收藏") {
+            quickCell(
+                symbol: isCloudFavorite ? "checkmark.icloud.fill" : "icloud",
+                label: isCloudFavorite ? "已存云端" : "云端收藏",
+                active: isCloudFavorite
+            ) {
                 if appState.session.connected {
                     showCloudSheet = true
                 } else {
@@ -305,6 +318,7 @@ struct GalleryDetailView: View {
                     .foregroundStyle(CatTheme.inkSecondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
+                    .contentShape(Rectangle())
                 }
             }
         }
@@ -329,6 +343,7 @@ struct GalleryDetailView: View {
             .foregroundStyle(!enabled ? CatTheme.inkSecondary.opacity(0.35) : (active ? CatTheme.accent : CatTheme.inkSecondary))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -380,7 +395,7 @@ struct GalleryDetailView: View {
     private func commentsSection(_ comments: [GalleryComment]) -> some View {
         VStack(spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                     commentsExpanded.toggle()
                 }
             } label: {
@@ -395,9 +410,11 @@ struct GalleryDetailView: View {
                         .foregroundStyle(CatTheme.inkSecondary)
                 }
                 .padding(.horizontal, 14)
-                .frame(minHeight: 46)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(commentsExpanded ? "已展开" : "已折叠")
 
             if commentsExpanded {
                 ForEach(comments) { comment in
@@ -503,6 +520,7 @@ struct GalleryDetailView: View {
                 session: appState.session,
                 metaMinutes: appState.preferences.metaMinutes
             ) {
+                guard !Task.isCancelled else { return }
                 shownCached = cached.detail
                 detailState = LoadState(value: cached.detail, busy: !cached.fresh)
                 if overview == 0 { warmReadingStart(cached.detail.gallery) }
@@ -519,12 +537,14 @@ struct GalleryDetailView: View {
                 metaMinutes: appState.preferences.metaMinutes,
                 fresh: forceFresh || shownCached != nil
             )
+            guard !Task.isCancelled else { return }
             detailState = LoadState(value: freshDetail)
             if overview == 0 && shownCached == nil {
                 warmReadingStart(freshDetail.gallery)
             }
             handleAutoOpenArchive(freshDetail)
         } catch {
+            guard !Task.isCancelled else { return }
             if let fallback = shownCached {
                 detailState = LoadState(value: fallback)
             } else {
@@ -625,6 +645,7 @@ private struct PreviewTileView: View {
             .aspectRatio(0.74, contentMode: .fit)
             .clipShape(shape)
             .overlay(shape.strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(failed ? "重试加载第 \(preview.page) 页预览" : "阅读第 \(preview.page) 页")

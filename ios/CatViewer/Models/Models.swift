@@ -518,6 +518,7 @@ struct GalleryDetail: Hashable, Sendable {
     let uploader: String
     let size: String
     let favoritedCount: String
+    let isCloudFavorite: Bool
     let ratingCount: String
     let tags: [TagGroup]
     let previews: [Int: GalleryPreview]

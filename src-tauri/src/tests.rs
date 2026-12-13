@@ -949,3 +949,22 @@ async fn live_test_get_sync_and_exhentai() {
         println!("EXHENTAI_NOT_UNLOCKED_YET status={} msg={}", summary.ex_status, summary.ex_message);
     }
 }
+
+#[test]
+fn cloud_favorite_confirmation_requires_matching_readback() {
+    use crate::gallery::verify_favorite;
+    let saved = "<input name='favcat' value='0' checked><input name='favcat' value='favdel'>\
+                 <textarea name='favnote'>A  &amp; B\nlogged in</textarea>";
+    let removed = "<input name='favcat' value='0' checked>";
+    assert!(verify_favorite(Some(saved), Some(0), "A  & B\r\nlogged in").is_ok());
+    assert!(verify_favorite(Some(saved), Some(2), "").is_err());
+    assert!(verify_favorite(Some(saved), Some(0), "old").is_err());
+    assert!(verify_favorite(Some(removed), None, "").is_ok());
+    assert!(verify_favorite(Some(removed), Some(0), "").is_err());
+    assert!(verify_favorite(Some(&saved.replace("checked", "")), None, "").is_err());
+    for page in [None, Some("<form></form>")] {
+        let error = verify_favorite(page, None, "").unwrap_err();
+        assert!(error.contains("暂时无法确认"));
+        assert!(!error.contains("登录"));
+    }
+}

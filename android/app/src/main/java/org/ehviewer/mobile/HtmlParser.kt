@@ -257,15 +257,16 @@ object HtmlParser {
             val label = (if (id.isNotBlank()) labelsById[id] else null) ?: it.parent()?.text().orEmpty()
             Folder(number, label.ifBlank { "收藏夹 ${number + 1}" })
         }.distinctBy(Folder::slot)
-        if (folders.isEmpty()) throw ReaderFailure("无法读取云端收藏夹，请检查登录状态。")
+        if (folders.isEmpty()) throw ReaderFailure("站点没有返回可识别的云端收藏夹，请稍后重试。")
         val hasFavdel = inputs.any { it.attr("value").equals("favdel", ignoreCase = true) }
         val applyVal = doc.selectFirst("input[name=apply]")?.attr("value").orEmpty()
         val isFavorited = hasFavdel || applyVal.equals("Apply Changes", ignoreCase = true)
-        return FavoriteOptions(
-            folders,
-            if (isFavorited) inputs.firstOrNull { it.hasAttr("checked") }?.attr("value")?.toIntOrNull() else null,
-            doc.selectedText("textarea[name=favnote]")
-        )
+        val selected = if (isFavorited) {
+            inputs.firstOrNull { it.hasAttr("checked") }?.attr("value")?.toIntOrNull()
+                ?.takeIf { it in 0..9 } ?: throw ReaderFailure("无法确认当前收藏分类，请稍后重试。")
+        } else null
+        val note = doc.selectFirst("textarea[name=favnote]")?.wholeText().orEmpty()
+        return FavoriteOptions(folders, selected, normalizedFavoriteNote(note))
     }
 
     private fun previews(base: HttpUrl, gid: String, doc: Element): Map<Int, Preview> =
@@ -329,3 +330,6 @@ object HtmlParser {
                     allowedImageDomains.any { url.host == it || url.host.endsWith(".$it") })
         }?.toString()
 }
+
+internal fun normalizedFavoriteNote(note: String): String =
+    note.replace("\r\n", "\n").replace('\r', '\n').trim()

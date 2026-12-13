@@ -5,12 +5,14 @@ struct CloudFavoritesSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let gallery: Gallery
+    var onFavoriteChanged: ((Bool) -> Void)? = nil
 
     @State private var state: LoadState<FavoriteOptions> = LoadState(busy: true)
     @State private var selectedSlot: Int = 0
     @State private var note: String = ""
     @State private var showNoteEditor: Bool = false
     @State private var saving: Bool = false
+    @State private var saveError: String?
 
     var body: some View {
         NavigationStack {
@@ -101,7 +103,8 @@ struct CloudFavoritesSheet: View {
                                         .font(.caption)
                                         .foregroundStyle(CatTheme.inkSecondary)
                                 }
-                                .padding(.vertical, 6)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -109,6 +112,7 @@ struct CloudFavoritesSheet: View {
                 }
                 .padding(16)
             }
+            .disabled(saving)
             .background(CatTheme.canvas)
             .safeAreaInset(edge: .bottom) {
                 if let options = state.value {
@@ -158,6 +162,17 @@ struct CloudFavoritesSheet: View {
                 }
             }
         }
+        .alert(
+            "云端收藏",
+            isPresented: Binding(
+                get: { saveError != nil },
+                set: { if !$0 { saveError = nil } }
+            )
+        ) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(saveError ?? "")
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .task {
@@ -168,7 +183,10 @@ struct CloudFavoritesSheet: View {
     private func loadOptions() async {
         state = LoadState(busy: true)
         do {
-            let opts = try await appState.repository.favoriteOptions(gallery: gallery, session: appState.session)
+            let session = appState.session
+            let opts = try await appState.repository.favoriteOptions(gallery: gallery, session: session)
+            guard appState.session == session, !Task.isCancelled else { return }
+            onFavoriteChanged?(opts.selected != nil)
             state = LoadState(value: opts)
             selectedSlot = opts.selected ?? 0
             note = opts.note
@@ -181,15 +199,18 @@ struct CloudFavoritesSheet: View {
     private func submit(slot: Int?, note: String) {
         guard !saving else { return }
         saving = true
+        let session = appState.session
         Task {
             defer { saving = false }
             do {
-                try await appState.repository.updateFavorite(gallery: gallery, slot: slot, note: note, session: appState.session)
+                try await appState.repository.updateFavorite(gallery: gallery, slot: slot, note: note, session: session)
+                guard appState.session == session else { return }
+                onFavoriteChanged?(slot != nil)
                 appState.invalidateCloudCatalog()
                 appState.showToast(slot == nil ? "已移出云端收藏" : "云端收藏已保存")
                 dismiss()
             } catch {
-                appState.showToast(error.userMessage)
+                saveError = error.userMessage
             }
         }
     }

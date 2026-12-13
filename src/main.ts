@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '2.1.10';
+const APP_VERSION = '2.1.13';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',

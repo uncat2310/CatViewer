@@ -418,6 +418,9 @@ struct CachedCoverView: View {
         }
         .clipShape(shape)
         .overlay(shape.strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+        // Scaled-to-fill pixels outside the clip must never intercept a neighboring card.
+        .contentShape(Rectangle())
+        .allowsHitTesting(allowRetryButton && failed)
         .task(id: "\(urlString)#\(reloadToken)") {
             guard !urlString.isEmpty else {
                 image = nil
@@ -478,6 +481,7 @@ struct ResumeReadingCard: View {
             }
             .padding(10)
             .catCard()
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("继续阅读 \(entry.gallery.title)，第 \(entry.page) 页")

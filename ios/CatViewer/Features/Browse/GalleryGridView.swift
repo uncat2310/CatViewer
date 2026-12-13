@@ -203,6 +203,7 @@ private struct CoverGalleryCard: View {
                 RatingBadge(rating: gallery.rating)
             }
         }
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }
@@ -272,6 +273,7 @@ private struct CompactGalleryRow: View {
         }
         .padding(10)
         .catCard()
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }

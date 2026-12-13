@@ -277,12 +277,14 @@ enum HTMLParser {
             posted: info["Posted"] ?? ""
         )
 
+        let favoriteLabel = doc.byId("favoritelink")?.text ?? ""
         return GalleryDetail(
             gallery: gallery,
             originalTitle: doc.byId("gj")?.text ?? "",
             uploader: doc.byId("gdn")?.first(tag: "a")?.text ?? "",
             size: info["File Size"] ?? "",
             favoritedCount: favLocalized,
+            isCloudFavorite: !favoriteLabel.isEmpty && favoriteLabel.caseInsensitiveCompare("Add to Favorites") != .orderedSame,
             ratingCount: doc.byId("rating_count")?.text ?? "",
             tags: tagGroups,
             previews: previews,
@@ -420,17 +422,31 @@ enum HTMLParser {
         }
 
         if folders.isEmpty {
-            throw CatError("无法读取云端收藏夹，请检查登录状态。")
+            let text = doc.text.lowercased()
+            if text.contains("requires you to log on") || text.contains("must be logged in") {
+                throw CatError("站点要求登录，请在设置中检查当前账号。")
+            }
+            throw CatError("站点没有返回可识别的云端收藏夹，请稍后重试。")
         }
 
         let applyValue = doc.all(tag: "input").first { $0.attr("name") == "apply" }?.attr("value") ?? ""
         let isFavorited = hasFavdel || applyValue.caseInsensitiveCompare("Apply Changes") == .orderedSame
-        let note = doc.all(tag: "textarea").first { $0.attr("name") == "favnote" }?.text ?? ""
+        guard !isFavorited || checkedSlot != nil else {
+            throw CatError("无法确认当前收藏分类，请稍后重试。")
+        }
+        let field = doc.all(tag: "textarea").first { $0.attr("name") == "favnote" }
+        let note = field?.children.map { $0.textContent }.joined() ?? ""
         return FavoriteOptions(
             folders: folders.sorted { $0.slot < $1.slot },
             selected: isFavorited ? checkedSlot : nil,
-            note: note
+            note: normalizedFavoriteNote(note)
         )
+    }
+
+    static func normalizedFavoriteNote(_ note: String) -> String {
+        note.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - Official Archive

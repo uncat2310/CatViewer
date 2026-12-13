@@ -35,7 +35,6 @@ import java.util.zip.ZipOutputStream
 
 private val HEX_CHARS = "0123456789abcdef".toCharArray()
 private val HOME_URL = "https://e-hentai.org/home.php".toHttpUrl()
-private val favFailRx = Regex("log on|logged in|invalid gallery", RegexOption.IGNORE_CASE)
 private val archiveTypes = setOf("org", "res")
 private val archiveSizeRx = Regex("(?i)\\b[KMGT]i?B\\b")
 private val archiveCostRx = Regex("(?i)gp|credits|free")
@@ -597,30 +596,29 @@ class GalleryRepository(
     suspend fun updateFavorite(gallery: Gallery, slot: Int?, note: String) {
         val session = sessions.awaitReady()
         val endpoint = favoriteEndpoint(gallery)
-        val selected = slot?.toString() ?: "favdel"
-        val data = FormBody.Builder().add("favcat", selected).add("favnote", if (slot != null) note.take(200) else "")
-            .add("apply", if (slot != null) "Add to Favorites" else "Apply Changes").add("update", "1").build()
-        val result = network.html(endpoint, data, session = session)
-        if (result.isBlank() || favFailRx.containsMatchIn(result)) {
-            throw ReaderFailure("云端收藏更新失败，请检查会话。")
+        submitFavorite(slot, note) { form ->
+            val html = network.html(endpoint, form, session = session)
+            if (form != null) invalidateCloudFavoriteCaches(gallery, session)
+            html
         }
-        // If E-Hentai rejected the submission and re-rendered the popup form, verify actual state.
-        if (result.contains("<form", ignoreCase = true)) {
-            val confirmed = HtmlParser.favoriteOptions(result)
-            if (confirmed.selected != slot) throw ReaderFailure("站点未确认收藏更新，请重试。")
-        }
-        invalidateCloudFavoriteCaches(gallery, session)
     }
 
     private suspend fun invalidateCloudFavoriteCaches(gallery: Gallery, session: Session) {
         catalogMemory.snapshot().keys.forEach { key ->
             if ("favorites.php" in key) catalogMemory.remove(key)
         }
-        details.snapshot().keys.forEach { key ->
-            if (key.startsWith("${gallery.key}|")) details.remove(key)
-        }
         val scope = session.cacheKey
+        val root = galleryAddress(gallery.url)
+        if (root != null) {
+            details.snapshot().keys.forEach { key ->
+                if (key.startsWith("$scope|$root|")) details.remove(key)
+            }
+        }
         withContext(Dispatchers.IO) {
+            if (root != null) {
+                File(snapshots, digest("detail|$scope|$root") + ".json").delete()
+                File(metadata, digest("$scope|$root") + ".html").delete()
+            }
             val bases = listOf(
                 "https://e-hentai.org/favorites.php",
                 "https://exhentai.org/favorites.php"
@@ -814,3 +812,26 @@ fun fileExtension(file: File): String? = runCatching {
         imageExtension(prefix.copyOf(size))
     }
 }.getOrNull()
+
+// POST may return a close-window form. Verify once with a fresh GET, never repeat the write.
+internal suspend fun submitFavorite(slot: Int?, note: String, fetch: suspend (FormBody?) -> String) {
+    val sentNote = if (slot == null) "" else note.take(200)
+    val form = FormBody.Builder()
+        .add("favcat", slot?.toString() ?: "favdel")
+        .add("favnote", sentNote)
+        .add("apply", if (slot != null) "Add to Favorites" else "Apply Changes")
+        .add("update", "1")
+        .build()
+    fetch(form)
+    val confirmed = try {
+        HtmlParser.favoriteOptions(fetch(null))
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: java.io.IOException) {
+        throw ReaderFailure("已提交，暂时无法确认结果。请刷新云端收藏核对，无需重复提交。")
+    }
+    if (confirmed.selected != slot) throw ReaderFailure("站点返回的收藏状态与所选操作不一致，请刷新云端收藏核对。")
+    if (slot != null && confirmed.note != normalizedFavoriteNote(sentNote)) {
+        throw ReaderFailure("收藏分类已确认，但备注与提交内容不一致，请重新打开查看。")
+    }
+}

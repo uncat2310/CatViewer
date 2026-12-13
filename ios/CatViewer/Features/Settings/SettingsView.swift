@@ -307,6 +307,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!session.connected || appState.accountBusy)

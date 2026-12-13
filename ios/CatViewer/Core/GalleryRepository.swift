@@ -674,32 +674,47 @@ actor GalleryRepository {
 
     func updateFavorite(gallery: Gallery, slot: Int?, note: String, session: Session) async throws {
         guard let endpoint = favoriteEndpoint(for: gallery) else { throw CatError("画廊链接无效。") }
-        let form: [(String, String)] = [
+        try await Self.submitFavorite(slot: slot, note: note) { form in
+            let html = try await self.network.fetchHTML(endpoint, form: form, session: session)
+            if form != nil {
+                await self.invalidateCloudFavoriteCaches(for: gallery, session: session)
+            }
+            return html
+        }
+    }
+
+    /// The POST can return a close-window page containing an unrelated form.
+    /// Read the popup once via GET to verify server state. Never retry the write.
+    static func submitFavorite(
+        slot: Int?, note: String,
+        fetch: ([(String, String)]?) async throws -> String
+    ) async throws {
+        let sentNote = slot == nil ? "" : String(note.prefix(200))
+        _ = try await fetch([
             ("favcat", slot.map(String.init) ?? "favdel"),
-            ("favnote", slot != nil ? String(note.prefix(200)) : ""),
+            ("favnote", sentNote),
             ("apply", slot != nil ? "Add to Favorites" : "Apply Changes"),
             ("update", "1")
-        ]
-        let html = try await network.fetchHTML(endpoint, form: form, session: session)
-        let lower = html.lowercased()
-        if html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            lower.contains("log on") || lower.contains("logged in") ||
-            lower.contains("invalid gallery") || lower.contains("not found") {
-            throw CatError("云端收藏更新失败，请检查会话。")
+        ])
+
+        let confirmed: FavoriteOptions
+        do {
+            let html = try await fetch(nil)
+            confirmed = try HTMLParser.favoriteOptions(html: html)
+        } catch {
+            if error.isCancellationError { throw error }
+            throw CatError("已提交，暂时无法确认结果。请刷新云端收藏核对，无需重复提交。")
         }
-        // If E-Hentai rejected the POST and re-rendered the popup form, verify actual state.
-        if lower.contains("<form") {
-            let confirmed = try await offActor { try HTMLParser.favoriteOptions(html: html) }
-            if confirmed.selected != slot {
-                throw CatError("站点未确认收藏更新，请重试。")
-            }
+        guard confirmed.selected == slot else {
+            throw CatError("站点返回的收藏状态与所选操作不一致，请刷新云端收藏核对。")
         }
-        await invalidateCloudFavoriteCaches(for: gallery, session: session)
+        if slot != nil && confirmed.note != HTMLParser.normalizedFavoriteNote(sentNote) {
+            throw CatError("收藏分类已确认，但备注与提交内容不一致，请重新打开查看。")
+        }
     }
 
     func invalidateCloudFavoriteCaches(for gallery: Gallery, session: Session) async {
         catalogMemoryCache = catalogMemoryCache.filter { !$0.key.contains("favorites.php") }
-        detailsCache = detailsCache.filter { !$0.key.hasPrefix(gallery.key + "|") }
         let snapDir = snapshotsDir
         let metaDir = metadataDir
         let scope = session.cacheKey
@@ -708,6 +723,11 @@ actor GalleryRepository {
             "https://exhentai.org/favorites.php"
         ]
         var keysToRemove: [String] = []
+        if let root = galleryAddress(gallery.url) {
+            let detailKey = "\(scope)|\(root.absoluteString)"
+            detailsCache = detailsCache.filter { !$0.key.hasPrefix(detailKey + "|") }
+            keysToRemove.append(detailKey)
+        }
         for base in favBases {
             keysToRemove.append("\(scope)|\(base)")
             for slot in 0...9 {

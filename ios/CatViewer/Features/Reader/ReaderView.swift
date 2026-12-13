@@ -7,7 +7,7 @@ struct ReaderView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
+    @Environment(\.dynamicTypeSize) private var typeSize
     let request: ReaderRequest
 
     @State private var currentPage: Int
@@ -121,13 +121,13 @@ struct ReaderView: View {
                 VStack {
                     Spacer()
                     ToastBanner(message: toast)
-                        .padding(.bottom, showControls ? 112 : 44)
+                        .padding(.bottom, showControls ? (typeSize.isAccessibilitySize ? 136 : 74) : 44)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .allowsHitTesting(false)
             }
         }
-        .animation(.spring(duration: 0.28), value: appState.toastMessage)
+        .animation(reduceMotion ? nil : .spring(duration: 0.28), value: appState.toastMessage)
         .focusable()
         .focused($readerFocused)
         .onKeyPress(.leftArrow) {
@@ -280,152 +280,155 @@ struct ReaderView: View {
         reduceTransparency ? AnyShapeStyle(CatTheme.readerCapsuleSolid) : AnyShapeStyle(.regularMaterial)
     }
 
-    private func hudContainer<Content: View>(maxWidth: CGFloat, @ViewBuilder content: () -> Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return content()
-            .frame(maxWidth: maxWidth)
-            .background(hudMaterial, in: shape)
-            .overlay(shape.strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+    @ViewBuilder
+    private func readerSurface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if #available(iOS 26.0, *), !reduceTransparency {
+            content().glassEffect(.regular, in: Capsule())
+        } else {
+            content()
+                .background(hudMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+        }
+    }
+
+    private func tool(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(label))
     }
 
     private var topHUD: some View {
-        hudContainer(maxWidth: 660) {
-            HStack(spacing: 4) {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.backward")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(CatTheme.inkPrimary)
-                        .frame(width: 44, height: 44)
+        HStack(spacing: 10) {
+            readerSurface {
+                HStack(spacing: 2) {
+                    tool("chevron.backward", label: "退出阅读") { dismiss() }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(gallery.title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        if !typeSize.isAccessibilitySize {
+                            let turn = mode == .scroll ? "" : " · \(pageTurn.label)"
+                            let source = request.offline ? "离线" : prefs.quality.label
+                            Text("\(mode.shortLabel)\(turn) · \(source)")
+                                .font(.caption)
+                                .foregroundStyle(CatTheme.inkSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, 22)
+                    .padding(.vertical, 7)
                 }
-                .accessibilityLabel("退出阅读")
+                .padding(.leading, 3)
+            }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(gallery.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(CatTheme.inkPrimary)
-                        .lineLimit(1)
-                    let turnSuffix = mode == .scroll ? "" : " · \(pageTurn.label)"
-                    Text("\(mode.shortLabel)\(turnSuffix) · \(prefs.quality.label)")
+            readerSurface {
+                HStack(spacing: 0) {
+                    if !request.offline {
+                        tool("arrow.clockwise", label: "换线重载本页", action: reloadVisibleSpread)
+                    }
+                    tool("slider.horizontal.3", label: "阅读设置") { showSettings = true }
+                }
+                .padding(3)
+            }
+        }
+        .frame(maxWidth: 660)
+        .tint(CatTheme.inkPrimary)
+    }
+
+    private var pageButton: some View {
+        let shown = sliderValue.map { Int($0.rounded()) } ?? currentPage
+        let ready = window?.readyCount ?? 0
+        return Button {
+            jumpText = String(currentPage)
+            showJumpAlert = true
+        } label: {
+            VStack(spacing: 1) {
+                // Reserve the widest page number so scrubbing never resizes the track.
+                ZStack {
+                    Text("\(totalPages) / \(totalPages)").hidden()
+                    Text("\(shown) / \(totalPages)")
+                }
+                .font(.subheadline.weight(.semibold))
+                if !request.offline && !typeSize.isAccessibilitySize {
+                    Text("已预载 \(ready)")
                         .font(.caption2)
                         .foregroundStyle(CatTheme.inkSecondary)
-                        .lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if !request.offline {
-                    Button(action: reloadVisibleSpread) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(CatTheme.inkPrimary)
-                            .frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("换线重载本页")
-                }
-
-                Button {
-                    showSettings = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(CatTheme.inkPrimary)
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("阅读设置")
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .frame(minWidth: 64, minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("跳转到指定页")
+        .accessibilityValue("第 \(shown) 页，共 \(totalPages) 页")
+    }
+
+    private var progressSlider: some View {
+        Slider(
+            value: Binding(
+                get: { sliderValue ?? Double(currentPage) },
+                set: { sliderValue = min(Double(totalPages), max(1, $0)) }
+            ),
+            in: 1...Double(totalPages),
+            step: 1
+        ) { editing in
+            if !editing, let picked = sliderValue {
+                sliderValue = nil
+                jump(to: Int(picked.rounded()))
+            }
+        }
+        .id("slider-\(mode.isRTL)-\(totalPages)")
+        .environment(\.layoutDirection, mode.isRTL ? .rightToLeft : .leftToRight)
+        .accessibilityLabel("阅读进度")
+    }
+
+    private func pageArrow(left: Bool) -> some View {
+        let forward = left == mode.isRTL
+        let target = readerStepPage(current: currentPage, delta: forward ? 1 : -1, totalPages: totalPages, mode: mode)
+        return tool(left ? "chevron.left" : "chevron.right", label: forward ? "下一页" : "上一页") {
+            if let target { jump(to: target) }
+        }
+        .disabled(target == nil)
     }
 
     private var bottomHUD: some View {
-        let groupStart = ((currentPage - 1) / strideStep) * strideStep + 1
-        let prevTarget = groupStart - strideStep
-        let nextTarget = groupStart + strideStep
-        let ready = window?.readyCount ?? 0
-
-        return hudContainer(maxWidth: 640) {
-            VStack(spacing: 4) {
-                if totalPages > 1 {
-                    Slider(
-                        value: Binding(
-                            get: { min(Double(totalPages), max(1, sliderValue ?? Double(currentPage))) },
-                            set: { sliderValue = min(Double(totalPages), max(1, $0)) }
-                        ),
-                        in: 1...Double(totalPages),
-                        step: 1
-                    ) { editing in
-                        if !editing, let picked = sliderValue {
-                            sliderValue = nil
-                            jump(to: Int(picked.rounded()))
-                        }
-                    }
-                    .id("slider-\(mode.isRTL)-\(totalPages)")
-                    .tint(CatTheme.accent)
-                    .environment(\.layoutDirection, mode.isRTL ? .rightToLeft : .leftToRight)
-                    .padding(.horizontal, 12)
-                    .accessibilityLabel("阅读进度")
-                }
-
-                HStack {
-                    Button {
-                        jump(to: mode.isRTL ? nextTarget : prevTarget)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.body.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                    }
-                    .disabled(mode.isRTL ? nextTarget > totalPages : prevTarget < 1)
-                    .accessibilityLabel(mode.isRTL ? "下一页" : "上一页")
-
-                    Spacer()
-
-                    HStack(spacing: 8) {
-                        Button {
-                            jumpText = String(currentPage)
-                            showJumpAlert = true
-                        } label: {
-                            let shown = sliderValue.map { Int($0.rounded()) } ?? currentPage
-                            Text("\(shown) / \(totalPages)")
-                                .font(.subheadline.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(CatTheme.inkPrimary)
-                        }
-                        .accessibilityLabel("跳转到指定页")
-
-                        if ready > 0 {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(ready >= 3 ? CatTheme.success : CatTheme.accent)
-                                    .frame(width: 6, height: 6)
-                                Text("已预载 \(ready)")
-                                    .font(.caption2.weight(.medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(CatTheme.inkSecondary)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(CatTheme.surfaceSecondary.opacity(0.8), in: Capsule())
-                        }
-                    }
-
-                    Spacer()
-
-                    Button {
-                        jump(to: mode.isRTL ? prevTarget : nextTarget)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.body.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                    }
-                    .disabled(mode.isRTL ? prevTarget < 1 : nextTarget > totalPages)
-                    .accessibilityLabel(mode.isRTL ? "上一页" : "下一页")
+        VStack(spacing: 8) {
+            if typeSize.isAccessibilitySize && totalPages > 1 {
+                readerSurface {
+                    progressSlider.padding(.horizontal, 20).frame(minHeight: 44)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            readerSurface {
+                HStack(spacing: 4) {
+                    if totalPages > 1 {
+                        pageArrow(left: true)
+                        if !typeSize.isAccessibilitySize {
+                            progressSlider
+                                .frame(minWidth: 90)
+                                .padding(.trailing, 6)
+                        }
+                    }
+                    pageButton
+                    if totalPages > 1 {
+                        pageArrow(left: false)
+                    }
+                }
+                .padding(.horizontal, totalPages > 1 ? 4 : 18)
+                .padding(.vertical, 4)
+            }
         }
+        .frame(maxWidth: 500)
+        .tint(CatTheme.accent)
     }
 
     // MARK: - Actions

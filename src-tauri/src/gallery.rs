@@ -715,7 +715,7 @@ pub fn parse_fav_popup(source: &str) -> Result<CloudFavOptions, String> {
     if slots_map.is_empty() {
         return Err(page_error(
             root,
-            "无法读取云端收藏夹列表，请确认已登录 E-Hentai 账号。",
+            "站点没有返回可识别的云端收藏夹，请稍后重试。",
         ));
     }
 
@@ -737,6 +737,10 @@ pub fn parse_fav_popup(source: &str) -> Result<CloudFavOptions, String> {
         .unwrap_or_default();
     let is_favorited = has_favdel || apply_val.eq_ignore_ascii_case("apply changes");
 
+    if is_favorited && checked_slot.is_none() {
+        return Err("无法确认当前收藏分类，请稍后重试。".into());
+    }
+
     let note = root
         .select(sel!("textarea[name='favnote']"))
         .next()
@@ -749,6 +753,20 @@ pub fn parse_fav_popup(source: &str) -> Result<CloudFavOptions, String> {
         default_slot: checked_slot.unwrap_or(0),
         note,
     })
+}
+
+pub fn verify_favorite(html: Option<&str>, slot: Option<u8>, note: &str) -> Result<(), String> {
+    let confirmed = html
+        .and_then(|page| parse_fav_popup(page).ok())
+        .ok_or("已提交，暂时无法确认结果。请刷新云端收藏核对，无需重复提交。")?;
+    if confirmed.current_slot != slot {
+        return Err("站点返回的收藏状态与所选操作不一致，请刷新云端收藏核对。".into());
+    }
+    let normalize = |s: &str| s.trim().replace("\r\n", "\n").replace('\r', "\n");
+    if slot.is_some() && normalize(&confirmed.note) != normalize(note) {
+        return Err("收藏分类已确认，但备注与提交内容不一致，请重新打开查看。".into());
+    }
+    Ok(())
 }
 
 fn parse_total_results(hint: &str) -> Option<u64> {
