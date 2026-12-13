@@ -448,7 +448,8 @@ struct Catalog: Codable, Hashable, Sendable {
             url: url,
             first: first,
             previous: previous,
-            next: nextCatalog.next,
+            // A repeated cursor would otherwise keep the visible footer fetching the same page.
+            next: nextCatalog.next.flatMap { $0 == nextCatalog.url || $0 == url || $0 == next ? nil : $0 },
             last: nextCatalog.last ?? last,
             folders: folders.isEmpty ? nextCatalog.folders : folders,
             resultCount: !resultCount.isEmpty ? resultCount : nextCatalog.resultCount

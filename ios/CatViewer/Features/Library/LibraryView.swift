@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var cloudSearch = ""
@@ -34,6 +35,10 @@ struct LibraryView: View {
         }
     }
 
+    private var searchText: Binding<String> {
+        shelf == .cloud ? $cloudSearch : $localSearch
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Picker("书库分类", selection: Binding(
@@ -44,7 +49,7 @@ struct LibraryView: View {
                     Text(item.label).tag(item)
                 }
             }
-            .pickerStyle(.segmented)
+            .catalogPickerStyle(accessible: typeSize.isAccessibilitySize)
             .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
             .padding(.vertical, 8)
             .background(CatTheme.canvas)
@@ -75,10 +80,46 @@ struct LibraryView: View {
         }
         .background(CatTheme.canvas)
         .navigationTitle("书库")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(
+            text: searchText,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: Text("搜索\(shelf.label)")
+        )
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
+        .onSubmit(of: .search) {
+            if shelf == .cloud && appState.session.connected && !cloudSearch.isEmpty {
+                appState.submitSearch(cloudSearch, isCloud: true)
+            }
+        }
+        .onChange(of: cloudSearch) { _, value in
+            guard value.isEmpty, !cloud.request.query.isEmpty,
+                shelf == .cloud, appState.session.connected,
+                appState.libraryPath.isEmpty, appState.readerRequest == nil
+            else { return }
+            appState.submitSearch("", isCloud: true)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if shelf == .history && !readingHistory.isEmpty {
+                if shelf == .cloud && appState.session.connected {
+                    Menu {
+                        Picker(
+                            "排序方式",
+                            selection: Binding(
+                                get: { cloud.request.sortByPosted },
+                                set: { appState.selectCloudSort(byPosted: $0) }
+                            )
+                        ) {
+                            Text("最近收藏").tag(false)
+                            Text("最新发布").tag(true)
+                        }
+                    } label: {
+                        Label("云端收藏排序", systemImage: "arrow.up.arrow.down")
+                    }
+                    .accessibilityValue(cloud.request.sortByPosted ? "最新发布" : "最近收藏")
+                }
+                if shelf == .history && !appState.readingHistoryGalleries.isEmpty {
                     Button(role: .destructive) {
                         showClearHistoryConfirm = true
                     } label: {
@@ -101,6 +142,7 @@ struct LibraryView: View {
         .onChange(of: localSearch) { _, _ in visibleLocalCount = 60 }
         .onAppear {
             if shelf == .cloud && appState.session.connected {
+                if cloudSearch.isEmpty { cloudSearch = cloud.request.query }
                 appState.ensureCloudLoaded()
             }
         }
@@ -127,7 +169,7 @@ struct LibraryView: View {
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    VStack(spacing: 12) {
                         Color.clear.frame(height: 0).id("cloud-top")
 
                         // Folder Filter Chips (0-9)
@@ -147,33 +189,6 @@ struct LibraryView: View {
                             }
                         }
 
-                        HStack(spacing: 10) {
-                            InlineSearchField(
-                                placeholder: "搜索云端收藏",
-                                text: $cloudSearch,
-                                onSubmit: { appState.submitSearch(cloudSearch, isCloud: true) },
-                                onClear: { appState.submitSearch("", isCloud: true) }
-                            )
-                            Menu {
-                                Picker(
-                                    "排序方式",
-                                    selection: Binding(
-                                        get: { cloud.request.sortByPosted },
-                                        set: { appState.selectCloudSort(byPosted: $0) }
-                                    )
-                                ) {
-                                    Text("最近收藏").tag(false)
-                                    Text("最新发布").tag(true)
-                                }
-                            } label: {
-                                Label(cloud.request.sortByPosted ? "最新发布" : "最近收藏", systemImage: "arrow.up.arrow.down")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(minHeight: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .fixedSize(horizontal: true, vertical: false)
-                        }
-
                         CatalogContentView(
                             result: cloud.result,
                             appendingMore: cloud.appendingMore,
@@ -186,14 +201,6 @@ struct LibraryView: View {
                             emptyDescription: "在画廊详情点击「云端收藏」即可同步至此。",
                             onRemoveCloudFavorite: { pendingRemoval = $0 },
                             onManageCloudFavorite: { managingCloudGallery = $0 },
-                            onItemAppear: { index in
-                                appState.updateVisiblePage(isCloud: true, itemIndex: index)
-                                if index >= 6 && !cloudScrolledPastTop {
-                                    cloudScrolledPastTop = true
-                                } else if index <= 1 && cloudScrolledPastTop {
-                                    cloudScrolledPastTop = false
-                                }
-                            },
                             onLoadMore: {
                                 appState.appendNextCatalog(isCloud: true)
                             },
@@ -205,6 +212,10 @@ struct LibraryView: View {
                     }
                     .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
                     .padding(.vertical, 10)
+                }
+                .onCatalogVisibilityChange(scrolledPastTop: $cloudScrolledPastTop) { index in
+                    guard appState.libraryPath.isEmpty, appState.readerRequest == nil else { return }
+                    appState.updateVisiblePage(isCloud: true, itemIndex: index)
                 }
                 .refreshable {
                     await appState.refreshCatalog(cloud.request)
@@ -262,21 +273,13 @@ struct LibraryView: View {
                     .font(.footnote.weight(selected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(selected ? CatTheme.accent : CatTheme.inkPrimary)
-            .padding(.horizontal, 12)
-            .frame(height: 34)
-            .background(
-                selected ? CatTheme.accentSoft : CatTheme.surface,
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    selected ? CatTheme.accent.opacity(0.45) : CatTheme.hairline,
-                    lineWidth: selected ? 1 : 0.5
-                )
-            )
+            .frame(minHeight: 30)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .tint(selected ? CatTheme.accent : .secondary)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -287,15 +290,7 @@ struct LibraryView: View {
         } else {
             let sliced = Array(galleries.prefix(visibleLocalCount))
             ScrollView {
-                LazyVStack(spacing: 12) {
-                    if totalRaw > 24 || !localSearch.isEmpty {
-                        InlineSearchField(
-                            placeholder: shelf == .local ? "筛选 \(totalRaw) 条本地收藏…" : "筛选 \(totalRaw) 条阅读历史…",
-                            text: $localSearch,
-                            clearLabel: "清除筛选"
-                        )
-                    }
-
+                VStack(spacing: 12) {
                     if sliced.isEmpty {
                         ContentUnavailableView("没有匹配项", systemImage: "magnifyingglass", description: Text(localSearch))
                             .padding(.top, 36)
@@ -319,9 +314,8 @@ struct LibraryView: View {
                                     .frame(height: 44)
                             }
                             .buttonStyle(.bordered)
-                            .onAppear {
-                                visibleLocalCount += 60
-                            }
+                            .id(sliced.count)
+                            .onApproachingCatalogEnd { visibleLocalCount += 60 }
                         }
                     }
                 }

@@ -6,7 +6,6 @@ struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.dynamicTypeSize) private var typeSize
     let request: ReaderRequest
 
@@ -89,16 +88,21 @@ struct ReaderView: View {
                     Spacer()
                     HStack {
                         Spacer()
-                        Text("\(currentPage) / \(totalPages)")
-                            .font(.caption2.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(CatTheme.inkPrimary.opacity(0.9))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(hudMaterial, in: Capsule())
-                            .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
-                            .padding(.trailing, 14)
-                            .padding(.bottom, 10)
+                        Button(action: presentPageJump) {
+                            Text("\(currentPage) / \(totalPages)")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .catFloatingGlass()
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("跳转到指定页")
+                        .accessibilityValue("第 \(currentPage) 页，共 \(totalPages) 页")
+                        .padding(.trailing, 14)
+                        .padding(.bottom, 4)
                     }
                 }
                 .transition(.opacity)
@@ -251,19 +255,13 @@ struct ReaderView: View {
 
     // MARK: - Floating Top & Bottom HUD Capsules
 
-    private var hudMaterial: AnyShapeStyle {
-        reduceTransparency ? AnyShapeStyle(CatTheme.readerCapsuleSolid) : AnyShapeStyle(.regularMaterial)
+    private func readerSurface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content().catFloatingGlass(interactive: false)
     }
 
-    @ViewBuilder
-    private func readerSurface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        if #available(iOS 26.0, *), !reduceTransparency {
-            content().glassEffect(.regular, in: Capsule())
-        } else {
-            content()
-                .background(hudMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
-        }
+    private func presentPageJump() {
+        jumpText = String(currentPage)
+        showJumpAlert = true
     }
 
     private func tool(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -320,10 +318,7 @@ struct ReaderView: View {
     private var pageButton: some View {
         let shown = sliderValue.map { Int($0.rounded()) } ?? currentPage
         let ready = window?.readyCount ?? 0
-        return Button {
-            jumpText = String(currentPage)
-            showJumpAlert = true
-        } label: {
+        return Button(action: presentPageJump) {
             VStack(spacing: 1) {
                 // Reserve the widest page number so scrubbing never resizes the track.
                 ZStack {

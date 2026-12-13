@@ -45,7 +45,6 @@ enum CatTheme {
 
     // Reader
     static let readerCanvas = dynamic(light: 0xFFFFFF, dark: 0x000000)
-    static let readerCapsuleSolid = dynamic(light: 0xFFFFFF, dark: 0x1C1C1E)
 
     // Semantic Category Colors
     static func categoryColor(_ name: String) -> Color {

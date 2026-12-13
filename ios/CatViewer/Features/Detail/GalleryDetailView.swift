@@ -462,37 +462,26 @@ struct GalleryDetailView: View {
             }
 
             if overviewPage > 0 || lastPage < gallery.pages {
-                HStack(spacing: 4) {
-                    Button {
+                HStack(spacing: 12) {
+                    Button("上一组预览", systemImage: "chevron.backward") {
                         Task { await loadDetail(overview: overviewPage - 1, forceFresh: false) }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .frame(width: 44, height: 40)
                     }
                     .disabled(overviewPage <= 0 || detailState.busy)
-                    .accessibilityLabel("上一组预览")
 
                     Text("第 \(firstPage)–\(lastPage) 页")
-                        .font(.footnote.weight(.semibold))
+                        .font(.subheadline)
                         .monospacedDigit()
-                        .foregroundStyle(CatTheme.accent)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(CatTheme.accentSoft, in: Capsule())
+                        .multilineTextAlignment(.center)
 
-                    Button {
+                    Button("下一组预览", systemImage: "chevron.forward") {
                         Task { await loadDetail(overview: overviewPage + 1, forceFresh: false) }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .frame(width: 44, height: 40)
                     }
                     .disabled(lastPage >= gallery.pages || detailState.busy)
-                    .accessibilityLabel("下一组预览")
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(CatTheme.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 6)
             }

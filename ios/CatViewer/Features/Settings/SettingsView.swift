@@ -3,7 +3,7 @@ import WebKit
 
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
-    @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private enum PendingAccountAction {
         case relogin
@@ -19,7 +19,8 @@ struct SettingsView: View {
     @State private var proxyInput = ""
     @State private var showClearCacheAlert = false
     @State private var showLogoutAlert = false
-    @State private var resetQuotaArmed = false
+    @State private var showRestoreAlert = false
+    @State private var pendingReset: (session: Session, cost: Int)?
 
     private var prefs: Preferences { appState.preferences }
     private var session: Session { appState.session }
@@ -37,30 +38,30 @@ struct SettingsView: View {
                 }
 
                 if !session.connected {
-                    HStack(spacing: 10) {
+                    let layout =
+                        dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing: 10))
+                        : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
                         Button {
                             appState.showLoginSheet = true
                         } label: {
                             Text("网页登录")
-                                .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 36)
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(appState.accountBusy)
 
                         Button {
                             cookieInput = ""
                             showCookieSheet = true
                         } label: {
                             Text("导入 Cookie")
-                                .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 36)
                         }
                         .buttonStyle(.bordered)
-                        .disabled(appState.accountBusy)
                     }
+                    .controlSize(.large)
+                    .disabled(appState.accountBusy)
                     .padding(.vertical, 4)
                 }
 
@@ -69,39 +70,21 @@ struct SettingsView: View {
 
             // 2. Appearance & Layout
             Section("外观") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("界面主题")
-                        .font(.body)
-                    Picker("界面主题", selection: appState.preferenceBinding(\.appearance)) {
-                        ForEach(Appearance.allCases) { item in
-                            Text(item.label).tag(item)
-                        }
+                Picker("界面主题", selection: appState.preferenceBinding(\.appearance)) {
+                    ForEach(Appearance.allCases) { item in
+                        Text(item.label).tag(item)
                     }
-                    .pickerStyle(.segmented)
                 }
-                .padding(.vertical, 4)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("画廊列表布局")
-                        .font(.body)
-                    Picker("画廊列表布局", selection: appState.preferenceBinding(\.compactCatalog)) {
-                        Text("封面网格").tag(false)
-                        Text("详细列表").tag(true)
-                    }
-                    .pickerStyle(.segmented)
+                Picker("画廊列表布局", selection: appState.preferenceBinding(\.compactCatalog)) {
+                    Text("封面网格").tag(false)
+                    Text("详细列表").tag(true)
                 }
-                .padding(.vertical, 4)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("列表浏览方式")
-                        .font(.body)
-                    Picker("列表浏览方式", selection: appState.preferenceBinding(\.continuousScroll)) {
-                        Text("连续滚动").tag(true)
-                        Text("传统分页").tag(false)
-                    }
-                    .pickerStyle(.segmented)
+                Picker("列表浏览方式", selection: appState.preferenceBinding(\.continuousScroll)) {
+                    Text("连续滚动").tag(true)
+                    Text("传统分页").tag(false)
                 }
-                .padding(.vertical, 4)
             }
 
             // 3. Reading & Quality
@@ -145,7 +128,9 @@ struct SettingsView: View {
                     proxyInput = prefs.proxy
                     showProxyAlert = true
                 } label: {
-                    HStack {
+                    LabeledContent {
+                        Text(prefs.proxy.isEmpty ? "系统默认" : "已开启")
+                    } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("自定义代理")
                                 .foregroundStyle(CatTheme.inkPrimary)
@@ -153,10 +138,6 @@ struct SettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(CatTheme.inkSecondary)
                         }
-                        Spacer()
-                        Text(prefs.proxy.isEmpty ? "系统默认" : "已开启")
-                            .font(.subheadline)
-                            .foregroundStyle(CatTheme.inkSecondary)
                     }
                 }
 
@@ -203,8 +184,8 @@ struct SettingsView: View {
                 }
                 .padding(.vertical, 2)
 
-                Button("恢复推荐默认设置") {
-                    appState.resetRecommendedPreferences()
+                Button("恢复推荐默认设置", role: .destructive) {
+                    showRestoreAlert = true
                 }
             }
         }
@@ -213,12 +194,10 @@ struct SettingsView: View {
         .background(CatTheme.canvas)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.large)
-        .onAppear {
-            Task {
-                await appState.refreshCacheSize()
-                if session.connected && appState.quotaState.value == nil && !appState.quotaState.busy {
-                    await appState.fetchImageQuota()
-                }
+        .task {
+            await appState.refreshCacheSize()
+            if !Task.isCancelled && session.connected && appState.quotaState.value == nil && !appState.quotaState.busy {
+                await appState.fetchImageQuota()
             }
         }
         .sheet(isPresented: $showAccountSheet, onDismiss: {
@@ -241,6 +220,14 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showCookieSheet) {
             cookieImportSheet
+        }
+        .alert("恢复推荐默认设置？", isPresented: $showRestoreAlert) {
+            Button("取消", role: .cancel) {}
+            Button("恢复默认设置", role: .destructive) {
+                appState.resetRecommendedPreferences()
+            }
+        } message: {
+            Text("将重置阅读、画质、下载等偏好设置。当前站点、代理、画廊布局和书库位置会保留。")
         }
         .alert("自定义网络代理", isPresented: $showProxyAlert) {
             TextField("http://127.0.0.1:7890", text: $proxyInput)
@@ -339,57 +326,81 @@ struct SettingsView: View {
                 }
                 Spacer()
                 Button {
-                    resetQuotaArmed = false
                     Task { await appState.fetchImageQuota() }
                 } label: {
-                    if qState.busy {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
+                    Group {
+                        if qState.busy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
                     }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .disabled(qState.busy)
+                .buttonStyle(.borderless)
+                .disabled(qState.busy || appState.accountBusy)
                 .accessibilityLabel("刷新图片配额")
             }
 
             let summary: String = {
                 if qState.busy && q == nil { return "正在查询配额…" }
                 if let q { return q.summary }
-                if let err = qState.error { return err }
-                return "点击右侧刷新按钮查询原图与图片配额"
+                return "点击刷新按钮查询图片配额"
             }()
 
-            Text(summary)
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(qState.error != nil && q == nil ? CatTheme.destructive : CatTheme.inkSecondary)
+            if let error = qState.error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(CatTheme.destructive)
+            } else {
+                Text(summary)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
 
-            if let q, q.mode == "account", q.limit > 0 {
+            if let q, qState.error == nil, q.mode == "account", q.limit > 0 {
                 let ratio = min(1.0, max(0.0, Double(q.used) / Double(q.limit)))
                 ProgressView(value: ratio)
                     .tint(ratio > 0.85 ? CatTheme.destructive : CatTheme.accent)
 
                 if q.used > 0 && q.resetCost > 0 {
-                    HStack {
-                        Spacer()
-                        Button {
-                            if resetQuotaArmed {
-                                resetQuotaArmed = false
-                                Task { await appState.resetImageQuota() }
-                            } else {
-                                resetQuotaArmed = true
-                            }
-                        } label: {
-                            Text(resetQuotaArmed ? "再次点击确认消耗 \(q.resetCost) GP 重置" : "重置配额 (\(q.resetCost) GP)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(resetQuotaArmed ? CatTheme.destructive : CatTheme.accent)
-                        }
-                        .disabled(qState.busy)
+                    Button("重置配额（\(q.resetCost) GP）") {
+                        pendingReset = (session, q.resetCost)
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(qState.busy || appState.accountBusy || !session.connected)
                 }
             }
         }
         .padding(.vertical, 4)
+        .alert(
+            "重置图片配额？",
+            isPresented: Binding(
+                get: { pendingReset != nil },
+                set: { if !$0 { pendingReset = nil } }
+            ), presenting: pendingReset
+        ) { quote in
+            Button("取消", role: .cancel) {}
+            Button("重置", role: .destructive) {
+                Task {
+                    guard session == quote.session, !appState.accountBusy, !appState.quotaState.busy else { return }
+                    await appState.fetchImageQuota()
+                    guard session == quote.session, !appState.accountBusy, appState.quotaState.error == nil,
+                        let latest = appState.quotaState.value, latest.mode == "account",
+                        latest.used > 0, latest.resetCost == quote.cost
+                    else {
+                        appState.showToast("配额或费用已变化，或无法核实费用。未重置配额。")
+                        return
+                    }
+                    await appState.resetImageQuota()
+                }
+            }
+        } message: { quote in
+            Text("将从当前账号扣除 \(quote.cost) GP，清零已用图片配额。")
+        }
     }
 
     private var cacheMeterRow: some View {
@@ -467,10 +478,8 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(CatTheme.inkSecondary)
                 }
-                Button("前往 GitHub 发布页查看") {
-                    openURL(info.releaseURL)
-                }
-                .font(.footnote.weight(.semibold))
+                Link("前往 GitHub 发布页查看", destination: info.releaseURL)
+                    .buttonStyle(.borderless)
             }
         }
         .padding(.vertical, 4)
@@ -504,12 +513,7 @@ struct SettingsView: View {
                         showAccountSheet = false
                         Task { await appState.refreshPrivatePass() }
                     } label: {
-                        HStack {
-                            Text("刷新里站通行证")
-                            Spacer()
-                            Text(session.privateReady ? "已就绪" : "点击获取")
-                                .foregroundStyle(CatTheme.inkSecondary)
-                        }
+                        LabeledContent("刷新里站通行证", value: session.privateReady ? "已就绪" : "点击获取")
                     }
                     Button("验证当前会话") {
                         showAccountSheet = false
@@ -575,7 +579,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 

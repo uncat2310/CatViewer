@@ -11,8 +11,17 @@ extension View {
             .overlay(shape.strokeBorder(CatTheme.hairline, lineWidth: 0.5))
     }
 
-    func catFloatingGlass() -> some View {
-        modifier(CatFloatingGlassModifier())
+    @ViewBuilder
+    func catalogPickerStyle(accessible: Bool) -> some View {
+        if accessible {
+            pickerStyle(.menu)
+        } else {
+            pickerStyle(.segmented)
+        }
+    }
+
+    func catFloatingGlass(interactive: Bool = true) -> some View {
+        modifier(CatFloatingGlassModifier(interactive: interactive))
     }
 
     func shareFileSheet(url: Binding<URL?>, detents: Set<PresentationDetent> = []) -> some View {
@@ -35,29 +44,21 @@ extension View {
 private struct CatFloatingGlassModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    let interactive: Bool
+
     @ViewBuilder
     func body(content: Content) -> some View {
         if reduceTransparency {
-            content
-                .background(CatTheme.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+            content.background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
         } else {
             #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                content
-                    .glassEffect(.regular.interactive(), in: .capsule)
-            } else {
-                content
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
-            }
+                if #available(iOS 26.0, *) {
+                    content.glassEffect(.regular.interactive(interactive), in: .capsule)
+                } else {
+                    content.background(.regularMaterial, in: Capsule())
+                }
             #else
-            content
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+                content.background(.regularMaterial, in: Capsule())
             #endif
         }
     }
@@ -177,36 +178,16 @@ struct CatalogLayoutToggleButton: View {
     }
 }
 
-struct InlineSearchField: View {
-    let placeholder: String
-    @Binding var text: String
-    var clearLabel: String = "清除搜索"
-    var onSubmit: (() -> Void)? = nil
-    var onClear: (() -> Void)? = nil
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(CatTheme.inkSecondary)
-            TextField(placeholder, text: $text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(onSubmit != nil ? .search : .done)
-                .onSubmit { onSubmit?() }
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                    onClear?()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(CatTheme.inkSecondary)
-                }
-                .accessibilityLabel(clearLabel)
-            }
+extension View {
+    // A regular VStack around the lazy grid keeps the header height deterministic.
+    // Its footer exists from the first render, so preload by distance, never onAppear.
+    func onApproachingCatalogEnd(perform action: @escaping () -> Void) -> some View {
+        onGeometryChange(for: Bool.self) { proxy in
+            guard let viewport = proxy.bounds(of: .scrollView), viewport.height > 0 else { return false }
+            return viewport.maxY >= -viewport.height && viewport.minY <= proxy.size.height
+        } action: { nearEnd in
+            if nearEnd { action() }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-        .catCard(cornerRadius: 11)
     }
 }
 
@@ -227,7 +208,6 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
     var showFooterError: Bool = false
     var onRemoveCloudFavorite: ((Gallery) -> Void)? = nil
     var onManageCloudFavorite: ((Gallery) -> Void)? = nil
-    var onItemAppear: ((Int) -> Void)? = nil
     var onLoadMore: (() -> Void)? = nil
     var onRetryAppend: (() -> Void)? = nil
     let onRetry: () -> Void
@@ -244,7 +224,6 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
         showFooterError: Bool = false,
         onRemoveCloudFavorite: ((Gallery) -> Void)? = nil,
         onManageCloudFavorite: ((Gallery) -> Void)? = nil,
-        onItemAppear: ((Int) -> Void)? = nil,
         onLoadMore: (() -> Void)? = nil,
         onRetryAppend: (() -> Void)? = nil,
         onRetry: @escaping () -> Void,
@@ -254,12 +233,14 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
         self.appendingMore = appendingMore
         self.appendError = appendError
         self.nextLoadingPage = nextLoadingPage
-        self.errorTitle = errorTitle; self.errorIcon = errorIcon
-        self.emptyTitle = emptyTitle; self.emptyIcon = emptyIcon; self.emptyDescription = emptyDescription
+        self.errorTitle = errorTitle
+        self.errorIcon = errorIcon
+        self.emptyTitle = emptyTitle
+        self.emptyIcon = emptyIcon
+        self.emptyDescription = emptyDescription
         self.showFooterError = showFooterError
         self.onRemoveCloudFavorite = onRemoveCloudFavorite
         self.onManageCloudFavorite = onManageCloudFavorite
-        self.onItemAppear = onItemAppear
         self.onLoadMore = onLoadMore
         self.onRetryAppend = onRetryAppend
         self.onRetry = onRetry
@@ -294,8 +275,7 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
                 rankingSite: result.value?.url.lastPathComponent == Channel.top.path ? appState.preferences.site : nil,
                 onRemoveCloudFavorite: onRemoveCloudFavorite,
                 onManageCloudFavorite: onManageCloudFavorite,
-                onItemAppear: continuous ? onItemAppear : nil,
-                onLoadMore: continuous ? onLoadMore : nil
+                trackVisibility: continuous
             ) { gallery in
                 appState.openDetail(gallery)
             }
@@ -333,8 +313,7 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
                     .monospacedDigit()
                     .foregroundStyle(CatTheme.inkSecondary)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, minHeight: 52)
         } else if let appendError {
             VStack(spacing: 8) {
                 Text(appendError)
@@ -364,11 +343,11 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
         } else {
-            Color.clear
-                .frame(height: 12)
-                .onAppear {
-                    onLoadMore?()
-                }
+            Button("加载下一页") { onLoadMore?() }
+                .buttonStyle(.borderless)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .disabled(result.busy)
+                .onApproachingCatalogEnd { onLoadMore?() }
         }
     }
 }
@@ -389,9 +368,8 @@ struct CachedCoverView: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let displayImage = image ?? appState.imageCache.cachedCover(urlString: urlString, maxPixelSize: maxPixelSize)
-        ZStack {
-            CatTheme.surfaceTertiary
-
+        // Decoding a cover must never change the size of an existing grid row.
+        CatTheme.surfaceTertiary.overlay {
             if let displayImage {
                 Image(uiImage: displayImage)
                     .resizable()
@@ -714,9 +692,8 @@ struct FloatingCatalogPager: View {
     }
 
     private var pillDivider: some View {
-        Rectangle()
-            .fill(CatTheme.hairline)
-            .frame(width: 0.5, height: 18)
+        Divider()
+            .frame(height: 18)
             .accessibilityHidden(true)
     }
 

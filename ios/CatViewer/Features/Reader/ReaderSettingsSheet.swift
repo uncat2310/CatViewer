@@ -3,6 +3,7 @@ import UIKit
 
 struct ReaderSettingsSheet: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
 
     let isOffline: Bool
@@ -23,7 +24,7 @@ struct ReaderSettingsSheet: View {
                             Text(m.shortLabel).tag(m)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .catalogPickerStyle(accessible: typeSize.isAccessibilitySize)
 
                     if prefs.mode != .scroll {
                         Picker("翻页效果", selection: appState.preferenceBinding(\.pageTurn)) {
@@ -31,14 +32,14 @@ struct ReaderSettingsSheet: View {
                                 Text(style.label).tag(style)
                             }
                         }
-                        .pickerStyle(.segmented)
+                        .catalogPickerStyle(accessible: typeSize.isAccessibilitySize)
 
                         Picker("画面适配", selection: appState.preferenceBinding(\.fit)) {
                             ForEach(FitMode.allCases) { f in
                                 Text(f.label).tag(f)
                             }
                         }
-                        .pickerStyle(.segmented)
+                        .catalogPickerStyle(accessible: typeSize.isAccessibilitySize)
                     }
                 }
 
@@ -48,7 +49,7 @@ struct ReaderSettingsSheet: View {
                             Text(q.label).tag(q)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .catalogPickerStyle(accessible: typeSize.isAccessibilitySize)
                 } header: {
                     Text("图片质量")
                 } footer: {

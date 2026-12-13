@@ -32,6 +32,49 @@ struct BrowseState: Equatable {
         )
     }
 
+    enum FavoriteSync: Equatable { case current, reload, pullToRefresh }
+
+    /// Only apply confirmed writes. A note can affect a search, and a new favorite's
+    /// position depends on the server's sort order. Don't guess or discard loaded pages.
+    mutating func applyFavoriteChange(_ gallery: Gallery, previousSlot: Int?, slot: Int?) -> FavoriteSync {
+        guard request.channel == .cloud, let catalog = result.value else { return .current }
+        let belongs = slot != nil && (request.folder == nil || request.folder == slot)
+        if belongs {
+            let alreadyIncluded = previousSlot != nil && (request.folder == nil || request.folder == previousSlot)
+            if alreadyIncluded && request.query.isEmpty { return .current }
+            return pageIndex == 1 && pageStarts.count <= 1 && !result.busy && !appendingMore
+                ? .reload : .pullToRefresh
+        }
+        guard let index = catalog.galleries.firstIndex(where: { $0.key == gallery.key }) else { return .current }
+
+        var remaining = catalog.galleries
+        remaining.remove(at: index)
+        result.value = Catalog(
+            galleries: remaining, url: catalog.url, first: catalog.first, previous: catalog.previous,
+            next: catalog.next, last: catalog.last, folders: catalog.folders, resultCount: ""
+        )
+        pageStarts = pageStarts.adjustingForRemoval(at: index)
+        if catalog.next == nil, !remaining.isEmpty {
+            pageStarts.removeAll { $0.startIndex >= remaining.count }
+        }
+        if !pageStarts.contains(where: { $0.page == activeVisiblePage }) {
+            activeVisiblePage = pageStarts.pageNumber(forItemIndex: min(index, remaining.count - 1), fallback: pageIndex)
+        }
+        // An empty page hides the pager, so fetch one replacement page if there are others.
+        return remaining.isEmpty && (catalog.next != nil || catalog.previous != nil) ? .reload : .current
+    }
+
+    /// A delayed first-page response must never undo a jump, an append, or another mutation.
+    func replacingCloudPage(_ catalog: Catalog, ifUnchangedFrom original: BrowseState) -> BrowseState? {
+        guard request == original.request, scrollResetToken == original.scrollResetToken,
+            !appendingMore, !result.busy, result.value == original.result.value,
+            pageStarts.count <= 1
+        else { return nil }
+        var updated = showing(catalog, page: 1, visited: [:])
+        updated.scrollResetToken = scrollResetToken
+        return updated
+    }
+
     var nextLoadingPage: Int {
         let lastPage = pageStarts.last?.page ?? pageIndex
         return lastPage > 0 ? lastPage + 1 : 0
@@ -95,6 +138,7 @@ final class AppState {
     private var catalogPrefetchTasks: [CatalogSlot: Task<Void, Never>] = [:]
     private var toastTask: Task<Void, Never>?
     private var started = false
+    private var removingCloudKeys: Set<String> = []
 
     init() {
         let initialPrefs = preferencesStore.load()
@@ -265,6 +309,7 @@ final class AppState {
     }
 
     func selectCloudFolder(_ slot: Int?) {
+        guard cloudState.request.folder != slot || cloudState.result.error != nil else { return }
         var next = cloudState.request
         next.folder = slot
         loadCatalog(next)
@@ -432,7 +477,7 @@ final class AppState {
                 if !merged.added.isEmpty {
                     self.imageCache.prewarmCovers(merged.added, network: self.network, session: activeSession, maxPixelSize: 520)
                 }
-                self.scheduleNextPagePrefetch(slot: slot, nextURL: nextCat.next)
+                self.scheduleNextPagePrefetch(slot: slot, nextURL: merged.catalog.next)
             } catch {
                 if Task.isCancelled || error.isCancellationError { return }
                 let latest = self.catalogState(for: slot)
@@ -610,10 +655,42 @@ final class AppState {
         }
     }
 
-    func invalidateCloudCatalog() {
-        cancelSlotTasks(.cloud)
-        if selectedShelf == .cloud || cloudState.result.value != nil {
-            loadCatalog(cloudState.request, fresh: true)
+    func cloudFavoriteConfirmed(_ gallery: Gallery, previousSlot: Int?, slot: Int?) {
+        let auth = session
+        let pendingLoad = catalogTasks[.cloud]
+        let pendingAppend = catalogAppendTasks[.cloud]
+        // Complete an in-flight page load first so it cannot reinstate a just-removed item.
+        Task {
+            await pendingLoad?.value
+            await pendingAppend?.value
+            guard session == auth else { return }
+            let message = slot == nil ? "已移出云端收藏" : "云端收藏已保存"
+            var latest = cloudState
+            let sync = latest.applyFavoriteChange(gallery, previousSlot: previousSlot, slot: slot)
+            if latest != cloudState { cloudState = latest }
+            switch sync {
+            case .current:
+                showToast(message)
+            case .pullToRefresh:
+                showToast("\(message)，下拉刷新查看最新列表")
+            case .reload:
+                showToast(message)
+                let url = latest.request.url()
+                catalogTasks[.cloud]?.cancel()
+                catalogTasks[.cloud] = Task {
+                    do {
+                        let catalog = try await repository.catalog(
+                            url: url, session: auth, metaMinutes: preferences.metaMinutes, fresh: true
+                        )
+                        guard !Task.isCancelled, session == auth,
+                            let updated = cloudState.replacingCloudPage(catalog, ifUnchangedFrom: latest)
+                        else { return }
+                        cloudState = updated
+                    } catch {
+                        if !Task.isCancelled && session == auth { showToast("\(message)，请下拉刷新列表") }
+                    }
+                }
+            }
         }
     }
 
@@ -622,44 +699,16 @@ final class AppState {
             showToast("请先登录账号")
             return
         }
-        let previousState = cloudState
-        catalogPrefetchTasks[.cloud]?.cancel()
-        catalogPrefetchTasks[.cloud] = nil
-        if let cat = cloudState.result.value,
-           let removedIndex = cat.galleries.firstIndex(where: { $0.key == gallery.key }) {
-            var remaining = cat.galleries
-            remaining.remove(at: removedIndex)
-            let updated = Catalog(
-                galleries: remaining,
-                url: cat.url,
-                first: cat.first,
-                previous: cat.previous,
-                next: cat.next,
-                last: cat.last,
-                folders: cat.folders,
-                resultCount: cat.resultCount
-            )
-            var state = cloudState
-            state.result = LoadState(value: updated, busy: state.result.busy)
-            state.pageStarts = state.pageStarts.adjustingForRemoval(at: removedIndex)
-            cloudState = state
-        }
-        let activeSession = session
-        let optimistic = cloudState
+        guard removingCloudKeys.insert(gallery.key).inserted else { return }
+        let auth = session
         Task {
+            defer { removingCloudKeys.remove(gallery.key) }
             do {
-                try await repository.updateFavorite(gallery: gallery, slot: nil, note: "", session: activeSession)
-                guard activeSession == session else { return }
-                if cloudState != optimistic { invalidateCloudCatalog() }
-                showToast("已移出云端收藏")
+                try await repository.updateFavorite(gallery: gallery, slot: nil, note: "", session: auth)
+                guard session == auth else { return }
+                cloudFavoriteConfirmed(gallery, previousSlot: nil, slot: nil)
             } catch {
-                guard activeSession == session else { return }
-                if cloudState == optimistic {
-                    cloudState = previousState
-                } else {
-                    invalidateCloudCatalog()
-                }
-                showToast(error.userMessage)
+                if session == auth { showToast(error.userMessage) }
             }
         }
     }

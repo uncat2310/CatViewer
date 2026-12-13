@@ -8,28 +8,29 @@ struct RootView: View {
     var body: some View {
         @Bindable var state = appState
 
-        ZStack(alignment: .bottom) {
-            navigationShell
-                .background(CatTheme.canvas)
-
-            if let toast = appState.toastMessage {
-                ToastBanner(message: toast)
-                    .padding(.bottom, horizontalSizeClass == .compact ? 64 : 24)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                    .zIndex(50)
+        navigationShell
+            .background(CatTheme.canvas)
+            .overlay(alignment: .bottom) {
+                ZStack {
+                    if let toast = appState.toastMessage {
+                        ToastBanner(message: toast)
+                            .padding(.bottom, horizontalSizeClass == .compact ? 64 : 24)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .allowsHitTesting(false)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: appState.toastMessage)
             }
-        }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: appState.toastMessage)
-        .fullScreenCover(item: $state.readerRequest) { request in
-            ReaderView(request: request)
-                .environment(appState)
-                .preferredColorScheme(appState.preferences.appearance.colorScheme)
-        }
-        .sheet(isPresented: $state.showLoginSheet) {
-            WebLoginView()
-                .environment(appState)
-                .preferredColorScheme(appState.preferences.appearance.colorScheme)
-        }
+            .fullScreenCover(item: $state.readerRequest) { request in
+                ReaderView(request: request)
+                    .environment(appState)
+                    .preferredColorScheme(appState.preferences.appearance.colorScheme)
+            }
+            .sheet(isPresented: $state.showLoginSheet) {
+                WebLoginView()
+                    .environment(appState)
+                    .preferredColorScheme(appState.preferences.appearance.colorScheme)
+            }
     }
 
     @ViewBuilder
@@ -79,24 +80,9 @@ struct RootView: View {
             )) {
                 Section {
                     ForEach(AppSection.allCases) { section in
-                        Label {
-                            HStack {
-                                Text(section.label)
-                                Spacer()
-                                if section == .downloads && activeDownloads > 0 {
-                                    Text("\(activeDownloads)")
-                                        .font(.caption2.weight(.semibold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(CatTheme.accent, in: Capsule())
-                                }
-                            }
-                        } icon: {
-                            Image(systemName: section.symbol)
-                        }
-                        .tag(section)
+                        Label(section.label, systemImage: section.symbol)
+                            .badge(section == .downloads ? activeDownloads : 0)
+                            .tag(section)
                     }
                 }
             }

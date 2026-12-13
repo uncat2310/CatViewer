@@ -2,6 +2,35 @@ import XCTest
 @testable import CatViewer
 
 final class CatViewerCoreTests: XCTestCase {
+    func testArchiveCallbacksBelongToOneAttemptAndPhase() throws {
+        var item = ArchiveDownloadItem(
+            id: "site_1_org", galleryKey: "site_1", galleryTitle: "Sample", optionType: "org",
+            sizeHint: "", status: .resolving, bytesWritten: 0, totalBytes: 0, fileName: "test.zip",
+            addedAt: 1, attemptID: UUID()
+        )
+        let first = item.taskDescription
+        XCTAssertTrue(item.accepts(first, while: .resolving))
+        item.status = .failed("已取消下载")
+        XCTAssertFalse(item.accepts(first, while: .resolving))
+        item.status = .resolving
+        item.attemptID = UUID()
+        XCTAssertFalse(item.accepts(first, while: .resolving))
+        item.status = .downloading
+        XCTAssertFalse(item.accepts(first, while: .downloading))
+        let restored = try JSONDecoder().decode(ArchiveDownloadItem.self, from: JSONEncoder().encode(item))
+        XCTAssertEqual(ArchiveDownloadItem.archiveID(for: item.taskDescription), item.id)
+        XCTAssertTrue(restored.accepts(item.taskDescription, while: .downloading))
+        item.status = .completed
+        XCTAssertFalse(item.accepts(restored.taskDescription, while: .downloading))
+
+        // Older downloads have no attemptID in metadata or taskDescription.
+        item.status = .downloading
+        item.attemptID = nil
+        let legacy = try JSONDecoder().decode(ArchiveDownloadItem.self, from: JSONEncoder().encode(item))
+        XCTAssertTrue(legacy.accepts(item.id, while: .downloading))
+        XCTAssertFalse(restored.accepts(item.id, while: .downloading))
+    }
+
     func testHistoryPromotionSkipsOnlyUnchangedFirstBook() {
         let a = Gallery(url: "https://e-hentai.org/g/1/0123456789/", title: "A")
         let b = Gallery(url: "https://e-hentai.org/g/2/0123456789/", title: "B")
@@ -425,6 +454,17 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(merged.catalog.resultCount, "Found 3 results.")
     }
 
+    func testContinuousGridStopsOnRepeatedCursor() throws {
+        let first = try XCTUnwrap(URL(string: "https://example.org/?page=1"))
+        let second = try XCTUnwrap(URL(string: "https://example.org/?page=2"))
+        func page(_ url: URL, next: URL) -> Catalog {
+            Catalog(galleries: [], url: url, first: first, previous: nil, next: next, last: nil, folders: [], resultCount: "")
+        }
+        let base = page(first, next: second)
+        XCTAssertNil(base.mergingNext(page(second, next: second)).catalog.next)
+        XCTAssertNil(base.mergingNext(page(second, next: first)).catalog.next)
+    }
+
     func testExact509QuotaGifDetectionDoesNotFalseTriggerOnNormalFilenames() throws {
         let base = URL(string: "https://e-hentai.org/s/abcdef1234/1001-1")!
         let pixivHTML = #"<img id="img" src="https://1.2.3.4/h/abc/125098312_p0.jpg" />"#
@@ -551,5 +591,69 @@ extension CatViewerCoreTests {
     func testCloudFavoriteAmbiguousSelectionIsNotRemoval() {
         let html = favoritePopup(saved: true).replacingOccurrences(of: "checked=\"checked\"", with: "")
         XCTAssertThrowsError(try HTMLParser.favoriteOptions(html: html))
+    }
+}
+
+extension CatViewerCoreTests {
+    private func cloudList(_ ids: [Int], folder: Int? = nil, posted: Bool = false) -> BrowseState {
+        let request = CatalogRequest(site: .public, channel: .cloud, folder: folder, sortByPosted: posted)
+        let items = ids.map { Gallery(url: "https://e-hentai.org/g/\($0)/0123456789/", title: "Book \($0)") }
+        let page = Catalog(
+            galleries: items, url: request.url(), first: nil, previous: nil,
+            next: request.url().appendingQueryItem(name: "next", value: "4"),
+            last: nil, folders: [], resultCount: "4"
+        )
+        return BrowseState(request: request, scrollResetToken: 10).showing(page, page: 1)
+    }
+
+    func testCloudRemovalKeepsLoadedPagesAndVisiblePage() throws {
+        var state = cloudList([1, 2, 3, 4])
+        state.activeVisiblePage = 2
+        state.pageStarts.append(PageBoundary(startIndex: 2, page: 2))
+        let old = try XCTUnwrap(state.result.value)
+        state.pages[2] = old.next
+        XCTAssertEqual(state.applyFavoriteChange(old.galleries[0], previousSlot: 0, slot: nil), .current)
+        XCTAssertEqual(state.result.value?.galleries.map(\.gid), ["2", "3", "4"])
+        XCTAssertEqual(state.pageStarts, [PageBoundary(startIndex: 0, page: 1), PageBoundary(startIndex: 1, page: 2)])
+        XCTAssertEqual(state.activeVisiblePage, 2)
+        XCTAssertEqual(state.scrollResetToken, 11)
+        XCTAssertEqual(state.pages[2], old.next)
+        XCTAssertEqual(state.result.value?.next, old.next)
+    }
+
+    func testFolderChangeOnlyRemovesFromPreviousFolder() throws {
+        var all = cloudList([1, 2, 3])
+        var old = cloudList([1, 2], folder: 1)
+        var other = cloudList([3], folder: 3)
+        var new = cloudList([], folder: 2, posted: true)
+        let book = try XCTUnwrap(all.result.value?.galleries.first)
+        XCTAssertEqual(old.applyFavoriteChange(book, previousSlot: 1, slot: 2), .current)
+        XCTAssertEqual(old.result.value?.galleries.map(\.gid), ["2"])
+        XCTAssertEqual(all.applyFavoriteChange(book, previousSlot: 1, slot: 2), .current)
+        XCTAssertEqual(all.result.value?.galleries.map(\.gid), ["1", "2", "3"])
+        XCTAssertEqual(other.applyFavoriteChange(book, previousSlot: 1, slot: 2), .current)
+        XCTAssertEqual(other.result.value?.galleries.map(\.gid), ["3"])
+        XCTAssertEqual(new.applyFavoriteChange(book, previousSlot: 1, slot: 2), .reload)
+        XCTAssertTrue(new.result.value?.galleries.isEmpty == true)
+    }
+
+    func testCloudRevalidationCannotReplaceNewerPaginationOrNavigation() throws {
+        var state = cloudList([1, 2], posted: true)
+        let fresh = try XCTUnwrap(cloudList([1, 3, 2], posted: true).result.value)
+        XCTAssertEqual(state.applyFavoriteChange(fresh.galleries[1], previousSlot: nil, slot: 0), .reload)
+        let original = state
+        let updated = try XCTUnwrap(state.replacingCloudPage(fresh, ifUnchangedFrom: original))
+        XCTAssertEqual(updated.result.value?.galleries.map(\.gid), ["1", "3", "2"])
+        XCTAssertEqual(updated.scrollResetToken, original.scrollResetToken)
+        state.request.sortByPosted = false
+        XCTAssertNil(state.replacingCloudPage(fresh, ifUnchangedFrom: original))
+        state = original
+        state.appendingMore = true
+        XCTAssertNil(state.replacingCloudPage(fresh, ifUnchangedFrom: original))
+        state.appendingMore = false
+        state.pageStarts.append(PageBoundary(startIndex: 1, page: 2))
+        XCTAssertEqual(state.applyFavoriteChange(fresh.galleries[1], previousSlot: nil, slot: 0), .pullToRefresh)
+        XCTAssertNil(state.replacingCloudPage(fresh, ifUnchangedFrom: original))
+        XCTAssertEqual(state.result.value, original.result.value)
     }
 }

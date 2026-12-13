@@ -46,10 +46,25 @@ struct ArchiveDownloadItem: Codable, Equatable, Identifiable, Sendable {
     var totalBytes: Int64
     var fileName: String
     var addedAt: TimeInterval
+    var attemptID: UUID?
     var fileReady: Bool = false
 
     private enum CodingKeys: String, CodingKey {
-        case id, galleryKey, galleryTitle, optionType, sizeHint, status, bytesWritten, totalBytes, fileName, addedAt
+        case id, galleryKey, galleryTitle, optionType, sizeHint, status, bytesWritten, totalBytes, fileName, addedAt, attemptID
+    }
+
+    // The gallery/format key survives retries. Old background tasks used just that key.
+    var taskDescription: String {
+        guard let attemptID else { return id }
+        return "\(id)#\(attemptID.uuidString)"
+    }
+
+    static func archiveID(for description: String) -> String {
+        String(description.prefix { $0 != "#" })
+    }
+
+    func accepts(_ description: String, while phase: ArchiveDownloadStatus) -> Bool {
+        status == phase && taskDescription == description
     }
 
     var isOriginal: Bool { optionType == "org" }
@@ -184,6 +199,9 @@ final class DownloadManager {
     private let archiveBridge = ArchiveSessionDelegateBridge()
     private var archiveSession: URLSession!
     private var activeArchiveTasks: [String: URLSessionDownloadTask] = [:]
+    private var pendingFileSaves: Set<String> = []
+    private let archiveDiskQueue = DispatchQueue(label: "org.ehviewer.ios.archive-storage", qos: .utility)
+    private var metadataLoad: Task<Void, Never>?
     private let archivesDir: URL
     private let archiveMetadataURL: URL
 
@@ -215,7 +233,7 @@ final class DownloadManager {
 
         configureBackgroundArchiveSession()
         BackgroundSessionCoordinator.shared.downloadManager = self
-        Task { [weak self] in
+        metadataLoad = Task { [weak self] in
             await self?.loadArchiveMetadataAsync()
         }
     }
@@ -236,30 +254,31 @@ final class DownloadManager {
     // MARK: - Background Archive URLSession Setup
 
     private func configureBackgroundArchiveSession() {
-        archiveBridge.onProgress = { [weak self] id, written, expected in
-            Task { @MainActor in
-                guard let self, var item = self.archiveItems[id] else { return }
-                let wasActive = item.status.isActive
-                item.status = .downloading
-                item.bytesWritten = written
-                if expected > 0 { item.totalBytes = expected }
-                self.archiveItems[id] = item
-                if !wasActive { self.recomputeActiveCount() }
-            }
-        }
-        archiveBridge.onFinished = { [weak self] id, stagedURL in
-            Task { @MainActor in
-                self?.completeBackgroundArchive(id: id, stagedURL: stagedURL)
-            }
-        }
-        archiveBridge.onError = { [weak self] id, error in
+        archiveBridge.onProgress = { [weak self] description, written, expected in
             Task { @MainActor in
                 guard let self else { return }
-                self.activeArchiveTasks.removeValue(forKey: id)
-                guard var item = self.archiveItems[id] else { return }
+                await self.metadataLoad?.value
+                guard var item = self.transferringArchive(description) else { return }
+                item.bytesWritten = written
+                if expected > 0 { item.totalBytes = expected }
+                self.archiveItems[item.id] = item
+            }
+        }
+        archiveBridge.onFinished = { [weak self] description, stagedURL in
+            Task { @MainActor in
+                await self?.metadataLoad?.value
+                self?.completeBackgroundArchive(description: description, stagedURL: stagedURL)
+            }
+        }
+        archiveBridge.onError = { [weak self] description, error in
+            Task { @MainActor in
+                guard let self else { return }
+                await self.metadataLoad?.value
+                guard var item = self.transferringArchive(description) else { return }
+                self.activeArchiveTasks.removeValue(forKey: item.id)
                 item.status = .failed(error.isCancellationError ? "下载已取消。" : error.userMessage)
                 item.fileReady = false
-                self.archiveItems[id] = item
+                self.archiveItems[item.id] = item
                 self.recomputeActiveCount()
                 self.saveArchiveMetadata()
             }
@@ -291,13 +310,21 @@ final class DownloadManager {
         archiveItems["\(galleryKey)_\(optionType)"]
     }
 
+    private func transferringArchive(_ description: String) -> ArchiveDownloadItem? {
+        guard let item = archiveItems[ArchiveDownloadItem.archiveID(for: description)],
+            item.accepts(description, while: .downloading), !pendingFileSaves.contains(description)
+        else { return nil }
+        return item
+    }
+
     func startBackgroundArchiveDownload(
         gallery: Gallery,
         optionsURL: URL,
         option: ArchiveOption
     ) async throws {
+        await metadataLoad?.value
         let id = "\(gallery.key)_\(option.type)"
-        if let existing = archiveItems[id], existing.status.isActive {
+        if let existing = archiveItems[id], existing.status.isActive || existing.fileReady {
             return
         }
         let prefs = preferencesProvider()
@@ -320,6 +347,7 @@ final class DownloadManager {
             totalBytes: 0,
             fileName: fileName,
             addedAt: Date().timeIntervalSince1970,
+            attemptID: UUID(),
             fileReady: false
         )
         archiveItems[id] = initial
@@ -332,6 +360,7 @@ final class DownloadManager {
                 option: option,
                 session: sessionProvider()
             )
+            guard var item = archiveItems[id], item.accepts(initial.taskDescription, while: .resolving) else { return }
             var req = URLRequest(url: directURL)
             req.setValue(NetworkClient.userAgent, forHTTPHeaderField: "User-Agent")
             if let cookie = sessionProvider().cookieHeader(for: directURL) {
@@ -339,22 +368,18 @@ final class DownloadManager {
             }
 
             let task = archiveSession.downloadTask(with: req)
-            task.taskDescription = id
+            task.taskDescription = initial.taskDescription
             activeArchiveTasks[id] = task
-            if var item = archiveItems[id] {
-                item.status = .downloading
-                archiveItems[id] = item
-                saveArchiveMetadata()
-            }
+            item.status = .downloading
+            archiveItems[id] = item
+            saveArchiveMetadata()
             task.resume()
         } catch {
-            if var item = archiveItems[id] {
-                item.status = .failed(error.userMessage)
-                item.fileReady = false
-                archiveItems[id] = item
-                recomputeActiveCount()
-                saveArchiveMetadata()
-            }
+            guard var item = archiveItems[id], item.accepts(initial.taskDescription, while: .resolving) else { return }
+            item.status = .failed(error.userMessage)
+            archiveItems[id] = item
+            recomputeActiveCount()
+            saveArchiveMetadata()
             throw error
         }
     }
@@ -363,6 +388,7 @@ final class DownloadManager {
         activeArchiveTasks[id]?.cancel()
         activeArchiveTasks.removeValue(forKey: id)
         if var item = archiveItems[id], item.status.isActive {
+            if pendingFileSaves.contains(item.taskDescription) { removeArchiveFile(item) }
             item.status = .failed("已取消下载")
             item.fileReady = false
             archiveItems[id] = item
@@ -374,57 +400,56 @@ final class DownloadManager {
     func removeArchiveItem(id: String) {
         activeArchiveTasks[id]?.cancel()
         activeArchiveTasks.removeValue(forKey: id)
-        if let item = archiveItems.removeValue(forKey: id), !item.fileName.isEmpty {
-            let url = archivesDir.appendingPathComponent(item.fileName)
-            Task.detached(priority: .utility) {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
+        if let item = archiveItems.removeValue(forKey: id) { removeArchiveFile(item) }
         recomputeActiveCount()
         saveArchiveMetadata()
     }
 
-    private func completeBackgroundArchive(id: String, stagedURL: URL) {
-        activeArchiveTasks.removeValue(forKey: id)
-        guard let existing = archiveItems[id] else {
-            Task.detached(priority: .utility) {
+    private func removeArchiveFile(_ item: ArchiveDownloadItem) {
+        guard !item.fileName.isEmpty else { return }
+        let url = archivesDir.appendingPathComponent(item.fileName)
+        archiveDiskQueue.async { try? FileManager.default.removeItem(at: url) }
+    }
+
+    private func completeBackgroundArchive(description: String, stagedURL: URL) {
+        guard let existing = transferringArchive(description) else {
+            archiveDiskQueue.async {
                 try? FileManager.default.removeItem(at: stagedURL)
             }
             return
         }
+        let id = existing.id
+        activeArchiveTasks.removeValue(forKey: id)
+        pendingFileSaves.insert(description)
         let dir = archivesDir
         let dest = dir.appendingPathComponent(existing.fileName)
-        Task { [weak self] in
-            let outcome: Result<Int64, Error> = await Task.detached(priority: .utility) {
+        // Enqueue the move before any cancellation/removal to keep file operations ordered.
+        archiveDiskQueue.async { [weak self] in
+            let outcome = Result<Int64, Error> {
                 let fm = FileManager.default
-                do {
-                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                    try? fm.removeItem(at: dest)
-                    try fm.moveItem(at: stagedURL, to: dest)
-                    let finalSize = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                    return .success(finalSize)
-                } catch {
-                    try? fm.removeItem(at: stagedURL)
-                    return .failure(error)
+                defer { try? fm.removeItem(at: stagedURL) }
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? fm.removeItem(at: dest)
+                try fm.moveItem(at: stagedURL, to: dest)
+                return Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.pendingFileSaves.remove(description)
+                guard var item = self.transferringArchive(description) else { return }
+                switch outcome {
+                case .success(let finalSize):
+                    item.status = .completed
+                    item.fileReady = true
+                    if finalSize > 0 {
+                        item.bytesWritten = finalSize
+                        item.totalBytes = finalSize
+                    }
+                    self.postArchiveCompletionNotification(item: item)
+                case .failure(let error):
+                    item.status = .failed("保存归档文件失败：\(error.localizedDescription)")
+                    item.fileReady = false
                 }
-            }.value
-
-            guard let self, var item = self.archiveItems[id] else { return }
-            switch outcome {
-            case let .success(finalSize):
-                item.status = .completed
-                item.fileReady = true
-                if finalSize > 0 {
-                    item.bytesWritten = finalSize
-                    item.totalBytes = finalSize
-                }
-                self.archiveItems[id] = item
-                self.recomputeActiveCount()
-                self.saveArchiveMetadata()
-                self.postArchiveCompletionNotification(item: item)
-            case let .failure(error):
-                item.status = .failed("保存归档文件失败：\(error.localizedDescription)")
-                item.fileReady = false
                 self.archiveItems[id] = item
                 self.recomputeActiveCount()
                 self.saveArchiveMetadata()
@@ -465,30 +490,34 @@ final class DownloadManager {
             archiveItems[id] = item
         }
         recomputeActiveCount()
+        Task { [weak self] in await self?.reconcileArchiveTasks() }
+    }
 
+    private func reconcileArchiveTasks() async {
         // Reconcile any active background URLSession tasks that survived app suspension/relaunch
         let downloadTasks: [URLSessionDownloadTask] = await withCheckedContinuation { cont in
             archiveSession.getTasksWithCompletionHandler { _, _, tasks in
                 cont.resume(returning: tasks)
             }
         }
-        var liveIDs = Set<String>()
         for task in downloadTasks {
-            guard let id = task.taskDescription, !id.isEmpty else { continue }
-            liveIDs.insert(id)
-            activeArchiveTasks[id] = task
-            if var item = archiveItems[id] {
-                item.status = .downloading
-                item.fileReady = false
-                item.bytesWritten = task.countOfBytesReceived
-                if task.countOfBytesExpectedToReceive > 0 {
-                    item.totalBytes = task.countOfBytesExpectedToReceive
-                }
-                archiveItems[id] = item
+            guard let description = task.taskDescription, !description.isEmpty else { continue }
+            guard var item = transferringArchive(description) else {
+                task.cancel()
+                continue
             }
+            activeArchiveTasks[item.id] = task
+            item.bytesWritten = task.countOfBytesReceived
+            if task.countOfBytesExpectedToReceive > 0 {
+                item.totalBytes = task.countOfBytesExpectedToReceive
+            }
+            archiveItems[item.id] = item
         }
-        let staleCandidates = archiveItems.values.filter { $0.status == .downloading && !liveIDs.contains($0.id) }
+        let staleCandidates = archiveItems.values.filter {
+            $0.status == .downloading && activeArchiveTasks[$0.id] == nil && !pendingFileSaves.contains($0.taskDescription)
+        }
         if !staleCandidates.isEmpty {
+            let dir = archivesDir
             let existingIDs: Set<String> = await Task.detached(priority: .utility) {
                 let fm = FileManager.default
                 var ready = Set<String>()
@@ -500,7 +529,7 @@ final class DownloadManager {
                 return ready
             }.value
             for item in staleCandidates {
-                guard var current = archiveItems[item.id], current.status == .downloading else { continue }
+                guard var current = transferringArchive(item.taskDescription), activeArchiveTasks[item.id] == nil else { continue }
                 if existingIDs.contains(item.id) {
                     current.status = .completed
                     current.fileReady = true
@@ -518,7 +547,7 @@ final class DownloadManager {
     private func saveArchiveMetadata() {
         let snapshot = Array(archiveItems.values)
         let metaURL = archiveMetadataURL
-        Task.detached(priority: .utility) {
+        archiveDiskQueue.async {
             if let data = try? JSONEncoder().encode(snapshot) {
                 try? data.write(to: metaURL, options: .atomic)
             }

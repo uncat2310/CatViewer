@@ -1,4 +1,6 @@
+import CoreTransferable
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DownloadsView: View {
     @Environment(AppState.self) private var appState
@@ -65,7 +67,6 @@ struct DownloadsView: View {
                                         ArchiveDownloadCardView(
                                             item: item,
                                             fileURL: appState.downloadManager.archiveFileURL(for: item),
-                                            onShare: { url in exportURL = url },
                                             onCancel: { appState.downloadManager.cancelArchiveDownload(id: item.id) },
                                             onDelete: { appState.downloadManager.removeArchiveItem(id: item.id) }
                                         )
@@ -87,6 +88,7 @@ struct DownloadsView: View {
                                         record: record,
                                         snapshot: appState.downloadManager.progressByKey[record.gallery.key] ?? DownloadProgressSnapshot(),
                                         isExporting: exportingKey == record.gallery.key,
+                                        exportAvailable: exportingKey == nil,
                                         onRead: { appState.openReader(gallery: record.gallery, offline: true) },
                                         onDetail: { appState.openDetail(record.gallery) },
                                         onArchive: { appState.openDetail(record.gallery, openArchive: true) },
@@ -110,18 +112,14 @@ struct DownloadsView: View {
         .alert("移除离线下载？", isPresented: Binding(
             get: { deleteTarget != nil },
             set: { if !$0 { deleteTarget = nil } }
-        )) {
-            Button("取消", role: .cancel) { deleteTarget = nil }
+            ), presenting: deleteTarget
+        ) { target in
+            Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) {
-                if let target = deleteTarget {
-                    appState.deleteDownload(target)
-                }
-                deleteTarget = nil
+                appState.deleteDownload(target)
             }
-        } message: {
-            if let target = deleteTarget {
-                Text("将删除「\(target.gallery.title)」的本地离线图片文件。")
-            }
+        } message: { target in
+            Text("将删除「\(target.gallery.title)」的本地离线图片文件。")
         }
         .shareFileSheet(url: $exportURL, detents: [.medium, .large])
     }
@@ -145,6 +143,7 @@ private struct DownloadCardView: View {
     let record: DownloadRecord
     let snapshot: DownloadProgressSnapshot
     let isExporting: Bool
+    let exportAvailable: Bool
     let onRead: () -> Void
     let onDetail: () -> Void
     let onArchive: () -> Void
@@ -209,11 +208,11 @@ private struct DownloadCardView: View {
                     Button { onExport("cbz") } label: {
                         Label("导出 CBZ", systemImage: "doc.zipper")
                     }
-                    .disabled(!finished || isExporting)
+                    .disabled(!finished || !exportAvailable)
                     Button { onExport("zip") } label: {
                         Label("导出 ZIP", systemImage: "archivebox")
                     }
-                    .disabled(!finished || isExporting)
+                    .disabled(!finished || !exportAvailable)
                     Divider()
                     Button(role: .destructive) { onDelete() } label: {
                         Label("移除下载", systemImage: "trash")
@@ -222,7 +221,8 @@ private struct DownloadCardView: View {
                     Image(systemName: "ellipsis.circle")
                         .font(.title3)
                         .foregroundStyle(CatTheme.inkSecondary)
-                        .frame(width: 36, height: 36)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("更多下载操作")
             }
@@ -235,35 +235,27 @@ private struct DownloadCardView: View {
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Button("改下官方原包 →") {
-                        onArchive()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Button("官方归档", systemImage: "archivebox", action: onArchive)
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
                 }
             }
 
             HStack(spacing: 8) {
-                Button {
-                    onRead()
-                } label: {
-                    Label("阅读", systemImage: "book")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .disabled(completed <= 0)
+                Button("阅读", systemImage: "book", action: onRead)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(completed <= 0)
 
                 if !finished {
-                    Button {
-                        if snapshot.status.isActive { onPause() } else { onResume() }
-                    } label: {
-                        Image(systemName: snapshot.status.isActive ? "pause.fill" : "play.fill")
-                            .frame(width: 24, height: 22)
-                    }
+                    Button(
+                        snapshot.status.isActive ? "暂停下载" : "继续下载",
+                        systemImage: snapshot.status.isActive ? "pause.fill" : "play.fill",
+                        action: snapshot.status.isActive ? onPause : onResume
+                    )
+                    .labelStyle(.iconOnly)
                     .buttonStyle(.bordered)
-                    .accessibilityLabel(snapshot.status.isActive ? "暂停下载" : "继续下载")
+                    .controlSize(.large)
                 }
 
                 if isExporting {
@@ -283,12 +275,35 @@ private struct DownloadCardView: View {
     }
 }
 
+// Use a file representation so the share sheet offers the ZIP itself, even for large archives.
+private struct ArchiveFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .zip) { file in
+            SentTransferredFile(file.url)
+        }
+    }
+}
+
+struct ArchiveShareLink: View {
+    let url: URL
+
+    var body: some View {
+        ShareLink(item: ArchiveFile(url: url), preview: SharePreview(url.lastPathComponent)) {
+            Label("分享或保存", systemImage: "square.and.arrow.up")
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+    }
+}
+
 private struct ArchiveDownloadCardView: View {
     let item: ArchiveDownloadItem
     let fileURL: URL?
-    let onShare: (URL) -> Void
     let onCancel: () -> Void
     let onDelete: () -> Void
+    @State private var confirmRemoval = false
 
     private var statusBadge: (String, Color, Color) {
         switch item.status {
@@ -340,16 +355,25 @@ private struct ArchiveDownloadCardView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Button(role: .destructive, action: onDelete) {
-                    Image(systemName: "trash")
-                        .font(.subheadline)
-                        .foregroundStyle(CatTheme.inkSecondary)
-                        .frame(width: 32, height: 32)
+                Button {
+                    confirmRemoval = true
+                } label: {
+                    Label("移除归档", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .accessibilityLabel("移除归档记录")
+                .buttonStyle(.borderless)
+                .tint(CatTheme.inkSecondary)
+                .alert("移除\(item.kindLabel)？", isPresented: $confirmRemoval) {
+                    Button("取消", role: .cancel) {}
+                    Button("移除", role: .destructive, action: onDelete)
+                } message: {
+                    Text("将删除「\(item.galleryTitle)」的本机归档文件和下载记录。如果仍在下载，任务也会停止。")
+                }
             }
 
-            if item.status.isActive {
+            if item.status.isActive && item.totalBytes > 0 {
                 ProgressView(value: item.progress)
                     .tint(CatTheme.accent)
             }
@@ -361,35 +385,19 @@ private struct ArchiveDownloadCardView: View {
                     .lineLimit(2)
             }
 
-            HStack(spacing: 8) {
-                if let url = fileURL {
-                    Button {
-                        onShare(url)
-                    } label: {
-                        Label("分享 / 保存", systemImage: "square.and.arrow.up")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .frame(height: 30)
-                            .foregroundStyle(.white)
-                            .background(CatTheme.accent, in: Capsule())
+            if let url = fileURL {
+                ArchiveShareLink(url: url)
+                Text("已存至「文件」App")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if item.status.isActive {
+                HStack {
+                    Button("取消下载", role: .destructive, action: onCancel)
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    if item.totalBytes <= 0 {
+                        ProgressView().accessibilityLabel(statusBadge.0)
                     }
-                    .buttonStyle(.plain)
-                } else if item.status.isActive {
-                    Button(role: .destructive, action: onCancel) {
-                        Text("取消下载")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .frame(height: 30)
-                            .foregroundStyle(CatTheme.destructive)
-                            .background(CatTheme.destructiveSoft, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-                if item.status == .completed {
-                    Text("已存至「文件」App")
-                        .font(.caption2)
-                        .foregroundStyle(CatTheme.inkSecondary)
                 }
             }
         }

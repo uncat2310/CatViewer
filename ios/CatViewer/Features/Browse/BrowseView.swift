@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BrowseView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -20,7 +21,7 @@ struct BrowseView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 12) {
+                VStack(spacing: 12) {
                     Color.clear.frame(height: 0).id("browse-top")
 
                     // Channel Segmented Picker + Optional Toplist Period
@@ -33,7 +34,7 @@ struct BrowseView: View {
                                 Text(ch.label).tag(ch)
                             }
                         }
-                        .pickerStyle(.segmented)
+                        .catalogPickerStyle(accessible: typeSize.isAccessibilitySize)
 
                         if browse.request.channel == .top {
                             Picker("榜单周期", selection: Binding(
@@ -44,7 +45,7 @@ struct BrowseView: View {
                                     Text(period.label).tag(period.code)
                                 }
                             }
-                            .pickerStyle(.segmented)
+                            .catalogPickerStyle(accessible: typeSize.isAccessibilitySize)
                             .transition(.opacity)
                         }
                     }
@@ -90,14 +91,6 @@ struct BrowseView: View {
                         appendError: browse.appendError,
                         nextLoadingPage: browse.nextLoadingPage,
                         showFooterError: true,
-                        onItemAppear: { index in
-                            appState.updateVisiblePage(isCloud: false, itemIndex: index)
-                            if index >= 6 && !scrolledPastTop {
-                                scrolledPastTop = true
-                            } else if index <= 1 && scrolledPastTop {
-                                scrolledPastTop = false
-                            }
-                        },
                         onLoadMore: {
                             appState.appendNextCatalog(isCloud: false)
                         },
@@ -118,6 +111,9 @@ struct BrowseView: View {
                 .padding(.vertical, 10)
             }
             .background(CatTheme.canvas)
+            .onCatalogVisibilityChange(scrolledPastTop: $scrolledPastTop) { index in
+                appState.updateVisiblePage(isCloud: false, itemIndex: index)
+            }
             .refreshable {
                 await appState.refreshCatalog(browse.request)
             }
@@ -177,7 +173,7 @@ struct BrowseView: View {
                         }
                     }
                 }
-                .pickerStyle(.segmented)
+                .catalogPickerStyle(accessible: typeSize.isAccessibilitySize)
                 .frame(width: 158)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -186,15 +182,8 @@ struct BrowseView: View {
                 Button {
                     showFilterSheet = true
                 } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: activeFilterCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        if activeFilterCount > 0 {
-                            Circle()
-                                .fill(CatTheme.accent)
-                                .frame(width: 7, height: 7)
-                                .offset(x: 2, y: -2)
-                        }
-                    }
+                    Image(
+                        systemName: activeFilterCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 }
                 .accessibilityLabel(activeFilterCount > 0 ? "分类筛选，已启用 \(activeFilterCount) 项条件" : "分类筛选")
             }
@@ -257,7 +246,7 @@ struct ScopedSearchView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 12) {
+                VStack(spacing: 12) {
                     Color.clear.frame(height: 0).id("scoped-top")
 
                     CatalogContentView(
@@ -268,17 +257,6 @@ struct ScopedSearchView: View {
                         emptyTitle: "没有匹配画廊",
                         emptyIcon: "tag",
                         emptyDescription: query,
-                        onItemAppear: { index in
-                            let resolved = pageStarts.pageNumber(forItemIndex: index, fallback: pageIndex)
-                            if resolved != activeVisiblePage {
-                                activeVisiblePage = resolved
-                            }
-                            if index >= 6 && !scrolledPastTop {
-                                scrolledPastTop = true
-                            } else if index <= 1 && scrolledPastTop {
-                                scrolledPastTop = false
-                            }
-                        },
                         onLoadMore: {
                             triggerAppendNext(retry: false)
                         },
@@ -292,6 +270,12 @@ struct ScopedSearchView: View {
                 .padding(.vertical, 12)
             }
             .background(CatTheme.canvas)
+            .onCatalogVisibilityChange(scrolledPastTop: $scrolledPastTop) { index in
+                let resolved = pageStarts.pageNumber(forItemIndex: index, fallback: pageIndex)
+                if resolved != activeVisiblePage {
+                    activeVisiblePage = resolved
+                }
+            }
             .refreshable {
                 await load(url: result.value?.url ?? baseRequest.url(), page: pageIndex, fresh: true)
             }
@@ -488,7 +472,7 @@ struct ScopedSearchView: View {
                 if !merged.added.isEmpty {
                     appState.imageCache.prewarmCovers(merged.added, network: appState.network, session: activeSession, maxPixelSize: 520)
                 }
-                schedulePrefetch(nextURL: nextCat.next)
+                schedulePrefetch(nextURL: merged.catalog.next)
             } catch {
                 if Task.isCancelled || error.isCancellationError { return }
                 guard gen == loadGeneration else { return }

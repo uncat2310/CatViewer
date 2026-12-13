@@ -9,8 +9,7 @@ struct GalleryGridView: View {
     var rankingSite: Site? = nil
     var onRemoveCloudFavorite: ((Gallery) -> Void)? = nil
     var onManageCloudFavorite: ((Gallery) -> Void)? = nil
-    var onItemAppear: ((Int) -> Void)? = nil
-    var onLoadMore: (() -> Void)? = nil
+    var trackVisibility = false
     let onSelect: (Gallery) -> Void
 
     private var gridColumns: [GridItem] {
@@ -42,15 +41,63 @@ struct GalleryGridView: View {
                         onManageCloudFavorite: onManageCloudFavorite,
                         onSelect: onSelect
                     )
-                    .onAppear {
-                        onItemAppear?(index)
-                        if let onLoadMore, index >= max(0, galleries.count - 10) {
-                            onLoadMore()
-                        }
-                    }
+                    .catalogScrollTarget(index: index, enabled: trackVisibility)
                 }
             }
         }
+        .scrollTargetLayout(isEnabled: trackVisibility)
+    }
+}
+
+// Only observe the scroll view. Binding its scroll position back to the page
+// indicator would fight native dragging and deceleration when the grid changes.
+extension View {
+    @ViewBuilder
+    func onCatalogVisibilityChange(scrolledPastTop: Binding<Bool>, updatePage: @escaping (Int) -> Void) -> some View {
+        let action: (Int) -> Void = { index in
+            if index >= 6 && !scrolledPastTop.wrappedValue {
+                scrolledPastTop.wrappedValue = true
+            } else if index <= 1 && scrolledPastTop.wrappedValue {
+                scrolledPastTop.wrappedValue = false
+            }
+            updatePage(index)
+        }
+        if #available(iOS 18.0, *) {
+            onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.25) { indices in
+                if let first = indices.min() { action(first) }
+            }
+        } else {
+            onPreferenceChange(VisibleGalleryIndex.self) { index in
+                if let index { action(index) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    fileprivate func catalogScrollTarget(index: Int, enabled: Bool) -> some View {
+        if !enabled {
+            self
+        } else if #available(iOS 18.0, *) {
+            self.id(index)
+        } else {
+            background {
+                GeometryReader { proxy in
+                    let frame = proxy.frame(in: .scrollView)
+                    let height = proxy.bounds(of: .scrollView)?.height ?? 0
+                    let visible = frame.maxY >= frame.height * 0.25 && frame.minY < height
+                    Color.clear.preference(key: VisibleGalleryIndex.self, value: visible ? index : nil)
+                }
+            }
+        }
+    }
+}
+
+private struct VisibleGalleryIndex: PreferenceKey {
+    static var defaultValue: Int? { nil }
+
+    static func reduce(value: inout Int?, nextValue: () -> Int?) {
+        guard let next = nextValue() else { return }
+        value = min(value ?? next, next)
     }
 }
 
@@ -170,18 +217,17 @@ private struct CoverGalleryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            ZStack(alignment: .bottomTrailing) {
-                CachedCoverView(urlString: gallery.cover, cornerRadius: 12, maxPixelSize: 520)
-                    .aspectRatio(0.73, contentMode: .fit)
-
-                if gallery.pages > 0 {
-                    CoverOverlayBadge(text: "\(gallery.pages) 页")
-                        .padding(6)
+            CachedCoverView(urlString: gallery.cover, cornerRadius: 12, maxPixelSize: 520)
+                .aspectRatio(0.73, contentMode: .fit)
+                .overlay(alignment: .bottomTrailing) {
+                    if gallery.pages > 0 {
+                        CoverOverlayBadge(text: "\(gallery.pages) 页")
+                            .padding(6)
+                    }
                 }
-
-                if savedPage > 0 || isOffline {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 4) {
+                .overlay(alignment: .topLeading) {
+                    if savedPage > 0 || isOffline {
+                        VStack(alignment: .leading, spacing: 4) {
                             if isOffline {
                                 Text("已离线")
                                     .font(.caption2.weight(.semibold))
@@ -193,18 +239,17 @@ private struct CoverGalleryCard: View {
                             if savedPage > 0 {
                                 CoverOverlayBadge(text: "读至 \(savedPage)", compact: true)
                             }
-                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
+                        .lineLimit(1)
+                        .padding(6)
+                        .padding(.trailing, 40)
                     }
-                    .padding(6)
                 }
-            }
 
             Text(gallery.title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(CatTheme.inkPrimary)
-                .lineLimit(2)
+                .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -276,6 +321,7 @@ private struct CompactGalleryRow: View {
                     Spacer(minLength: 4)
                     gallery.postedLabel
                 }
+                .lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
         }
