@@ -554,10 +554,9 @@ actor GalleryRepository {
         return try HTMLParser.archiveOptions(base: url, html: html)
     }
 
-    func downloadArchiveToTemp(
+    func resolveArchiveDownloadURL(
         optionsURL: URL,
         option: ArchiveOption,
-        galleryTitle: String,
         session: Session
     ) async throws -> URL {
         let html = try await network.fetchHTML(
@@ -565,7 +564,16 @@ actor GalleryRepository {
             form: [("dltype", option.type), ("dlcheck", option.description)],
             session: session
         )
-        let downloadURL = try HTMLParser.archiveDownloadURL(base: optionsURL, html: html)
+        return try HTMLParser.archiveDownloadURL(base: optionsURL, html: html)
+    }
+
+    func downloadArchiveToTemp(
+        optionsURL: URL,
+        option: ArchiveOption,
+        galleryTitle: String,
+        session: Session
+    ) async throws -> URL {
+        let downloadURL = try await resolveArchiveDownloadURL(optionsURL: optionsURL, option: option, session: session)
         let data = try await network.fetchBinary(downloadURL, auth: session, timeout: 300)
         guard data.count >= 4, [UInt8](data.prefix(4)) == [0x50, 0x4B, 0x03, 0x04] else {
             throw CatError("服务器未返回有效的 ZIP 文件。")

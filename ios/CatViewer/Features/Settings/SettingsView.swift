@@ -5,8 +5,15 @@ struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.openURL) private var openURL
 
+    private enum PendingAccountAction {
+        case relogin
+        case importCookies
+        case logout
+    }
+
     @State private var showAccountSheet = false
     @State private var showCookieSheet = false
+    @State private var pendingAccountAction: PendingAccountAction? = nil
     @State private var cookieInput = ""
     @State private var showProxyAlert = false
     @State private var proxyInput = ""
@@ -239,7 +246,22 @@ struct SettingsView: View {
                 }
             }
         }
-        .sheet(isPresented: $showAccountSheet) {
+        .sheet(isPresented: $showAccountSheet, onDismiss: {
+            guard let action = pendingAccountAction else { return }
+            pendingAccountAction = nil
+            switch action {
+            case .relogin:
+                Task {
+                    await clearWebKitCookies()
+                    appState.showLoginSheet = true
+                }
+            case .importCookies:
+                cookieInput = ""
+                showCookieSheet = true
+            case .logout:
+                showLogoutAlert = true
+            }
+        }) {
             accountManagementSheet
         }
         .sheet(isPresented: $showCookieSheet) {
@@ -267,8 +289,10 @@ struct SettingsView: View {
         .alert("退出当前账号？", isPresented: $showLogoutAlert) {
             Button("取消", role: .cancel) {}
             Button("退出登录", role: .destructive) {
-                clearWebKitCookies()
-                Task { await appState.signOut() }
+                Task {
+                    await clearWebKitCookies()
+                    await appState.signOut()
+                }
             }
         } message: {
             Text("将清除本机会话与列表缓存，已下载画廊与本地收藏不受影响。")
@@ -516,21 +540,19 @@ struct SettingsView: View {
                         Task { await appState.probeSession() }
                     }
                     Button("切换 / 重新登录") {
+                        pendingAccountAction = .relogin
                         showAccountSheet = false
-                        clearWebKitCookies()
-                        appState.showLoginSheet = true
                     }
                     Button("导入 Cookie") {
+                        pendingAccountAction = .importCookies
                         showAccountSheet = false
-                        cookieInput = ""
-                        showCookieSheet = true
                     }
                 }
 
                 Section {
                     Button("退出当前账号", role: .destructive) {
+                        pendingAccountAction = .logout
                         showAccountSheet = false
-                        showLogoutAlert = true
                     }
                 }
             }
@@ -581,13 +603,15 @@ struct SettingsView: View {
         .presentationDragIndicator(.visible)
     }
 
-    private func clearWebKitCookies() {
+    @MainActor
+    private func clearWebKitCookies() async {
         let store = WKWebsiteDataStore.default()
-        store.fetchDataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()) { records in
-            let ehRecords = records.filter {
-                $0.displayName.contains("e-hentai") || $0.displayName.contains("exhentai")
-            }
-            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: ehRecords) {}
+        let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
+        let ehRecords = records.filter {
+            $0.displayName.contains("e-hentai") || $0.displayName.contains("exhentai")
+        }
+        if !ehRecords.isEmpty {
+            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: ehRecords)
         }
     }
 }

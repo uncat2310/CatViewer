@@ -583,11 +583,18 @@ struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
     }
 
     static func fromCookies(_ raw: String) throws -> Session {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.lowercased().hasPrefix("cookie:") {
+            cleaned = String(cleaned.dropFirst(7))
+        }
         var fields: [String: String] = [:]
-        for piece in raw.components(separatedBy: CharacterSet(charactersIn: ";\n\r")) {
+        for piece in cleaned.components(separatedBy: CharacterSet(charactersIn: ";\n\r")) {
             let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let eq = trimmed.firstIndex(of: "=") else { continue }
-            let k = trimmed[..<eq].trimmingCharacters(in: .whitespacesAndNewlines)
+            var k = trimmed[..<eq].trimmingCharacters(in: .whitespacesAndNewlines)
+            if k.lowercased().hasPrefix("cookie:") {
+                k = String(k.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             let v = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
             if !k.isEmpty {
                 fields[k] = v
@@ -619,6 +626,12 @@ struct CatError: LocalizedError, Sendable {
 }
 
 extension Error {
+    var isCancellationError: Bool {
+        if self is CancellationError { return true }
+        if let urlErr = self as? URLError, urlErr.code == .cancelled { return true }
+        return (self as NSError).code == NSURLErrorCancelled
+    }
+
     var userMessage: String {
         if let cat = self as? CatError { return cat.message }
         if (self as NSError).code == NSURLErrorCancelled { return "请求已取消。" }

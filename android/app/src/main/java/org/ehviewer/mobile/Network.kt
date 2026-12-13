@@ -75,7 +75,7 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         val input = preferences.state.value.proxy
         if (configured.first == input) return configured.second
         dnsCache.clear()
-        configured = input to (proxy(input)?.let { core.newBuilder().proxy(it).build() } ?: core)
+        configured = input to (proxy(input)?.let { core.newBuilder().proxy(it).dns(Dns.SYSTEM).build() } ?: core)
         return configured.second
     }
 

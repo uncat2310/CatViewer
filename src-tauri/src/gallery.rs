@@ -955,6 +955,9 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
 
     let page_size = if overview_page == 0 {
         previews.len().max(previews.last_key_value().map_or(0, |(&n, _)| n))
+    } else if let Some((&first_page, _)) = previews.first_key_value() {
+        let inferred = first_page.saturating_sub(1) / overview_page;
+        inferred.max(previews.len())
     } else {
         previews.len()
     };

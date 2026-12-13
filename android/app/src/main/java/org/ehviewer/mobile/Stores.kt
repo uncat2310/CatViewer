@@ -340,6 +340,7 @@ class LibraryStore(context: Context) {
     private fun schedulePersist(immediate: Boolean) {
         persistJob?.cancel()
         persistJob = persistScope.launch {
+            ready.await()
             if (!immediate) kotlinx.coroutines.delay(350L)
             val snapshot = synchronized(this@LibraryStore) { _entries.value }
             writeJsonFile(storageFile, snapshot)

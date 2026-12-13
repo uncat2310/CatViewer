@@ -19,6 +19,7 @@ struct ReaderView: View {
     @State private var backwards: Bool = false
     @State private var window: ReaderPageWindow? = nil
     @State private var shareFileURL: URL? = nil
+    @State private var pendingShareSourceURL: URL? = nil
     @State private var jumpToken: Int = 0
     @State private var progressSaveTask: Task<Void, Never>? = nil
     @FocusState private var readerFocused: Bool
@@ -37,79 +38,96 @@ struct ReaderView: View {
     private var strideStep: Int { readerStride(for: mode) }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                CatTheme.readerCanvas.ignoresSafeArea()
+        ZStack {
+            CatTheme.readerCanvas.ignoresSafeArea()
 
-                if let window, geo.size.width > 0, geo.size.height > 0 {
-                    readerCanvas(window: window, viewport: geo.size)
-                        .id("\(mode.rawValue)-\(pageTurn.rawValue)-\(prefs.quality.rawValue)")
-                } else {
-                    ProgressView()
-                }
-
-                // Minimal Ambient Page Pill when HUD is hidden
-                if !showControls && prefs.showReaderStatus {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            Text("\(currentPage) / \(totalPages)")
-                                .font(.caption2.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(CatTheme.inkPrimary.opacity(0.9))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(hudMaterial, in: Capsule())
-                                .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
-                                .padding(.trailing, 14)
-                                .padding(.bottom, 10)
-                        }
+            // Full-bleed GeometryReader guarantees exact paging viewport width in iPhone landscape (no safe-area drift!)
+            GeometryReader { geo in
+                Group {
+                    if let window, geo.size.width > 0, geo.size.height > 0 {
+                        readerCanvas(window: window, viewport: geo.size)
+                            .id("\(mode.rawValue)-\(pageTurn.rawValue)-\(prefs.quality.rawValue)")
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .transition(.opacity)
                 }
+                .onAppear {
+                    setupWindow(viewport: geo.size)
+                    readerFocused = true
+                }
+                .onDisappear {
+                    progressSaveTask?.cancel()
+                    appState.recordProgress(gallery: gallery, page: currentPage)
+                    window?.dispose()
+                }
+                .onChange(of: currentPage) { oldValue, newValue in
+                    backwards = newValue < oldValue
+                    updatePrefetchWindow(viewport: geo.size)
+                    scheduleRecordProgress(page: newValue)
+                }
+                .onChange(of: prefs.mode) { _, _ in
+                    sliderValue = nil
+                    updatePrefetchWindow(viewport: geo.size)
+                }
+                .onChange(of: prefs.quality) { _, _ in
+                    window?.dispose()
+                    setupWindow(viewport: geo.size)
+                }
+                .onChange(of: prefs.fit) { _, _ in
+                    updatePrefetchWindow(viewport: geo.size)
+                }
+                .onChange(of: geo.size) { _, newSize in
+                    updatePrefetchWindow(viewport: newSize)
+                }
+            }
+            .ignoresSafeArea()
 
-                // Floating Top & Bottom HUD Capsules
-                if showControls {
-                    VStack {
-                        topHUD
+            // Minimal Ambient Page Pill when HUD is hidden (stays inside safe area)
+            if !showControls && prefs.showReaderStatus {
+                VStack {
+                    Spacer()
+                    HStack {
                         Spacer()
-                        bottomHUD
+                        Text("\(currentPage) / \(totalPages)")
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(CatTheme.inkPrimary.opacity(0.9))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(hudMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+                            .padding(.trailing, 14)
+                            .padding(.bottom, 10)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
                 }
+                .transition(.opacity)
             }
-            .onAppear {
-                setupWindow(viewport: geo.size)
-                readerFocused = true
+
+            // Floating Top & Bottom HUD Capsules (stays inside safe area)
+            if showControls {
+                VStack {
+                    topHUD
+                    Spacer()
+                    bottomHUD
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
             }
-            .onDisappear {
-                progressSaveTask?.cancel()
-                appState.recordProgress(gallery: gallery, page: currentPage)
-                window?.dispose()
-            }
-            .onChange(of: currentPage) { oldValue, newValue in
-                backwards = newValue < oldValue
-                updatePrefetchWindow(viewport: geo.size)
-                scheduleRecordProgress(page: newValue)
-            }
-            .onChange(of: prefs.mode) { _, _ in
-                sliderValue = nil
-                updatePrefetchWindow(viewport: geo.size)
-            }
-            .onChange(of: prefs.quality) { _, _ in
-                window?.dispose()
-                setupWindow(viewport: geo.size)
-            }
-            .onChange(of: prefs.fit) { _, _ in
-                updatePrefetchWindow(viewport: geo.size)
-            }
-            .onChange(of: geo.size) { _, newSize in
-                updatePrefetchWindow(viewport: newSize)
+
+            // In-reader Toast Overlay (RootView's toast sits underneath fullScreenCover)
+            if let toast = appState.toastMessage {
+                VStack {
+                    Spacer()
+                    ToastBanner(message: toast)
+                        .padding(.bottom, showControls ? 112 : 44)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .allowsHitTesting(false)
             }
         }
+        .animation(.spring(duration: 0.28), value: appState.toastMessage)
         .focusable()
         .focused($readerFocused)
         .onKeyPress(.leftArrow) {
@@ -135,8 +153,7 @@ struct ReaderView: View {
                 return .handled
             }
             if lower == "r" && !request.offline {
-                window?.retry(page: currentPage, reload: true)
-                appState.showToast("正在换线重载第 \(currentPage) 页…")
+                reloadVisibleSpread()
                 return .handled
             }
             return .ignored
@@ -154,20 +171,30 @@ struct ReaderView: View {
                 }
             }
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: {
+            if let source = pendingShareSourceURL {
+                pendingShareSourceURL = nil
+                prepareShareableCopy(from: source)
+            }
+        }) {
             ReaderSettingsSheet(
                 isOffline: request.offline,
                 currentPage: currentPage,
                 currentMedia: window?.state(for: currentPage).value,
                 onReloadPage: {
-                    window?.retry(page: currentPage, reload: true)
+                    reloadVisibleSpread()
                 },
                 onSaveToPhotos: { image in
-                    UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
-                    appState.showToast("已保存到系统相册")
+                    PhotoSaveBridge.save(image) { error in
+                        if let error {
+                            appState.showToast("保存失败：\(error.localizedDescription)")
+                        } else {
+                            appState.showToast("已保存到系统相册")
+                        }
+                    }
                 },
                 onShareFile: { fileURL in
-                    prepareShareableCopy(from: fileURL)
+                    pendingShareSourceURL = fileURL
                 }
             )
             .environment(appState)
@@ -276,8 +303,7 @@ struct ReaderView: View {
 
             if !request.offline {
                 Button {
-                    window?.retry(page: currentPage, reload: true)
-                    appState.showToast("正在换线重载第 \(currentPage) 页…")
+                    reloadVisibleSpread()
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.body.weight(.medium))
@@ -450,6 +476,16 @@ struct ReaderView: View {
         }
     }
 
+    private func reloadVisibleSpread() {
+        let groupStart = ((currentPage - 1) / strideStep) * strideStep + 1
+        let groupEnd = min(totalPages, groupStart + strideStep - 1)
+        for p in groupStart...groupEnd {
+            window?.retry(page: p, reload: true)
+        }
+        let label = groupEnd > groupStart ? "第 \(groupStart)–\(groupEnd) 页" : "第 \(groupStart) 页"
+        appState.showToast("正在换线重载\(label)…")
+    }
+
     private func toggleControls() {
         showControls.toggle()
     }
@@ -475,6 +511,7 @@ private struct SpreadPageContentView: View {
     let mode: ReadingMode
     let fitMode: FitMode
     let tapZoneEnabled: Bool
+    let isActive: Bool
     let onZoomChanged: (Int, Bool) -> Void
     let onToggleControls: () -> Void
     let onStep: (Int) -> Void
@@ -487,6 +524,7 @@ private struct SpreadPageContentView: View {
                     state: window.state(for: pageNum),
                     fitMode: fitMode,
                     tapZoneEnabled: tapZoneEnabled,
+                    isActive: isActive,
                     slotIndex: offset,
                     slotCount: spread.visualPages.count,
                     onZoomChanged: { zoomed in onZoomChanged(pageNum, zoomed) },
@@ -575,6 +613,7 @@ private struct PagedReaderCanvas: View {
                             mode: mode,
                             fitMode: fitMode,
                             tapZoneEnabled: tapZoneEnabled,
+                            isActive: visualSlot == slot,
                             onZoomChanged: { pageNum, zoomed in
                                 if zoomed { zoomedPages.insert(pageNum) }
                                 else { zoomedPages.remove(pageNum) }
@@ -583,19 +622,22 @@ private struct PagedReaderCanvas: View {
                             onStep: onStep
                         )
                         .frame(width: viewport.width, height: viewport.height)
-                        .visualEffect { [isCover = (pageTurn == .cover), isRTL = mode.isRTL, pageW = viewport.width] content, geom in
+                        .visualEffect { [isCover = (pageTurn == .cover), isRTL = mode.isRTL, pageW = viewport.width, slot, firstBoundary = (mode.isRTL ? spreadCount - 1 : 0)] content, geom in
                             let minX = (isCover && pageW > 0) ? geom.frame(in: .scrollView(axis: .horizontal)).minX : 0
-                            let progress = (isCover && pageW > 0) ? min(1, max(-1, minX / pageW)) : 0
-                            // In LTR, incoming page is at +progress (right) and stays stationary underneath while top page slides left.
-                            // In RTL, incoming page is at -progress (left) and stays stationary underneath while top page slides right.
-                            let isUnderneath = isCover && (isRTL ? (progress < 0) : (progress > 0))
+                            let rawProgress = (isCover && pageW > 0) ? (minX / pageW) : 0
+                            let offscreen = isCover && abs(rawProgress) >= 1.0
+                            let isUnderneath = isCover && !offscreen && slot != firstBoundary && (isRTL ? (rawProgress < 0) : (rawProgress > 0))
+                            let clampedP = min(1.0, abs(rawProgress))
                             let counterX: CGFloat = isUnderneath ? -minX : 0
-                            let dim: Double = isUnderneath ? (-abs(progress) * 0.16) : 0
-                            let scale: CGFloat = isUnderneath ? (1.0 - abs(progress) * 0.03) : 1.0
+                            let dim: Double = isUnderneath ? (-clampedP * 0.16) : 0
+                            let scale: CGFloat = isUnderneath ? (1.0 - clampedP * 0.03) : 1.0
+                            let opacity: Double = offscreen ? 0.0 : 1.0
+                            // Scale & brightness MUST precede offset so offset isn't scaled off-center!
                             return content
-                                .offset(x: counterX)
                                 .scaleEffect(scale)
                                 .brightness(dim)
+                                .offset(x: counterX)
+                                .opacity(opacity)
                         }
                         .zIndex(pageTurn == .cover ? Double(mode.isRTL ? slot : (spreadCount - slot)) : 0)
                         .id(slot)
@@ -709,9 +751,13 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
         coord.parent = self
         coord.updatePanEnabled(on: pvc)
 
-        // Refresh visible controller's SwiftUI props (fitMode / tapZoneEnabled)
-        if let visible = pvc.viewControllers?.first as? SpreadHostController {
-            visible.rootView = coord.makeRootView(forVisualSlot: visible.visualSlot)
+        // Only refresh visible controller's SwiftUI props when fitMode or tapZoneEnabled actually changed
+        if coord.lastFitMode != fitMode || coord.lastTapZoneEnabled != tapZoneEnabled {
+            coord.lastFitMode = fitMode
+            coord.lastTapZoneEnabled = tapZoneEnabled
+            if let visible = pvc.viewControllers?.first as? SpreadHostController {
+                visible.rootView = coord.makeRootView(forVisualSlot: visible.visualSlot)
+            }
         }
 
         if coord.lastJumpToken != jumpToken {
@@ -726,6 +772,8 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
         var parent: PageCurlReaderCanvas
         var currentSlot: Int = 0
         var lastJumpToken: Int = 0
+        var lastFitMode: FitMode
+        var lastTapZoneEnabled: Bool
         private var isAnimating: Bool = false
         private var pendingSlot: Int? = nil
         private var zoomedPages: Set<Int> = []
@@ -733,6 +781,8 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
 
         init(parent: PageCurlReaderCanvas) {
             self.parent = parent
+            self.lastFitMode = parent.fitMode
+            self.lastTapZoneEnabled = parent.tapZoneEnabled
         }
 
         private var spreadCount: Int {
@@ -752,6 +802,7 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
                 mode: parent.mode,
                 fitMode: parent.fitMode,
                 tapZoneEnabled: parent.tapZoneEnabled,
+                isActive: true,
                 onZoomChanged: { [weak self] pageNum, zoomed in
                     guard let self else { return }
                     if zoomed { self.zoomedPages.insert(pageNum) }
@@ -796,10 +847,14 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
                 return
             }
             isAnimating = true
-            pvc.setViewControllers([destVC], direction: direction, animated: true) { [weak self, weak pvc] _ in
+            pvc.setViewControllers([destVC], direction: direction, animated: true) { [weak self, weak pvc] completed in
                 guard let self else { return }
                 self.isAnimating = false
-                self.currentSlot = target
+                if completed {
+                    self.currentSlot = target
+                } else if let actual = (pvc?.viewControllers?.first as? SpreadHostController)?.visualSlot {
+                    self.currentSlot = actual
+                }
                 if let queued = self.pendingSlot, let pvc {
                     self.pendingSlot = nil
                     if queued != self.currentSlot {
@@ -881,45 +936,42 @@ private struct WebtoonReaderCanvas: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 4) {
-                    ForEach(1...totalPages, id: \.self) { pageNum in
-                        let pageState = window.state(for: pageNum)
-                        let aspect = min(4.0, max(0.08, pageState.value?.aspectRatio ?? 0.72))
-                        WebtoonPageView(
-                            pageNumber: pageNum,
-                            state: pageState,
-                            onRetry: { window.retry(page: pageNum) },
-                            onTap: onToggleControls
-                        )
-                        .frame(width: viewport.width)
-                        .aspectRatio(aspect, contentMode: .fit)
-                        .id(pageNum)
-                    }
-                }
-                .scrollTargetLayout()
-            }
-            .scrollPosition(id: $visiblePage)
-            .ignoresSafeArea()
-            .onAppear {
-                let target = min(max(1, currentPage), totalPages)
-                if visiblePage != target {
-                    visiblePage = target
-                }
-                DispatchQueue.main.async {
-                    readyForCallbacks = true
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 4) {
+                ForEach(1...totalPages, id: \.self) { pageNum in
+                    let pageState = window.state(for: pageNum)
+                    let aspect = min(4.0, max(0.08, pageState.value?.aspectRatio ?? 0.72))
+                    WebtoonPageView(
+                        pageNumber: pageNum,
+                        state: pageState,
+                        onRetry: { window.retry(page: pageNum) },
+                        onTap: onToggleControls
+                    )
+                    .frame(width: viewport.width)
+                    .aspectRatio(aspect, contentMode: .fit)
+                    .id(pageNum)
                 }
             }
-            .onChange(of: visiblePage) { _, newPage in
-                guard readyForCallbacks, let newPage else { return }
-                onVisiblePageChanged(newPage)
-            }
-            .onChange(of: jumpToken) { _, _ in
-                let target = min(max(1, currentPage), totalPages)
+            .scrollTargetLayout()
+        }
+        .scrollPosition(id: $visiblePage)
+        .ignoresSafeArea()
+        .onAppear {
+            let target = min(max(1, currentPage), totalPages)
+            if visiblePage != target {
                 visiblePage = target
-                proxy.scrollTo(target, anchor: .top)
             }
+            DispatchQueue.main.async {
+                readyForCallbacks = true
+            }
+        }
+        .onChange(of: visiblePage) { _, newPage in
+            guard readyForCallbacks, let newPage else { return }
+            onVisiblePageChanged(newPage)
+        }
+        .onChange(of: jumpToken) { _, _ in
+            let target = min(max(1, currentPage), totalPages)
+            visiblePage = target
         }
     }
 }
@@ -931,6 +983,7 @@ private struct ZoomablePageView: View {
     let state: LoadState<PageMedia>
     let fitMode: FitMode
     let tapZoneEnabled: Bool
+    let isActive: Bool
     let slotIndex: Int
     let slotCount: Int
     let onZoomChanged: (Bool) -> Void
@@ -1035,6 +1088,15 @@ private struct ZoomablePageView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .onChange(of: isActive) { _, active in
+            if !active && (scale > 1.02 || offset != .zero) {
+                scale = 1.0
+                lastScale = 1.0
+                offset = .zero
+                lastOffset = .zero
+                onZoomChanged(false)
+            }
         }
         .onDisappear {
             pendingSingleTapTask?.cancel()
@@ -1176,5 +1238,29 @@ private struct WebtoonPageView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
+    }
+}
+
+/// Bridges UIImageWriteToSavedPhotosAlbum completion callback so Photos permission/save errors are accurately reported.
+private final class PhotoSaveBridge: NSObject {
+    @MainActor private static var activeBridges: Set<PhotoSaveBridge> = []
+    private let completion: (Error?) -> Void
+
+    private init(completion: @escaping (Error?) -> Void) {
+        self.completion = completion
+    }
+
+    @MainActor
+    static func save(_ image: UIImage, completion: @escaping (Error?) -> Void) {
+        let bridge = PhotoSaveBridge(completion: completion)
+        activeBridges.insert(bridge)
+        UIImageWriteToSavedPhotosAlbum(image, bridge, #selector(handleFinish(_:didFinishSavingWithError:contextInfo:)), nil)
+    }
+
+    @objc private func handleFinish(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer?) {
+        Task { @MainActor in
+            self.completion(error)
+            Self.activeBridges.remove(self)
+        }
     }
 }

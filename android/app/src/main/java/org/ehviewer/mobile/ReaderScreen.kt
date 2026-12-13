@@ -7,9 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -129,6 +127,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import java.io.File
 
+sealed interface ReaderKeyCommand {
+    data class Step(val delta: Int) : ReaderKeyCommand
+    data class HorizontalArrow(val left: Boolean) : ReaderKeyCommand
+    data object ToggleControls : ReaderKeyCommand
+    data object ReloadSpread : ReaderKeyCommand
+}
+
 private data class Jump(val page: Int, val sequence: Int = 0)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -137,7 +142,7 @@ fun ReaderScreen(
     request: ReaderRequest,
     vm: ReaderViewModel,
     snackbars: SnackbarHostState,
-    volumeEvents: Flow<Int>
+    keyEvents: Flow<ReaderKeyCommand>
 ) {
     val gallery = request.gallery
     val prefs by vm.preferences.collectAsStateWithLifecycle()
@@ -163,16 +168,28 @@ fun ReaderScreen(
     }
 
     val stride = if (two) 2 else 1
-    val go: (Int) -> Unit = { page -> target = Jump(page.coerceIn(1, total), target.sequence + 1) }
+    var pendingTarget by rememberSaveable(gallery.key) { mutableIntStateOf(initialStart) }
+    val go: (Int) -> Unit = { page ->
+        val clamped = page.coerceIn(1, total)
+        pendingTarget = clamped
+        target = Jump(clamped, target.sequence + 1)
+    }
     val stepDelta: (Int) -> Unit = { dir ->
-        readerStepDestination(current, dir, total, stride)?.let(go)
+        readerStepDestination(pendingTarget, dir, total, stride)?.let(go)
     }
     val onVisible: (Int) -> Unit = { rawNext ->
         val next = rawNext.coerceIn(1, total)
+        pendingTarget = next
         if (current != next) {
             backwards = next < current
             current = next
             visibleFile = null
+        }
+    }
+    val reloadVisibleSpread: (ReaderPageWindow) -> Unit = { win ->
+        val spreadIdx = readerSpreadIndex(current, total, stride)
+        readerSpreadPages(spreadIdx, total, stride, rtl = false).forEach { p ->
+            win.retry(p, reload = true)
         }
     }
 
@@ -195,17 +212,29 @@ fun ReaderScreen(
         }
     }
 
-    val latestStep by rememberUpdatedState(stepDelta)
-    LaunchedEffect(volumeEvents) {
-        volumeEvents.collect { dir -> latestStep(dir) }
-    }
-
     val scope = rememberCoroutineScope()
     val images = remember(request, prefs.quality, context) {
         ReaderPageWindow(context, vm.app.repository, context.imageLoader, scope, request, prefs.quality)
     }
     val readyCount by images.readyCount
     DisposableEffect(images) { onDispose { images.dispose() } }
+
+    val latestStep by rememberUpdatedState(stepDelta)
+    val latestRtl by rememberUpdatedState(rtl)
+    val latestReload by rememberUpdatedState { if (!request.offline) reloadVisibleSpread(images) }
+    LaunchedEffect(keyEvents) {
+        keyEvents.collect { cmd ->
+            when (cmd) {
+                is ReaderKeyCommand.Step -> latestStep(cmd.delta)
+                is ReaderKeyCommand.HorizontalArrow -> {
+                    val dir = if (cmd.left) (if (latestRtl) 1 else -1) else (if (latestRtl) -1 else 1)
+                    latestStep(dir)
+                }
+                ReaderKeyCommand.ToggleControls -> controls = !controls
+                ReaderKeyCommand.ReloadSpread -> latestReload()
+            }
+        }
+    }
 
     val layerInsets = WindowInsets.safeDrawing
     val density = LocalDensity.current
@@ -287,15 +316,11 @@ fun ReaderScreen(
                                     kotlin.math.abs(index - pager.currentPage) == 1 &&
                                     android.animation.ValueAnimator.areAnimatorsEnabled()
                                 if (animateSingle) {
-                                    val spec = if (pageTurn == PageTurnStyle.Curl) {
-                                        tween<Float>(240, easing = FastOutSlowInEasing)
-                                    } else {
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        )
-                                    }
-                                    pager.animateScrollToPage(index, animationSpec = spec)
+                                    val durationMs = if (pageTurn == PageTurnStyle.Curl) 245 else 200
+                                    pager.animateScrollToPage(
+                                        index,
+                                        animationSpec = tween(durationMs, easing = FastOutSlowInEasing)
+                                    )
                                 } else {
                                     pager.scrollToPage(index)
                                 }
@@ -322,35 +347,51 @@ fun ReaderScreen(
                     val ordered = readerSpreadPages(index, total, stride, rtl)
                     val transitionModifier = when (pageTurn) {
                         PageTurnStyle.Curl -> Modifier
-                            .zIndex(if (pager.getOffsetDistanceInPages(index) <= 0f) 1f else 0f)
+                            .zIndex(-index.toFloat())
                             .graphicsLayer {
-                                val offset = pager.getOffsetDistanceInPages(index).coerceIn(-1f, 1f)
+                                val rawOffset = pager.getOffsetDistanceInPages(index)
                                 cameraDistance = 16f * this.density
-                                if (offset < 0f) {
-                                    val progress = -offset
-                                    translationX = if (rtl) -progress * size.width else progress * size.width
-                                    transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
-                                    rotationY = if (rtl) progress * 88f else -progress * 88f
-                                    alpha = if (progress > 0.86f) ((1f - progress) / 0.14f).coerceIn(0f, 1f) else 1f
-                                } else if (offset > 0f) {
-                                    translationX = if (rtl) offset * size.width else -offset * size.width
+                                when {
+                                    // Hide offscreen beyondViewport pages completely so page N+2 never bleeds onto screen!
+                                    rawOffset <= -1f || rawOffset >= 1f -> {
+                                        alpha = 0f
+                                        translationX = 0f
+                                        rotationY = 0f
+                                    }
+                                    rawOffset < 0f -> {
+                                        val progress = -rawOffset
+                                        translationX = if (rtl) -progress * size.width else progress * size.width
+                                        transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
+                                        rotationY = if (rtl) progress * 88f else -progress * 88f
+                                        alpha = if (progress > 0.86f) ((1f - progress) / 0.14f).coerceIn(0f, 1f) else 1f
+                                    }
+                                    rawOffset > 0f -> {
+                                        translationX = if (rtl) rawOffset * size.width else -rawOffset * size.width
+                                        rotationY = 0f
+                                        alpha = 1f
+                                    }
+                                    else -> {
+                                        translationX = 0f
+                                        rotationY = 0f
+                                        alpha = 1f
+                                    }
                                 }
                             }
                             .drawWithContent {
                                 drawContent()
-                                val offset = pager.getOffsetDistanceInPages(index).coerceIn(-1f, 1f)
-                                if (offset > 0.001f) {
+                                val rawOffset = pager.getOffsetDistanceInPages(index)
+                                if (rawOffset > 0.001f && rawOffset < 1f) {
                                     // Soft shadow cast by the curling upper page onto the revealed page underneath
-                                    val shadowAlpha = (offset * 0.42f).coerceIn(0f, 0.42f)
+                                    val shadowAlpha = (rawOffset * 0.40f).coerceIn(0f, 0.40f)
                                     val edgeColors = if (rtl) {
-                                        listOf(Color.Black.copy(alpha = shadowAlpha * 0.35f), Color.Black.copy(alpha = shadowAlpha))
+                                        listOf(Color.Black.copy(alpha = shadowAlpha * 0.30f), Color.Black.copy(alpha = shadowAlpha))
                                     } else {
-                                        listOf(Color.Black.copy(alpha = shadowAlpha), Color.Black.copy(alpha = shadowAlpha * 0.35f))
+                                        listOf(Color.Black.copy(alpha = shadowAlpha), Color.Black.copy(alpha = shadowAlpha * 0.30f))
                                     }
                                     drawRect(Brush.horizontalGradient(edgeColors))
-                                } else if (offset < -0.001f) {
-                                    // Subtle paper-fold shading near the lifted edge
-                                    val foldAlpha = (-offset * 0.24f).coerceIn(0f, 0.24f)
+                                } else if (rawOffset < -0.001f && rawOffset > -1f) {
+                                    // Subtle paper-fold shading near the lifted turning edge
+                                    val foldAlpha = (-rawOffset * 0.22f).coerceIn(0f, 0.22f)
                                     val foldColors = if (rtl) {
                                         listOf(Color.Black.copy(alpha = foldAlpha), Color.Transparent)
                                     } else {
@@ -360,30 +401,47 @@ fun ReaderScreen(
                                 }
                             }
                         PageTurnStyle.Cover -> Modifier
-                            .zIndex(if (pager.getOffsetDistanceInPages(index) <= 0f) 1f else 0f)
+                            .zIndex(-index.toFloat())
                             .graphicsLayer {
-                                val offset = pager.getOffsetDistanceInPages(index).coerceIn(-1f, 1f)
-                                if (offset > 0f) {
-                                    translationX = if (rtl) offset * size.width else -offset * size.width
-                                    val scale = 1f - 0.03f * offset
-                                    scaleX = scale
-                                    scaleY = scale
+                                val rawOffset = pager.getOffsetDistanceInPages(index)
+                                when {
+                                    // Hide offscreen beyondViewport pages so page N+2 never bleeds over page N+1!
+                                    rawOffset <= -1f || rawOffset >= 1f -> {
+                                        alpha = 0f
+                                        translationX = 0f
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                    }
+                                    rawOffset > 0f -> {
+                                        translationX = if (rtl) rawOffset * size.width else -rawOffset * size.width
+                                        val scale = 1f - 0.03f * rawOffset
+                                        scaleX = scale
+                                        scaleY = scale
+                                        alpha = 1f
+                                    }
+                                    else -> {
+                                        translationX = 0f
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        alpha = 1f
+                                    }
                                 }
                             }
                             .drawWithContent {
                                 drawContent()
-                                val offset = pager.getOffsetDistanceInPages(index).coerceIn(-1f, 1f)
-                                if (offset > 0.001f) {
-                                    drawRect(Color.Black.copy(alpha = (offset * 0.24f).coerceIn(0f, 0.24f)))
+                                val rawOffset = pager.getOffsetDistanceInPages(index)
+                                if (rawOffset > 0.001f && rawOffset < 1f) {
+                                    drawRect(Color.Black.copy(alpha = (rawOffset * 0.22f).coerceIn(0f, 0.22f)))
                                 }
                             }
                         PageTurnStyle.Slide, PageTurnStyle.None -> Modifier
                     }
+                    // transitionModifier MUST precede .background(rc.canvas) so the canvas rotates/slides with the page!
                     Row(
                         Modifier
                             .fillMaxSize()
-                            .background(rc.canvas)
-                            .then(transitionModifier),
+                            .then(transitionModifier)
+                            .background(rc.canvas),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -479,7 +537,7 @@ fun ReaderScreen(
                         )
                     }
                     if (!request.offline) {
-                        ReaderIcon(Icons.Outlined.Refresh, "换线重载本页", { images.retry(current, reload = true) })
+                        ReaderIcon(Icons.Outlined.Refresh, "换线重载本页", { reloadVisibleSpread(images) })
                     }
                     ReaderIcon(Icons.Outlined.Tune, "阅读设置", { settingsSheet = true })
                 }
@@ -623,7 +681,7 @@ fun ReaderScreen(
                     OutlinedButton(
                         onClick = {
                             settingsSheet = false
-                            images.retry(current, reload = true)
+                            reloadVisibleSpread(images)
                         },
                         enabled = !request.offline,
                         shape = RoundedCornerShape(12.dp),
@@ -855,6 +913,13 @@ private fun PageImage(
             pendingCenterTapJob?.cancel()
             pendingCenterTapJob = null
             images.unmount(number)
+        }
+    }
+    LaunchedEffect(active) {
+        if (!active && (targetZoom > 1.01f || offset != Offset.Zero)) {
+            pinchActive = false
+            targetZoom = 1f
+            offset = Offset.Zero
         }
     }
     LaunchedEffect(displayed, file, active) {

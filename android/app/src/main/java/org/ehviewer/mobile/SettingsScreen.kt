@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -99,11 +100,12 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
 
     Column(Modifier.fillMaxSize().topSafePadding()) {
         ScreenTitle("设置", showDivider = true)
-        LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPad),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()
-        ) {
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPad),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxSize().clipToBounds()
+            ) {
             // 1. Account & Image Quota Group (Apple ID-style progressive disclosure)
             item(key = "account") {
                 InsetGroup(title = "账号与站点") {
@@ -809,6 +811,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                     Spacer(Modifier.height(14.dp))
                 }
             }
+        }
         }
     }
 

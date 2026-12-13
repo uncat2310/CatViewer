@@ -155,7 +155,7 @@ struct RootView: View {
     }
 
     private var activeDownloadCount: Int {
-        appState.downloadManager.progressByKey.values.filter { $0.status.isActive }.count
+        appState.downloadManager.totalActiveDownloadCount
     }
 }
 

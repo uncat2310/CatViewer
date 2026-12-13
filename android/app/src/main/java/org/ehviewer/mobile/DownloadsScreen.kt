@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,11 +93,12 @@ fun DownloadsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                 )
             }
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomPad),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()
-            ) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomPad),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.widthIn(max = 840.dp).fillMaxSize().clipToBounds()
+                ) {
                 items(list, key = { it.gallery.key }, contentType = { "download" }) { data ->
                     val gallery = data.gallery
                     val status = work[gallery.key]
@@ -123,6 +125,7 @@ fun DownloadsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         }
                     )
                 }
+            }
             }
         }
     }

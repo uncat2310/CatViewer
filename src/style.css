@@ -2497,6 +2497,15 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   );
   transition: height 120ms ease;
 }
+.reader-slider[dir="rtl"]::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to left,
+    var(--accent) 0%,
+    var(--accent) var(--pct),
+    var(--reader-track) var(--pct),
+    var(--reader-track) 100%
+  );
+}
 .reader-slider:hover::-webkit-slider-runnable-track {
   height: 5px;
 }
@@ -2578,7 +2587,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   justify-content: center;
   align-items: center;
 }
-.reader-stage.fit-width { align-items: flex-start; }
+.reader-stage.fit-width { align-items: flex-start; justify-content: flex-start; }
 .reader-stage.fit-original {
   align-items: flex-start;
   justify-content: flex-start;
@@ -2599,7 +2608,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   max-width: 100%;
   max-height: 100%;
 }
-.reader-stage.fit-width .reader-spread { max-height: none; width: 100%; }
+.reader-stage.fit-width .reader-spread { max-height: none; width: 100%; margin-inline: auto; }
 .reader-stage.fit-original .reader-spread {
   margin: auto;
   max-width: none;
@@ -2607,13 +2616,16 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 }
 
 .reader-img-box { position: relative; display: flex; align-items: center; justify-content: center; min-width: 140px; min-height: 140px; }
-.reader-img { display: block; max-width: 100vw; max-height: 100vh; object-fit: contain; transition: opacity 0.14s ease; }
-.reader-stage.fit-width .reader-img { width: min(100vw, 1080px); max-height: none; height: auto; }
-.reader-stage.double-mode .reader-img { max-width: 49.5vw; }
+.reader-img { display: block; max-width: 100%; max-height: 100vh; object-fit: contain; transition: opacity 0.14s ease; }
+.reader-stage.fit-width .reader-img-box { flex: 0 1 auto; max-width: 100%; }
+.reader-stage.fit-width .reader-img { width: min(100%, 1080px); max-width: 100%; max-height: none; height: auto; }
+.reader-stage.double-mode .reader-img-box { max-width: calc(50% - 2px); }
+.reader-stage.double-mode .reader-img { max-width: 100%; }
+.reader-stage.fit-original .reader-img-box { max-width: none; }
 .reader-stage.fit-original .reader-img { max-width: none; max-height: none; width: auto; height: auto; }
 
 .webtoon-slot {
-  width: min(96vw, 960px);
+  width: min(96%, 960px);
   min-height: 460px;
   display: flex;
   align-items: center;
@@ -2622,6 +2634,9 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   background: var(--reader-slot-bg);
 }
 .webtoon-slot img { width: 100%; height: auto; display: block; }
+.reader-stage.webtoon-mode.fit-width .webtoon-slot { width: 100%; }
+.reader-stage.webtoon-mode.fit-original .webtoon-slot { width: auto; max-width: none; }
+.reader-stage.webtoon-mode.fit-original .webtoon-slot img { width: auto; max-width: none; }
 .webtoon-page-tag {
   position: absolute;
   top: 10px;

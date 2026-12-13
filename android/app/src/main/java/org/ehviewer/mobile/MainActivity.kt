@@ -18,6 +18,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -69,6 +70,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,6 +89,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -101,8 +104,8 @@ internal const val EXTRA_OPEN_SECTION = "open_section"
 
 class MainActivity : ComponentActivity() {
     private val readerModel: ReaderViewModel by viewModels()
-    private val _volumeEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
-    val volumeEvents = _volumeEvents.asSharedFlow()
+    private val _readerKeyEvents = MutableSharedFlow<ReaderKeyCommand>(extraBufferCapacity = 16)
+    internal val readerKeyEvents = _readerKeyEvents.asSharedFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,8 +133,40 @@ class MainActivity : ComponentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (shouldInterceptVolumeKey(keyCode)) {
-            _volumeEvents.tryEmit(if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1)
+            _readerKeyEvents.tryEmit(ReaderKeyCommand.Step(if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1))
             return true
+        }
+        if (readerModel.reader.value != null && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_A -> {
+                    _readerKeyEvents.tryEmit(ReaderKeyCommand.HorizontalArrow(left = true))
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_D -> {
+                    _readerKeyEvents.tryEmit(ReaderKeyCommand.HorizontalArrow(left = false))
+                    return true
+                }
+                KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_PAGE_DOWN -> {
+                    _readerKeyEvents.tryEmit(ReaderKeyCommand.Step(1))
+                    return true
+                }
+                KeyEvent.KEYCODE_PAGE_UP -> {
+                    _readerKeyEvents.tryEmit(ReaderKeyCommand.Step(-1))
+                    return true
+                }
+                KeyEvent.KEYCODE_H -> {
+                    _readerKeyEvents.tryEmit(ReaderKeyCommand.ToggleControls)
+                    return true
+                }
+                KeyEvent.KEYCODE_R -> {
+                    _readerKeyEvents.tryEmit(ReaderKeyCommand.ReloadSpread)
+                    return true
+                }
+                KeyEvent.KEYCODE_ESCAPE -> {
+                    readerModel.closeReader()
+                    return true
+                }
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
@@ -215,7 +250,7 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
         }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             when {
-                reader != null -> ReaderScreen(requireNotNull(reader), vm, snackbars, activity.volumeEvents)
+                reader != null -> ReaderScreen(requireNotNull(reader), vm, snackbars, activity.readerKeyEvents)
                 detail != null -> Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     snackbarHost = { SnackbarHost(snackbars) }
@@ -231,7 +266,7 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                 }
                 login -> LoginScreen(vm, Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
                 else -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val expanded = maxWidth >= 700.dp
+                    val expanded = maxWidth >= 600.dp
                     val colors = MaterialTheme.colorScheme
                     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     val contentBottomPad: Dp = if (expanded) navBottom + 16.dp else navBottom + 78.dp
@@ -252,6 +287,16 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                         if (expanded) {
                             NavigationRail(
                                 containerColor = colors.surfaceContainerLowest,
+                                header = {
+                                    Image(
+                                        painter = painterResource(R.drawable.ic_brand_cat),
+                                        contentDescription = "CatViewer",
+                                        modifier = Modifier
+                                            .padding(top = 8.dp, bottom = 12.dp)
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                },
                                 modifier = Modifier.windowInsetsPadding(
                                     WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
                                 )
@@ -267,6 +312,7 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                                     )
                                 }
                             }
+                            VerticalDivider(thickness = 0.5.dp, color = LocalEhColors.current.hairline)
                         }
 
                         Box(Modifier.weight(1f).fillMaxSize()) {

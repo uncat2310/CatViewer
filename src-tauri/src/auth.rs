@@ -647,14 +647,21 @@ pub async fn import_cookies(
     let mut sk = String::new();
 
     if let Some(raw) = raw_cookie.filter(|s| !s.trim().is_empty()) {
-        for part in raw.split([';', '\n', '\r']) {
+        let cleaned = raw.trim();
+        let cleaned = if cleaned.len() >= 7 && cleaned[..7].eq_ignore_ascii_case("cookie:") {
+            &cleaned[7..]
+        } else {
+            cleaned
+        };
+        for part in cleaned.split([';', '\n', '\r']) {
             let trimmed = part.trim();
             let Some((k, v)) = trimmed.split_once('=').or_else(|| trimmed.split_once(':')) else {
                 continue;
             };
             let k = k.trim().to_ascii_lowercase();
+            let k = k.strip_prefix("cookie:").map(str::trim).unwrap_or(&k);
             let v = v.trim().trim_matches('"').to_string();
-            match k.as_str() {
+            match k {
                 "ipb_member_id" if v != "0" => id = v,
                 "ipb_pass_hash" => hash = v,
                 "igneous" => ig = v,

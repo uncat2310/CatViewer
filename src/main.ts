@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '2.1.5';
+const APP_VERSION = '2.1.6';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -546,6 +546,9 @@ async function loadCatalog(
   } catch (e) {
     if (seq !== requestSeq) return;
     errorText = errMsg(e);
+    if (detail) {
+      showStatus(`加载画廊预览失败：${errorText}`);
+    }
   } finally {
     if (seq === requestSeq) {
       clearSkeletonTimer();
@@ -625,6 +628,9 @@ async function goToCatalogPage(rawTarget: number) {
   } catch (e) {
     if (seq !== requestSeq) return;
     errorText = errMsg(e);
+    if (detail) {
+      showStatus(`加载画廊预览失败：${errorText}`);
+    }
   } finally {
     if (seq === requestSeq) {
       clearSkeletonTimer();
@@ -658,6 +664,9 @@ async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
   } catch (e) {
     if (seq !== requestSeq) return;
     errorText = errMsg(e);
+    if (detail) {
+      showStatus(`加载画廊预览失败：${errorText}`);
+    }
   } finally {
     if (seq === requestSeq) {
       clearSkeletonTimer();
@@ -912,7 +921,12 @@ function ensureFilterPopover(): HTMLDivElement {
       const ev = e as ToggleEvent;
       if (ev.newState === 'closed') {
         document.querySelector('#filter-trigger-btn')?.classList.remove('filter-open');
-        if (!filterAppliedExplicitly && excludedCatMask() !== filterOpenMask && isFeedSection(section)) {
+        if (
+          !filterAppliedExplicitly &&
+          excludedCatMask() !== filterOpenMask &&
+          view === section &&
+          (section === 'front' || section === 'watched')
+        ) {
           void loadCatalog(null, false, 1);
         }
         filterAppliedExplicitly = false;
@@ -1162,7 +1176,9 @@ function renderDetailView(): string {
     if (item.thumb_url) {
       const tUrl = thumbSrc(item.thumb_url, g.url);
       if (item.sprite_x !== null && item.sprite_y !== null && item.width && item.height) {
-        media = `<div class="preview-sprite" style="width:${item.width}px;height:${item.height}px;background-image:url('${esc(tUrl)}');background-position:${item.sprite_x}px ${item.sprite_y}px"></div>`;
+        const scale = Math.min(100 / item.width, 144 / item.height, 1);
+        const transformCss = scale < 1 ? `;transform:scale(${scale.toFixed(4)});flex:none` : '';
+        media = `<div class="preview-sprite" style="width:${item.width}px;height:${item.height}px;background-image:url('${esc(tUrl)}');background-position:${item.sprite_x}px ${item.sprite_y}px${transformCss}"></div>`;
       } else {
         const loadAttr = idx < 20 ? 'loading="eager"' : 'loading="lazy"';
         media = `<img src="${esc(tUrl)}" alt="第 ${item.page} 页" ${loadAttr} decoding="async" />`;
@@ -1890,7 +1906,10 @@ async function runUpdateCheck(silent = false) {
     }
   } finally {
     updateChecking = false;
-    if (view === 'settings') renderShell(false, false);
+    const cookieOpen = document.querySelector<HTMLDialogElement>('#cookie-modal')?.open === true;
+    if (view === 'settings' && !cookieOpen && (!silent || updateInfo?.has_update)) {
+      renderShell(false, false);
+    }
   }
 }
 
@@ -2723,7 +2742,10 @@ function openReader(startPage: number, returnTo: 'detail' | 'downloads' | 'list'
 }
 
 function startReaderCachePoll() {
-  stopReaderTimers();
+  if (readerCacheTimer) {
+    window.clearInterval(readerCacheTimer);
+    readerCacheTimer = null;
+  }
   const refresh = async () => {
     if (view !== 'reader' || !detail) return;
     try {
@@ -2823,23 +2845,19 @@ function openReaderInlineJump() {
   input.focus();
   input.select();
 
+  let finished = false;
   const finish = (commit: boolean) => {
-    if (commit) {
-      const target = Math.max(1, Math.min(total, Math.floor(Number(input.value) || readerPage)));
-      if (target !== readerPage) {
-        readerPage = target;
-        if (settings.reader_mode === 'webtoon') {
-          webtoonIgnoreScrollUntil = performance.now() + 500;
-          document
-            .querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${readerPage}"]`)
-            ?.scrollIntoView({ behavior: 'smooth' });
-        } else {
-          updateReaderStage();
-        }
-      }
-    }
+    if (finished) return;
+    finished = true;
+    const target = commit
+      ? Math.max(1, Math.min(total, Math.floor(Number(input.value) || readerPage)))
+      : readerPage;
     slot.innerHTML = `<button type="button" class="reader-counter-btn" id="reader-counter" data-action="reader-open-jump" title="点击输入页码跳转">${readerPage} / ${total}</button>`;
-    updateReaderHud();
+    if (commit && target !== readerPage) {
+      jumpReaderTo(target);
+    } else {
+      updateReaderHud();
+    }
   };
 
   input.addEventListener('keydown', (e) => {
@@ -2866,6 +2884,7 @@ function updateReaderHud() {
   const canForward = readerStepDestination(readerPage, 1, detail.total, mode) !== null;
   if (counter) counter.textContent = `${readerPage} / ${detail.total}`;
   if (slider) {
+    slider.dir = isRtl ? 'rtl' : 'ltr';
     slider.value = String(readerPage);
     slider.style.setProperty('--pct', sliderPct(readerPage, detail.total));
     slider.setAttribute('aria-valuetext', `第 ${readerPage} 页，共 ${detail.total} 页`);
@@ -2898,9 +2917,13 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
   img.setAttribute('fetchpriority', 'high');
   img.decoding = 'async';
   img.style.opacity = '0';
-  img.src = pageSrc(galleryUrl, pageNum, total, pageReloadNonces.get(pageNum));
+  const nonce = pageReloadNonces.get(pageNum);
+  img.src = pageSrc(galleryUrl, pageNum, total, nonce);
 
   img.addEventListener('load', () => {
+    if (nonce !== undefined && pageReloadNonces.get(pageNum) === nonce) {
+      pageReloadNonces.delete(pageNum);
+    }
     overlay.remove();
     img.style.opacity = '1';
   });
@@ -2924,8 +2947,12 @@ function loadWebtoonSlotImage(
   const img = document.createElement('img');
   img.alt = `第 ${pageNum} 页`;
   img.decoding = 'async';
-  img.src = pageSrc(galleryUrl, pageNum, total, pageReloadNonces.get(pageNum));
+  const nonce = pageReloadNonces.get(pageNum);
+  img.src = pageSrc(galleryUrl, pageNum, total, nonce);
   img.addEventListener('load', () => {
+    if (nonce !== undefined && pageReloadNonces.get(pageNum) === nonce) {
+      pageReloadNonces.delete(pageNum);
+    }
     slot.querySelector('.spinner')?.remove();
     slot.style.minHeight = 'auto';
   });
@@ -2954,6 +2981,25 @@ function reloadReaderPage(pageNum: number) {
     updateReaderStage();
   }
   showStatus(`正在为第 ${pageNum} 页切换 H@H 节点重新加载…`);
+}
+
+function reloadActiveReaderSpread() {
+  if (!detail) return;
+  const pages = readerSpreadPages(readerPage, detail.total, settings.reader_mode);
+  const now = Date.now();
+  for (const p of pages) {
+    pageReloadNonces.set(p, now);
+  }
+  if (settings.reader_mode === 'webtoon') {
+    const slot = document.querySelector<HTMLDivElement>(`.webtoon-slot[data-page="${readerPage}"]`);
+    if (slot) {
+      loadWebtoonSlotImage(slot, detail.gallery.url, readerPage, detail.total);
+    }
+  } else {
+    updateReaderStage();
+  }
+  const label = pages.length > 1 ? `第 ${Math.min(...pages)}–${Math.max(...pages)} 页` : `第 ${pages[0]} 页`;
+  showStatus(`正在为${label}切换 H@H 节点重新加载…`);
 }
 
 function updateReaderStage() {
@@ -3103,7 +3149,7 @@ async function toggleFullscreen() {
 }
 
 async function exitReader() {
-  flushReadProgress();
+  if (view !== 'reader') return;
   stopReaderTimers();
   if (readerFullscreen) {
     readerFullscreen = false;
@@ -3121,11 +3167,17 @@ async function exitReader() {
   } else {
     view = 'detail';
   }
-  void api.syncReaderChrome(false).catch(() => {});
+  await flushReadProgress();
+  try {
+    await api.syncReaderChrome(false);
+  } catch {
+    // ignore
+  }
   renderShell(readerReturnView !== 'detail', true);
 }
 
 function returnFromDetail() {
+  document.querySelector<HTMLInputElement>('#search-input')?.blur();
   ++requestSeq;
   clearSkeletonTimer();
   view = section;
@@ -3185,6 +3237,7 @@ function navigateToSection(nextSec: Section) {
 }
 
 function openSettingsPage() {
+  document.querySelector<HTMLInputElement>('#search-input')?.blur();
   ++requestSeq;
   clearSkeletonTimer();
   loading = false;
@@ -3221,7 +3274,7 @@ app.addEventListener('submit', async (event) => {
     }
     saveCurrentTabState();
     query = raw;
-    if (!isFeedSection(section)) section = 'front';
+    if (!isFeedSection(section) || section === 'popular') section = 'front';
     void loadCatalog(null, false, 1);
   } else if (form.id === 'page-jump-form') {
     const num = Number(fd.get('page'));
@@ -3264,12 +3317,20 @@ app.addEventListener('submit', async (event) => {
         passHash: String(fd.get('passHash') ?? ''),
         igneous: String(fd.get('igneous') ?? ''),
       });
+      if (session.logged_in) preferredFavSection = 'cloud_favorites';
+      cloudFavSlotsCache = null;
+      imageQuota = null;
+      imageQuotaError = '';
+      tabStates.clear();
       dialog?.close();
       settingsNotice = {
         kind: session.has_igneous ? 'ok' : 'warn',
         text: session.ex_message || 'Cookie 已保存。',
       };
-      renderShell(false, false);
+      if (view === 'settings') {
+        renderShell(false, false);
+        if (session.logged_in) void refreshImageQuota(true);
+      }
     } catch (e) {
       if (errBox) errBox.textContent = errMsg(e);
       else showStatus(errMsg(e));
@@ -3285,16 +3346,26 @@ app.addEventListener('submit', async (event) => {
 app.addEventListener('change', (event) => {
   const el = event.target as HTMLElement;
   if (el.id === 'reader-mode-sel') {
+    el.blur();
     void persistSettingPatch({
       reader_mode: (el as HTMLSelectElement).value as AppSettings['reader_mode'],
     });
     updateReaderStage();
   } else if (el.id === 'reader-fit-sel') {
-    void persistSettingPatch({
-      fit_mode: (el as HTMLSelectElement).value as AppSettings['fit_mode'],
-    });
-    updateReaderStage();
+    el.blur();
+    const nextFit = (el as HTMLSelectElement).value as AppSettings['fit_mode'];
+    void persistSettingPatch({ fit_mode: nextFit });
+    if (settings.reader_mode === 'webtoon') {
+      const stage = document.querySelector<HTMLDivElement>('#reader-stage');
+      if (stage) {
+        stage.classList.toggle('fit-width', nextFit === 'width');
+        stage.classList.toggle('fit-original', nextFit === 'original');
+      }
+    } else {
+      updateReaderStage();
+    }
   } else if (el.id === 'reader-slider') {
+    el.blur();
     const next = Number((el as HTMLInputElement).value);
     if (next >= 1 && detail && next <= detail.total) {
       jumpReaderTo(next);
@@ -3322,12 +3393,17 @@ app.addEventListener('click', async (event) => {
     return;
   }
 
-  // Reader click navigation zones (left = prev, right = next, center = toggle HUD)
-  if (view === 'reader' && settings.reader_mode !== 'webtoon') {
+  // Reader click navigation zones (left/right flip in paged mode; click toggles HUD in webtoon mode)
+  if (view === 'reader') {
     const interactive = targetEl.closest('button, select, input, .glass-capsule');
     if (!interactive) {
       const stage = document.querySelector('#reader-stage');
       if (stage && stage.contains(targetEl)) {
+        if (settings.reader_mode === 'webtoon') {
+          readerHudHidden = !readerHudHidden;
+          document.querySelector('#reader-root')?.classList.toggle('hud-hidden', readerHudHidden);
+          return;
+        }
         const rect = stage.getBoundingClientRect();
         const relX = (event.clientX - rect.left) / rect.width;
         const isRtl = settings.reader_mode === 'double-rtl';
@@ -3546,8 +3622,12 @@ app.addEventListener('click', async (event) => {
     }
     case 'clear-search':
       query = '';
-      if (isFeedSection(section)) void loadCatalog(null, false, 1);
-      else renderShell(false, false);
+      if (view === section && isFeedSection(section)) void loadCatalog(null, false, 1);
+      else {
+        const searchEl = document.querySelector<HTMLInputElement>('#search-input');
+        if (searchEl) searchEl.value = '';
+        if (view !== 'detail' && view !== 'reader') renderShell(false, false);
+      }
       break;
     case 'clear-cats':
       excludedCats.clear();
@@ -3672,7 +3752,7 @@ app.addEventListener('click', async (event) => {
       break;
     case 'open-login':
       try {
-        await api.openLogin(false);
+        await api.openLogin(!session.logged_in);
         showStatus('已打开内置登录窗口，登录后自动捕获 Cookie 并保留登录态。');
       } catch (e) {
         showStatus(errMsg(e));
@@ -3681,10 +3761,11 @@ app.addEventListener('click', async (event) => {
     case 'refresh-igneous':
       button.disabled = true;
       settingsNotice = { kind: 'warn', text: '正在使用当前网络干净请求里站申请 igneous…' };
-      renderShell(false, false);
+      if (view === 'settings') renderShell(false, false);
       try {
         const [summary, probe] = await api.refreshIgneous();
         session = summary;
+        tabStates.clear();
         settingsNotice = {
           kind: probe.status === 'unlocked' ? 'ok' : 'warn',
           text: probe.message,
@@ -3692,7 +3773,7 @@ app.addEventListener('click', async (event) => {
       } catch (e) {
         settingsNotice = { kind: 'error', text: errMsg(e) };
       }
-      renderShell(false, false);
+      if (view === 'settings') renderShell(false, false);
       break;
     case 'logout':
       try {
@@ -3749,7 +3830,7 @@ app.addEventListener('click', async (event) => {
       try {
         cacheStatsData = await api.pruneCache();
         showStatus('已按设定上限整理完成。');
-        renderShell(false, false);
+        if (view === 'settings') renderShell(false, false);
       } catch (e) {
         showStatus(errMsg(e));
       }
@@ -3872,7 +3953,7 @@ app.addEventListener('click', async (event) => {
       openReaderInlineJump();
       break;
     case 'reload-page':
-      reloadReaderPage(readerPage);
+      reloadActiveReaderSpread();
       break;
     case 'toggle-fullscreen':
       void toggleFullscreen();
@@ -3942,6 +4023,7 @@ document.addEventListener('keydown', (event) => {
   }
 
   if (view !== 'reader' || inInput || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (document.querySelector('#ctx-menu:popover-open')) return;
 
   const isRtl = settings.reader_mode === 'double-rtl';
   switch (event.key) {
@@ -3961,16 +4043,22 @@ document.addEventListener('keydown', (event) => {
     case 'ArrowRight':
     case 'd':
     case 'D':
-    case 'PageDown':
       event.preventDefault();
       stepReader(isRtl ? -1 : 1);
       break;
     case 'ArrowLeft':
     case 'a':
     case 'A':
-    case 'PageUp':
       event.preventDefault();
       stepReader(isRtl ? 1 : -1);
+      break;
+    case 'PageDown':
+      event.preventDefault();
+      stepReader(1);
+      break;
+    case 'PageUp':
+      event.preventDefault();
+      stepReader(-1);
       break;
     case ' ':
       if (settings.reader_mode !== 'webtoon') {
@@ -3981,7 +4069,7 @@ document.addEventListener('keydown', (event) => {
     case 'r':
     case 'R':
       event.preventDefault();
-      reloadReaderPage(readerPage);
+      reloadActiveReaderSpread();
       break;
     case 'h':
     case 'H':
@@ -4047,6 +4135,10 @@ async function bootstrap() {
     session = event.payload;
     if (session.logged_in) preferredFavSection = 'cloud_favorites';
     browserSync = null;
+    cloudFavSlotsCache = null;
+    imageQuota = null;
+    imageQuotaError = '';
+    tabStates.clear();
     settingsNotice = {
       kind: session.has_igneous ? 'ok' : 'warn',
       text: session.ex_message || '账号同步成功！',
@@ -4056,7 +4148,10 @@ async function bootstrap() {
         ? '同步成功，表站与里站均已解锁！'
         : '表站登录态已同步成功；里站状态请查看账号页面说明。',
     );
-    if (view !== 'reader') renderShell(false, false);
+    if (view !== 'reader') {
+      renderShell(false, false);
+      if (view === 'settings' && session.logged_in) void refreshImageQuota(true);
+    }
   });
 
   await listen<DownloadItem>('download-progress', (event) => {

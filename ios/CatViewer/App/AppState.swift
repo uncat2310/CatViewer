@@ -347,9 +347,8 @@ final class AppState {
                 }
                 let committed = BrowseState(request: current.request, result: LoadState(value: cursor), pageIndex: targetPage, pages: foundPages)
                 commitCatalog(isCloud: isCloud, value: committed)
-            } catch is CancellationError {
-                return
             } catch {
+                if Task.isCancelled || error.isCancellationError { return }
                 let failed = BrowseState(
                     request: current.request,
                     result: LoadState(value: current.result.value, error: error.userMessage),
@@ -435,9 +434,8 @@ final class AppState {
                     pages: nextPages
                 )
                 commitCatalog(isCloud: isCloud, value: committed)
-            } catch is CancellationError {
-                return
             } catch {
+                if Task.isCancelled || error.isCancellationError { return }
                 if let snap = shownSnapshot {
                     var nextPages = base.pages
                     if pageIndex > 0 { nextPages[pageIndex] = snap.url }

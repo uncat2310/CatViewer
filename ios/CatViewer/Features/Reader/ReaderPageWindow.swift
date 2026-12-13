@@ -338,9 +338,8 @@ final class ReaderPageWindow {
                 self.meta[page]?.autoRetries = 0
                 self.meta[page]?.nextRetryAt = .distantPast
                 self.states[page] = LoadState(value: PageMedia(fileURL: fileURL, image: img, aspectRatio: aspect, revision: revision))
-            } catch is CancellationError {
-                return
             } catch {
+                if Task.isCancelled || error.isCancellationError { return }
                 var m = self.meta[page] ?? SlotMeta()
                 let backoff: TimeInterval = m.autoRetries == 0 ? 1.2 : 3.0
                 m.nextRetryAt = Date().addingTimeInterval(backoff)

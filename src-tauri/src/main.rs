@@ -143,6 +143,7 @@ struct AppState {
     library: Arc<Library>,
     downloads: Arc<DownloadManager>,
     sync_server: Arc<SyncServerState>,
+    reader_active: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn checked_gallery(url: &str) -> Result<Url, String> {
@@ -557,7 +558,9 @@ async fn open_login(
 async fn refresh_igneous(
     state: State<'_, AppState>,
 ) -> Result<(SessionSummary, ExProbeResult), String> {
-    auth::refresh_ex_igneous(&state.config, &state.network).await
+    let res = auth::refresh_ex_igneous(&state.config, &state.network).await?;
+    state.cache.clear_metadata_caches();
+    Ok(res)
 }
 
 #[tauri::command]
@@ -568,7 +571,7 @@ async fn import_cookies(
     pass_hash: Option<String>,
     igneous: Option<String>,
 ) -> Result<SessionSummary, String> {
-    auth::import_cookies(
+    let summary = auth::import_cookies(
         &state.config,
         &state.network,
         raw_cookie,
@@ -576,11 +579,17 @@ async fn import_cookies(
         pass_hash,
         igneous,
     )
-    .await
+    .await?;
+    state.cache.clear_metadata_caches();
+    Ok(summary)
 }
 
 #[tauri::command]
-fn logout(state: State<'_, AppState>) -> Result<SessionSummary, String> {
+fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<SessionSummary, String> {
+    if let Some(login_win) = app.get_webview_window("eh-login") {
+        let _ = login_win.close();
+    }
+    let _ = std::fs::remove_dir_all(state.data_dir.join("login-webview"));
     state.config.clear_session()?;
     state.cache.clear_metadata_caches();
     Ok(state.config.get_session().public_summary())
@@ -1015,6 +1024,9 @@ async fn prune_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
 
 #[tauri::command]
 fn sync_reader_chrome(app: AppHandle, state: State<'_, AppState>, reader_active: bool) {
+    state
+        .reader_active
+        .store(reader_active, std::sync::atomic::Ordering::SeqCst);
     let theme_pref = state.config.get_settings().theme;
     apply_window_theme(&app, &theme_pref, reader_active);
 }
@@ -1305,6 +1317,9 @@ fn main() {
             let config_for_theme = config.clone();
             let app_handle = app.handle().clone();
 
+            let reader_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reader_active_for_theme = reader_active.clone();
+
             app.manage(AppState {
                 data_dir,
                 config,
@@ -1313,6 +1328,7 @@ fn main() {
                 library,
                 downloads,
                 sync_server: Arc::new(SyncServerState::default()),
+                reader_active,
             });
 
             apply_window_theme(&app_handle, &initial_theme, false);
@@ -1321,15 +1337,19 @@ fn main() {
                 let handle_clone = app_handle.clone();
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::ThemeChanged(new_theme) = event {
+                        if reader_active_for_theme.load(std::sync::atomic::Ordering::SeqCst) {
+                            return;
+                        }
+                        if config_for_theme.get_settings().theme != "system" {
+                            return;
+                        }
                         let resolved = if matches!(new_theme, Theme::Dark) {
                             "dark"
                         } else {
                             "light"
                         };
-                        if config_for_theme.get_settings().theme == "system" {
-                            #[cfg(target_os = "windows")]
-                            win_chrome::apply(&win_clone, resolved == "dark", false);
-                        }
+                        #[cfg(target_os = "windows")]
+                        win_chrome::apply(&win_clone, resolved == "dark", false);
                         let _ = handle_clone.emit("os-theme-changed", resolved);
                     }
                 });

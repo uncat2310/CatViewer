@@ -935,7 +935,7 @@ private fun GalleryGrid(
     }
     val skeletonAlpha = if (showSkeleton && items.isEmpty()) skeletonPulseAlpha() else 0.65f
     LazyVerticalGrid(
-        columns = if (compact) GridCells.Fixed(1) else GridCells.Adaptive(154.dp),
+        columns = if (compact) GridCells.Adaptive(340.dp) else GridCells.Adaptive(154.dp),
         state = grid,
         modifier = Modifier.fillMaxSize().clipToBounds(),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topPad, bottom = bottomPad),

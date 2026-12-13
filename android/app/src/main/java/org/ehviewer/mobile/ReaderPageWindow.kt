@@ -29,7 +29,7 @@ internal data class PageDecodeSize(val width: Int, val height: Int, val fit: Fit
         .precision(Precision.INEXACT)
         .allowHardware(true)
         .apply {
-            if (fit == Fit.Actual) size(coil.size.Size.ORIGINAL)
+            if (fit == Fit.Actual) size(4096, 4096)
             else size(width.coerceAtLeast(1), height.coerceAtLeast(1))
         }
         .scale(if (fit == Fit.Width) Scale.FILL else Scale.FIT)
@@ -123,6 +123,7 @@ internal class ReaderPageWindow(
         var mounted: Int = 0
         var autoRetries: Int = 0
         var nextRetryAt: Long = 0L
+        var revision: Long = 0L
     }
 
     private val pages = mutableMapOf<Int, Slot>()
@@ -215,6 +216,7 @@ internal class ReaderPageWindow(
         slot.decode = null
         slot.autoRetries = 0
         slot.nextRetryAt = 0L
+        slot.revision++
         slot.state.value = if (reload) Load(slot.state.value.value, busy = true) else Load(busy = true)
         load(number, reload)
     }
@@ -318,7 +320,7 @@ internal class ReaderPageWindow(
                         dimensions.outWidth.toFloat() / dimensions.outHeight
                     } else 0.72f
                 }
-                PageFile(file, aspect, file.lastModified())
+                PageFile(file, aspect, item.revision)
             }
             item.state.value = outcome.fold(
                 onSuccess = {
