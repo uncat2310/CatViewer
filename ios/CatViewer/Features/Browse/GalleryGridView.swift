@@ -9,6 +9,8 @@ struct GalleryGridView: View {
     let isLoadingEmpty: Bool
     var onRemoveCloudFavorite: ((Gallery) -> Void)? = nil
     var onManageCloudFavorite: ((Gallery) -> Void)? = nil
+    var onItemAppear: ((Int) -> Void)? = nil
+    var onLoadMore: (() -> Void)? = nil
     let onSelect: (Gallery) -> Void
 
     private var gridColumns: [GridItem] {
@@ -31,7 +33,7 @@ struct GalleryGridView: View {
                     SkeletonGalleryCard(compact: compact)
                 }
             } else {
-                ForEach(galleries) { gallery in
+                ForEach(Array(galleries.enumerated()), id: \.element.id) { index, gallery in
                     let savedPage = appState.library[gallery.key]?.page ?? 0
                     let isFav = appState.library[gallery.key]?.favorite == true
                     let isOffline = isGalleryOffline(gallery)
@@ -118,6 +120,12 @@ struct GalleryGridView: View {
                             appState.showToast("已复制画廊链接")
                         } label: {
                             Label("复制链接", systemImage: "doc.on.doc")
+                        }
+                    }
+                    .onAppear {
+                        onItemAppear?(index)
+                        if let onLoadMore, index >= max(0, galleries.count - 10) {
+                            onLoadMore()
                         }
                     }
                 }

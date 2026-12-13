@@ -206,8 +206,8 @@ final class ReaderPageWindow {
         visible = nextVisible
         ordered = nextOrder
 
-        // Decouple decoded in-RAM UIImage window (current ± 3) from broader disk prefetch window (up to 12 pages)
-        let ramRadius = max(3, safeStride + 1)
+        // Decouple decoded in-RAM UIImage window (current ± 5) from broader disk prefetch window (up to 12 pages)
+        let ramRadius = max(5, safeStride * 2 + 1)
         let ramLow = max(1, clampedPage - ramRadius)
         let ramHigh = min(total, clampedPage + ramRadius)
         var nextRAM = Set<Int>()
@@ -225,13 +225,11 @@ final class ReaderPageWindow {
             meta.removeValue(forKey: p)
         }
 
-        // Release far-offscreen decoded bitmaps from RAM while retaining disk-cache readiness
+        // Release far-offscreen decoded bitmaps from RAM while keeping PageSlotState box identity intact
+        // so mounted SwiftUI / UIPageViewController views never observe a detached stale box.
         for p in Array(slots.keys) where !ramRetained.contains(p) {
             if slots[p]?.state.value != nil {
                 slots[p]?.state = LoadState(busy: true)
-            }
-            if !keepTasks.contains(p) {
-                slots.removeValue(forKey: p)
             }
         }
 

@@ -6,6 +6,16 @@ struct BrowseState: Equatable {
     var result: LoadState<Catalog> = LoadState()
     var pageIndex: Int = 1
     var pages: [Int: URL] = [:]
+    var pageStarts: [PageBoundary] = []
+    var appendingMore: Bool = false
+    var appendError: String? = nil
+    var activeVisiblePage: Int = 1
+    var scrollResetToken: Int = 0
+
+    var nextLoadingPage: Int {
+        let lastPage = pageStarts.last?.page ?? pageIndex
+        return lastPage > 0 ? lastPage + 1 : 0
+    }
 }
 
 /// Typed navigation destinations inside Browse and Library NavigationStacks.
@@ -61,6 +71,7 @@ final class AppState {
 
     // Internal coordination
     private var catalogTasks: [CatalogSlot: Task<Void, Never>] = [:]
+    private var catalogAppendTasks: [CatalogSlot: Task<Void, Never>] = [:]
     private var catalogPrefetchTasks: [CatalogSlot: Task<Void, Never>] = [:]
     private var toastTask: Task<Void, Never>?
     private var started = false
@@ -143,10 +154,23 @@ final class AppState {
     // MARK: - Preferences
 
     func updatePreferences(_ mutate: (inout Preferences) -> Void) {
+        let previous = preferences
         var next = preferences
         mutate(&next)
         preferences = next
         preferencesStore.save(next)
+        if previous.continuousScroll && !next.continuousScroll {
+            normalizeCatalogForClassicPaging(isCloud: false)
+            normalizeCatalogForClassicPaging(isCloud: true)
+        }
+    }
+
+    private func normalizeCatalogForClassicPaging(isCloud: Bool) {
+        let slot: CatalogSlot = isCloud ? .cloud : .browse
+        let current = catalogState(for: slot)
+        guard current.pageStarts.count > 1 else { return }
+        let target = max(1, current.activeVisiblePage)
+        jumpCatalog(isCloud: isCloud, targetPage: target)
     }
 
     func preferenceBinding<T>(_ keyPath: WritableKeyPath<Preferences, T>) -> Binding<T> {
@@ -277,6 +301,8 @@ final class AppState {
 
     private func cancelSlotTasks(_ slot: CatalogSlot) {
         catalogTasks[slot]?.cancel()
+        catalogAppendTasks[slot]?.cancel()
+        catalogAppendTasks[slot] = nil
         catalogPrefetchTasks[slot]?.cancel()
         catalogPrefetchTasks[slot] = nil
     }
@@ -305,6 +331,98 @@ final class AppState {
         fetchCatalog(slot: slot, base: current, url: url, pageIndex: target.1, fresh: false, retained: catalog)
     }
 
+    func updateVisiblePage(isCloud: Bool, itemIndex: Int) {
+        let slot: CatalogSlot = isCloud ? .cloud : .browse
+        let current = catalogState(for: slot)
+        guard !current.pageStarts.isEmpty else { return }
+        let resolved = current.pageStarts.pageNumber(forItemIndex: itemIndex, fallback: current.pageIndex)
+        guard resolved != current.activeVisiblePage else { return }
+        var updated = current
+        updated.activeVisiblePage = resolved
+        setCatalogState(updated, for: slot)
+    }
+
+    func appendNextCatalog(isCloud: Bool, retry: Bool = false) {
+        guard preferences.continuousScroll else { return }
+        let slot: CatalogSlot = isCloud ? .cloud : .browse
+        let current = catalogState(for: slot)
+        guard !current.appendingMore,
+              !current.result.busy,
+              (retry || current.appendError == nil),
+              let catalog = current.result.value,
+              let nextURL = catalog.next
+        else { return }
+
+        let expectedRequest = current.request
+        let expectedBaseURL = catalog.url
+        let expectedNextURL = nextURL
+        let lastLoadedPage = current.pageStarts.last?.page ?? current.pageIndex
+        let nextPageNumber = lastLoadedPage > 0 ? lastLoadedPage + 1 : 0
+
+        var loadingState = current
+        loadingState.appendingMore = true
+        loadingState.appendError = nil
+        setCatalogState(loadingState, for: slot)
+
+        catalogAppendTasks[slot]?.cancel()
+        let activeSession = session
+        let metaMinutes = preferences.metaMinutes
+        catalogAppendTasks[slot] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let nextCat = try await self.repository.catalog(
+                    url: nextURL,
+                    session: activeSession,
+                    metaMinutes: metaMinutes,
+                    fresh: false
+                )
+                try Task.checkCancellation()
+
+                let latest = self.catalogState(for: slot)
+                guard latest.request == expectedRequest,
+                      let latestCatalog = latest.result.value,
+                      latestCatalog.url == expectedBaseURL,
+                      latestCatalog.next == expectedNextURL
+                else { return }
+
+                let merged = latestCatalog.mergingNext(nextCat)
+                var nextPages = latest.pages
+                if nextPageNumber > 0 {
+                    nextPages[nextPageNumber] = nextCat.url
+                }
+                var nextBoundaries = latest.pageStarts.isEmpty
+                    ? [PageBoundary(startIndex: 0, page: latest.pageIndex)]
+                    : latest.pageStarts
+                if !merged.added.isEmpty && nextPageNumber > 0 {
+                    nextBoundaries.append(PageBoundary(startIndex: merged.startIndex, page: nextPageNumber))
+                }
+
+                var updated = latest
+                updated.result = LoadState(value: merged.catalog)
+                updated.pages = nextPages
+                updated.pageStarts = nextBoundaries
+                updated.appendingMore = false
+                updated.appendError = nil
+                self.setCatalogState(updated, for: slot)
+
+                if !merged.added.isEmpty {
+                    self.imageCache.prewarmCovers(merged.added, network: self.network, session: activeSession, maxPixelSize: 520)
+                }
+                self.scheduleNextPagePrefetch(slot: slot, nextURL: nextCat.next)
+            } catch {
+                if Task.isCancelled || error.isCancellationError { return }
+                let latest = self.catalogState(for: slot)
+                guard latest.request == expectedRequest,
+                      latest.result.value?.url == expectedBaseURL
+                else { return }
+                var failed = latest
+                failed.appendingMore = false
+                failed.appendError = error.userMessage
+                self.setCatalogState(failed, for: slot)
+            }
+        }
+    }
+
     func jumpCatalog(isCloud: Bool, targetPage: Int) {
         guard targetPage >= 1 else { return }
         let slot: CatalogSlot = isCloud ? .cloud : .browse
@@ -327,7 +445,12 @@ final class AppState {
                 request: current.request,
                 result: LoadState(value: current.result.value, busy: true),
                 pageIndex: current.pageIndex,
-                pages: current.pages
+                pages: current.pages,
+                pageStarts: current.pageStarts,
+                appendingMore: false,
+                appendError: nil,
+                activeVisiblePage: current.activeVisiblePage,
+                scrollResetToken: current.scrollResetToken
             ),
             for: slot
         )
@@ -350,7 +473,17 @@ final class AppState {
                 }
                 imageCache.prewarmCovers(cursor.galleries, network: network, session: session, maxPixelSize: 520)
                 setCatalogState(
-                    BrowseState(request: current.request, result: LoadState(value: cursor), pageIndex: targetPage, pages: foundPages),
+                    BrowseState(
+                        request: current.request,
+                        result: LoadState(value: cursor),
+                        pageIndex: targetPage,
+                        pages: foundPages,
+                        pageStarts: [PageBoundary(startIndex: 0, page: targetPage)],
+                        appendingMore: false,
+                        appendError: nil,
+                        activeVisiblePage: targetPage,
+                        scrollResetToken: current.scrollResetToken &+ 1
+                    ),
                     for: slot
                 )
                 scheduleNextPagePrefetch(slot: slot, nextURL: cursor.next)
@@ -361,7 +494,12 @@ final class AppState {
                         request: current.request,
                         result: LoadState(value: current.result.value, error: error.userMessage),
                         pageIndex: current.pageIndex,
-                        pages: current.pages
+                        pages: current.pages,
+                        pageStarts: current.pageStarts,
+                        appendingMore: false,
+                        appendError: nil,
+                        activeVisiblePage: current.activeVisiblePage,
+                        scrollResetToken: current.scrollResetToken
                     ),
                     for: slot
                 )
@@ -379,12 +517,18 @@ final class AppState {
         retained: Catalog?
     ) -> Task<Void, Never> {
         cancelSlotTasks(slot)
+        let baseResetToken = base.scrollResetToken
         setCatalogState(
             BrowseState(
                 request: base.request,
                 result: LoadState(value: retained, busy: true),
                 pageIndex: base.pageIndex,
-                pages: base.pages
+                pages: base.pages,
+                pageStarts: base.pageStarts,
+                appendingMore: false,
+                appendError: nil,
+                activeVisiblePage: base.activeVisiblePage,
+                scrollResetToken: baseResetToken
             ),
             for: slot
         )
@@ -392,7 +536,11 @@ final class AppState {
         let task = Task {
             if base.request.channel == .watched && !session.connected {
                 setCatalogState(
-                    BrowseState(request: base.request, result: LoadState(error: "登录账号后即可查看关注列表。")),
+                    BrowseState(
+                        request: base.request,
+                        result: LoadState(error: "登录账号后即可查看关注列表。"),
+                        scrollResetToken: baseResetToken &+ 1
+                    ),
                     for: slot
                 )
                 return
@@ -400,6 +548,7 @@ final class AppState {
 
             // Tier 1 & 2: Instant memory LRU hit or disk JSON snapshot (Stale-While-Revalidate)
             var shownSnapshot: Catalog?
+            let nextResetToken = baseResetToken &+ 1
             if !fresh {
                 if let snap = await repository.catalogSnapshot(url: url, session: session, metaMinutes: preferences.metaMinutes) {
                     try? Task.checkCancellation()
@@ -412,7 +561,12 @@ final class AppState {
                         request: base.request,
                         result: LoadState(value: snap.catalog, busy: !snap.fresh),
                         pageIndex: pageIndex,
-                        pages: nextPages
+                        pages: nextPages,
+                        pageStarts: [PageBoundary(startIndex: 0, page: pageIndex)],
+                        appendingMore: false,
+                        appendError: nil,
+                        activeVisiblePage: pageIndex,
+                        scrollResetToken: nextResetToken
                     )
                     setCatalogState(hydrated, for: slot)
                     if snap.fresh {
@@ -440,7 +594,17 @@ final class AppState {
                 var nextPages = base.pages
                 if pageIndex > 0 { nextPages[pageIndex] = result.url }
                 setCatalogState(
-                    BrowseState(request: base.request, result: LoadState(value: result), pageIndex: pageIndex, pages: nextPages),
+                    BrowseState(
+                        request: base.request,
+                        result: LoadState(value: result),
+                        pageIndex: pageIndex,
+                        pages: nextPages,
+                        pageStarts: [PageBoundary(startIndex: 0, page: pageIndex)],
+                        appendingMore: false,
+                        appendError: nil,
+                        activeVisiblePage: pageIndex,
+                        scrollResetToken: shownSnapshot == nil ? nextResetToken : catalogState(for: slot).scrollResetToken
+                    ),
                     for: slot
                 )
                 scheduleNextPagePrefetch(slot: slot, nextURL: result.next)
@@ -450,7 +614,17 @@ final class AppState {
                     var nextPages = base.pages
                     if pageIndex > 0 { nextPages[pageIndex] = snap.url }
                     setCatalogState(
-                        BrowseState(request: base.request, result: LoadState(value: snap), pageIndex: pageIndex, pages: nextPages),
+                        BrowseState(
+                            request: base.request,
+                            result: LoadState(value: snap),
+                            pageIndex: pageIndex,
+                            pages: nextPages,
+                            pageStarts: [PageBoundary(startIndex: 0, page: pageIndex)],
+                            appendingMore: false,
+                            appendError: nil,
+                            activeVisiblePage: pageIndex,
+                            scrollResetToken: catalogState(for: slot).scrollResetToken
+                        ),
                         for: slot
                     )
                     showToast("当前显示缓存内容，\(error.userMessage)")
@@ -460,7 +634,12 @@ final class AppState {
                             request: base.request,
                             result: LoadState(value: base.result.value, error: error.userMessage),
                             pageIndex: base.pageIndex,
-                            pages: base.pages
+                            pages: base.pages,
+                            pageStarts: base.pageStarts,
+                            appendingMore: false,
+                            appendError: nil,
+                            activeVisiblePage: base.activeVisiblePage,
+                            scrollResetToken: baseResetToken
                         ),
                         for: slot
                     )
@@ -478,8 +657,8 @@ final class AppState {
         let activeSession = session
         let metaMinutes = preferences.metaMinutes
         catalogPrefetchTasks[slot] = Task { [weak self] in
-            // Let current page's covers finish first so prefetch never competes for bandwidth
-            try? await Task.sleep(for: .milliseconds(320))
+            // Brief 80ms head-start for visible covers, then prefetch 2 pages ahead for instant consecutive flips
+            try? await Task.sleep(for: .milliseconds(80))
             guard let self, !Task.isCancelled else { return }
             if let nextCatalog = await self.repository.prefetchCatalog(
                 url: nextURL,
@@ -490,9 +669,24 @@ final class AppState {
                     nextCatalog.galleries,
                     network: self.network,
                     session: activeSession,
-                    limit: 16,
+                    limit: 20,
                     maxPixelSize: 520
                 )
+                if let secondNextURL = nextCatalog.next, !Task.isCancelled {
+                    if let secondCatalog = await self.repository.prefetchCatalog(
+                        url: secondNextURL,
+                        session: activeSession,
+                        metaMinutes: metaMinutes
+                    ), !Task.isCancelled {
+                        self.imageCache.prewarmCovers(
+                            secondCatalog.galleries,
+                            network: self.network,
+                            session: activeSession,
+                            limit: 12,
+                            maxPixelSize: 520
+                        )
+                    }
+                }
             }
         }
     }
@@ -521,26 +715,31 @@ final class AppState {
         let previousState = cloudState
         catalogPrefetchTasks[.cloud]?.cancel()
         catalogPrefetchTasks[.cloud] = nil
-        if let cat = cloudState.result.value {
-            let remaining = cat.galleries.filter { $0.key != gallery.key }
-            if remaining.count != cat.galleries.count {
-                let updated = Catalog(
-                    galleries: remaining,
-                    url: cat.url,
-                    first: cat.first,
-                    previous: cat.previous,
-                    next: cat.next,
-                    last: cat.last,
-                    folders: cat.folders,
-                    resultCount: cat.resultCount
-                )
-                cloudState = BrowseState(
-                    request: cloudState.request,
-                    result: LoadState(value: updated, busy: cloudState.result.busy),
-                    pageIndex: cloudState.pageIndex,
-                    pages: cloudState.pages
-                )
-            }
+        if let cat = cloudState.result.value,
+           let removedIndex = cat.galleries.firstIndex(where: { $0.key == gallery.key }) {
+            var remaining = cat.galleries
+            remaining.remove(at: removedIndex)
+            let updated = Catalog(
+                galleries: remaining,
+                url: cat.url,
+                first: cat.first,
+                previous: cat.previous,
+                next: cat.next,
+                last: cat.last,
+                folders: cat.folders,
+                resultCount: cat.resultCount
+            )
+            cloudState = BrowseState(
+                request: cloudState.request,
+                result: LoadState(value: updated, busy: cloudState.result.busy),
+                pageIndex: cloudState.pageIndex,
+                pages: cloudState.pages,
+                pageStarts: cloudState.pageStarts.adjustingForRemoval(at: removedIndex),
+                appendingMore: cloudState.appendingMore,
+                appendError: cloudState.appendError,
+                activeVisiblePage: cloudState.activeVisiblePage,
+                scrollResetToken: cloudState.scrollResetToken
+            )
         }
         let activeSession = session
         Task {

@@ -859,13 +859,13 @@ fun GalleryMetaPills(gallery: Gallery, extraPill: String? = null) {
 }
 
 @Composable
-fun ResetScrollOnUrlChange(url: String?, onReset: suspend () -> Unit) {
-    var lastUrl by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(url) {
-        if (url != null && lastUrl != null && url != lastUrl) {
+fun ResetScrollOnToken(token: Int, onReset: suspend () -> Unit) {
+    var lastToken by rememberSaveable { mutableIntStateOf(token) }
+    LaunchedEffect(token) {
+        if (token != lastToken) {
+            lastToken = token
             onReset()
         }
-        if (url != null) lastUrl = url
     }
 }
 

@@ -11,6 +11,10 @@ extension View {
             .overlay(shape.strokeBorder(CatTheme.hairline, lineWidth: 0.5))
     }
 
+    func catFloatingGlass() -> some View {
+        modifier(CatFloatingGlassModifier())
+    }
+
     func shareFileSheet(url: Binding<URL?>, detents: Set<PresentationDetent> = []) -> some View {
         sheet(isPresented: Binding(
             get: { url.wrappedValue != nil },
@@ -24,6 +28,37 @@ extension View {
                         .presentationDetents(detents)
                 }
             }
+        }
+    }
+}
+
+private struct CatFloatingGlassModifier: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(CatTheme.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+        } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content
+                    .glassEffect(.regular.interactive(), in: .capsule)
+            } else {
+                content
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+            }
+            #else
+            content
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+            #endif
         }
     }
 }
@@ -177,7 +212,9 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
     @Environment(AppState.self) private var appState
 
     let result: LoadState<Catalog>
-    let pageIndex: Int
+    var appendingMore: Bool = false
+    var appendError: String? = nil
+    var nextLoadingPage: Int = 0
     var errorTitle: String = "加载失败"
     var errorIcon: String = "wifi.exclamationmark"
     var emptyTitle: String = "没有找到画廊"
@@ -186,33 +223,47 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
     var showFooterError: Bool = false
     var onRemoveCloudFavorite: ((Gallery) -> Void)? = nil
     var onManageCloudFavorite: ((Gallery) -> Void)? = nil
+    var onItemAppear: ((Int) -> Void)? = nil
+    var onLoadMore: (() -> Void)? = nil
+    var onRetryAppend: (() -> Void)? = nil
     let onRetry: () -> Void
-    let onMove: (String) -> Void
-    let onJump: (Int) -> Void
     @ViewBuilder let extraErrorActions: () -> ExtraErrorActions
 
     init(
-        result: LoadState<Catalog>, pageIndex: Int,
+        result: LoadState<Catalog>,
+        appendingMore: Bool = false,
+        appendError: String? = nil,
+        nextLoadingPage: Int = 0,
         errorTitle: String = "加载失败", errorIcon: String = "wifi.exclamationmark",
         emptyTitle: String = "没有找到画廊", emptyIcon: String = "magnifyingglass",
         emptyDescription: String = "试试调整搜索关键词或放宽分类筛选条件。",
         showFooterError: Bool = false,
         onRemoveCloudFavorite: ((Gallery) -> Void)? = nil,
         onManageCloudFavorite: ((Gallery) -> Void)? = nil,
-        onRetry: @escaping () -> Void, onMove: @escaping (String) -> Void, onJump: @escaping (Int) -> Void,
+        onItemAppear: ((Int) -> Void)? = nil,
+        onLoadMore: (() -> Void)? = nil,
+        onRetryAppend: (() -> Void)? = nil,
+        onRetry: @escaping () -> Void,
         @ViewBuilder extraErrorActions: @escaping () -> ExtraErrorActions = { EmptyView() }
     ) {
-        self.result = result; self.pageIndex = pageIndex
+        self.result = result
+        self.appendingMore = appendingMore
+        self.appendError = appendError
+        self.nextLoadingPage = nextLoadingPage
         self.errorTitle = errorTitle; self.errorIcon = errorIcon
         self.emptyTitle = emptyTitle; self.emptyIcon = emptyIcon; self.emptyDescription = emptyDescription
         self.showFooterError = showFooterError
         self.onRemoveCloudFavorite = onRemoveCloudFavorite
         self.onManageCloudFavorite = onManageCloudFavorite
-        self.onRetry = onRetry; self.onMove = onMove; self.onJump = onJump
+        self.onItemAppear = onItemAppear
+        self.onLoadMore = onLoadMore
+        self.onRetryAppend = onRetryAppend
+        self.onRetry = onRetry
         self.extraErrorActions = extraErrorActions
     }
 
     var body: some View {
+        let continuous = appState.preferences.continuousScroll
         if let error = result.error, result.value == nil {
             ContentUnavailableView {
                 Label(errorTitle, systemImage: errorIcon)
@@ -237,7 +288,9 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
                 compact: appState.preferences.compactCatalog,
                 isLoadingEmpty: result.value == nil && result.busy,
                 onRemoveCloudFavorite: onRemoveCloudFavorite,
-                onManageCloudFavorite: onManageCloudFavorite
+                onManageCloudFavorite: onManageCloudFavorite,
+                onItemAppear: continuous ? onItemAppear : nil,
+                onLoadMore: continuous ? onLoadMore : nil
             ) { gallery in
                 appState.openDetail(gallery)
             }
@@ -249,14 +302,68 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
                         .foregroundStyle(CatTheme.destructive)
                         .padding(.top, 4)
                 }
-                PaginationCapsule(
-                    catalog: catalog,
-                    currentPage: pageIndex,
-                    busy: result.busy,
-                    onMove: onMove,
-                    onJump: onJump
-                )
+
+                if continuous {
+                    continuousFooter(for: catalog)
+                } else if !catalog.resultCount.isEmpty {
+                    Text(catalog.resultCount)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(CatTheme.inkSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func continuousFooter(for catalog: Catalog) -> some View {
+        if appendingMore {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(nextLoadingPage > 0 ? "正在加载第 \(nextLoadingPage) 页…" : "正在加载下一页…")
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(CatTheme.inkSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+        } else if let appendError {
+            VStack(spacing: 8) {
+                Text(appendError)
+                    .font(.footnote)
+                    .foregroundStyle(CatTheme.destructive)
+                    .multilineTextAlignment(.center)
+                if let onRetryAppend {
+                    Button("重试加载下一页", action: onRetryAppend)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+        } else if catalog.next == nil {
+            VStack(spacing: 4) {
+                Text("已显示全部画廊")
+                    .font(.footnote)
+                    .foregroundStyle(CatTheme.inkSecondary)
+                if !catalog.resultCount.isEmpty {
+                    Text(catalog.resultCount)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(CatTheme.inkSecondary.opacity(0.8))
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+        } else {
+            Color.clear
+                .frame(height: 12)
+                .onAppear {
+                    onLoadMore?()
+                }
         }
     }
 }
@@ -377,77 +484,56 @@ struct ResumeReadingCard: View {
     }
 }
 
-// MARK: - Symmetrical Pagination Capsule
+// MARK: - Apple-Native Floating Liquid Glass Pager
 
-struct PaginationCapsule: View {
+struct FloatingCatalogPager: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     let catalog: Catalog
-    let currentPage: Int
+    let activePage: Int
+    let continuousScroll: Bool
     let busy: Bool
+    let appendingMore: Bool
+    let showScrollToTop: Bool
     let onMove: (String) -> Void
     let onJump: (Int) -> Void
+    let onScrollToTop: () -> Void
+    let onToggleContinuousScroll: (Bool) -> Void
 
     @State private var showJumpAlert = false
     @State private var jumpText = ""
+    @State private var feedbackCount = 0
+
+    private var pageLabel: String {
+        activePage > 0 ? "第 \(activePage) 页" : "末页"
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            if !catalog.resultCount.isEmpty {
-                Text(catalog.resultCount)
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(CatTheme.inkSecondary)
+        HStack(spacing: 0) {
+            if continuousScroll {
+                Spacer(minLength: 0)
+                continuousPill
+            } else {
+                Spacer(minLength: 0)
+                classicPagedPill
+                Spacer(minLength: 0)
             }
-
-            HStack(spacing: 2) {
-                navButton("backward.end", label: "首页", enabled: !busy && catalog.first != nil && currentPage != 1) {
-                    onMove("first")
-                }
-                navButton("chevron.left", label: "上一页", enabled: !busy && catalog.previous != nil) {
-                    onMove("previous")
-                }
-
-                Button {
-                    jumpText = currentPage > 0 ? String(currentPage) : ""
-                    showJumpAlert = true
-                } label: {
-                    HStack(spacing: 6) {
-                        if busy {
-                            ProgressView()
-                                .controlSize(.mini)
-                        }
-                        Text(currentPage > 0 ? "第 \(currentPage) 页" : "末页")
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                    }
-                    .foregroundStyle(CatTheme.accent)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(CatTheme.accentSoft, in: Capsule())
-                }
-                .disabled(busy)
-                .accessibilityLabel("跳转到指定页码")
-
-                navButton("chevron.right", label: "下一页", enabled: !busy && catalog.next != nil) {
-                    onMove("next")
-                }
-                navButton("forward.end", label: "末页", enabled: !busy && catalog.last != nil) {
-                    onMove("last")
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .background(CatTheme.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(CatTheme.hairline, lineWidth: 0.5))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 16)
+        .padding(.bottom, 8)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: activePage)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: showScrollToTop)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: continuousScroll)
+        .sensoryFeedback(.selection, trigger: feedbackCount)
         .alert("跳转页码", isPresented: $showJumpAlert) {
             TextField("输入页码", text: $jumpText)
                 .keyboardType(.numberPad)
             Button("取消", role: .cancel) {}
             Button("前往") {
-                if let p = Int(jumpText.trimmingCharacters(in: .whitespacesAndNewlines)), p >= 1 {
-                    onJump(p)
+                if let target = Int(jumpText.trimmingCharacters(in: .whitespacesAndNewlines)), target >= 1 {
+                    feedbackCount &+= 1
+                    onJump(target)
                 }
             }
         } message: {
@@ -455,15 +541,192 @@ struct PaginationCapsule: View {
         }
     }
 
-    private func navButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private var continuousPill: some View {
+        let canScrollTop = showScrollToTop || activePage > 1
+        return HStack(spacing: 0) {
+            Menu {
+                Button {
+                    openJumpPrompt()
+                } label: {
+                    Label("跳至指定页码…", systemImage: "arrow.right.to.line")
+                }
+
+                Button {
+                    feedbackCount &+= 1
+                    onScrollToTop()
+                } label: {
+                    Label("回到顶部", systemImage: "arrow.up.to.line")
+                }
+
+                if activePage > 1 || (catalog.first != nil && activePage != 1) {
+                    Button {
+                        feedbackCount &+= 1
+                        onMove("first")
+                    } label: {
+                        Label("首页", systemImage: "backward.end")
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    feedbackCount &+= 1
+                    onToggleContinuousScroll(false)
+                } label: {
+                    Label("切换为传统分页", systemImage: "rectangle.split.2x1")
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if appendingMore || busy {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                    Text(pageLabel)
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(CatTheme.inkSecondary)
+                }
+                .foregroundStyle(CatTheme.inkPrimary)
+                .padding(.leading, 16)
+                .padding(.trailing, canScrollTop ? 12 : 16)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .disabled(busy)
+            .accessibilityLabel("当前\(pageLabel)，打开页码菜单")
+
+            if canScrollTop {
+                pillDivider
+                Button {
+                    feedbackCount &+= 1
+                    onScrollToTop()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CatTheme.inkPrimary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("回到顶部")
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+            }
+        }
+        .frame(height: 44)
+        .catFloatingGlass()
+    }
+
+    private var classicPagedPill: some View {
+        let canPrevious = !busy && catalog.previous != nil
+        let canNext = !busy && catalog.next != nil
+
+        return HStack(spacing: 0) {
+            pagerArrowButton("chevron.left", label: "上一页", enabled: canPrevious) {
+                feedbackCount &+= 1
+                onMove("previous")
+            }
+
+            pillDivider
+
+            Menu {
+                Button {
+                    openJumpPrompt()
+                } label: {
+                    Label("跳至指定页码…", systemImage: "arrow.right.to.line")
+                }
+
+                if catalog.first != nil && activePage != 1 {
+                    Button {
+                        feedbackCount &+= 1
+                        onMove("first")
+                    } label: {
+                        Label("首页", systemImage: "backward.end")
+                    }
+                }
+
+                if catalog.last != nil {
+                    Button {
+                        feedbackCount &+= 1
+                        onMove("last")
+                    } label: {
+                        Label("尾页", systemImage: "forward.end")
+                    }
+                }
+
+                Button {
+                    feedbackCount &+= 1
+                    onScrollToTop()
+                } label: {
+                    Label("回到顶部", systemImage: "arrow.up.to.line")
+                }
+
+                Divider()
+
+                Button {
+                    feedbackCount &+= 1
+                    onToggleContinuousScroll(true)
+                } label: {
+                    Label("切换为连续滚动", systemImage: "scroll")
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if busy {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                    Text(pageLabel)
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(CatTheme.inkSecondary)
+                }
+                .foregroundStyle(CatTheme.inkPrimary)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .disabled(busy)
+            .accessibilityLabel("当前\(pageLabel)，打开翻页菜单")
+
+            pillDivider
+
+            pagerArrowButton("chevron.right", label: "下一页", enabled: canNext) {
+                feedbackCount &+= 1
+                onMove("next")
+            }
+        }
+        .frame(height: 44)
+        .catFloatingGlass()
+    }
+
+    private var pillDivider: some View {
+        Rectangle()
+            .fill(CatTheme.hairline)
+            .frame(width: 0.5, height: 18)
+            .accessibilityHidden(true)
+    }
+
+    private func pagerArrowButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.subheadline.weight(.medium))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(enabled ? CatTheme.inkPrimary : CatTheme.inkSecondary.opacity(0.35))
                 .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .disabled(!enabled)
         .accessibilityLabel(label)
+    }
+
+    private func openJumpPrompt() {
+        jumpText = activePage > 0 ? String(activePage) : ""
+        showJumpAlert = true
     }
 }
 

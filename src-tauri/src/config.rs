@@ -106,6 +106,10 @@ pub struct SessionSummary {
     pub ex_message: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -133,6 +137,9 @@ pub struct AppSettings {
     pub auto_check_updates: bool,
     /// "standard" | "prefer_original" | "strict_original"
     pub image_quality: String,
+    /// Seamless continuous scroll (true) vs classic paged navigation (false)
+    #[serde(default = "default_true")]
+    pub continuous_scroll: bool,
 }
 
 impl Default for AppSettings {
@@ -150,6 +157,7 @@ impl Default for AppSettings {
             meta_cache_minutes: 15,
             auto_check_updates: true,
             image_quality: "standard".to_string(),
+            continuous_scroll: true,
         }
     }
 }

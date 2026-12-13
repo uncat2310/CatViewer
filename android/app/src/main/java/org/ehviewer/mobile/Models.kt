@@ -66,6 +66,7 @@ data class Preferences(
     val metaMinutes: Int = 15,
     val proxy: String = "",
     val compactCatalog: Boolean = false,
+    val continuousScroll: Boolean = true,
     val tapZoneFlip: Boolean = true,
     val volumeKeyFlip: Boolean = true,
     val showReaderStatus: Boolean = true,

@@ -707,6 +707,30 @@ fn parses_image_limits_and_archiver_pages() {
     assert!(parse_archiver_download_url(&arch_base, evil_html).is_err());
 }
 
+#[test]
+fn settings_continuous_scroll_defaults_true_and_persists() {
+    use crate::config::{AppSettings, ConfigStore};
+
+    // Legacy settings.json without `continuous_scroll` must smoothly upgrade to `true`
+    let legacy_json = r#"{"site":"public","theme":"dark","preload_count":6}"#;
+    let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+    assert!(parsed.continuous_scroll);
+    assert_eq!(parsed.theme, "dark");
+
+    // Round-trip saving `continuous_scroll: false` via ConfigStore
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ConfigStore::open(tmp.path()).unwrap();
+    assert!(store.get_settings().continuous_scroll);
+
+    let mut next = store.get_settings();
+    next.continuous_scroll = false;
+    let saved = store.save_settings(next).unwrap();
+    assert!(!saved.continuous_scroll);
+
+    let reopened = ConfigStore::open(tmp.path()).unwrap();
+    assert!(!reopened.get_settings().continuous_scroll);
+}
+
 #[tokio::test]
 #[ignore]
 async fn live_smoke_pagination_and_detail() {

@@ -43,11 +43,18 @@ enum class Shelf(val label: String) {
 data class Load<T>(val value: T? = null, val busy: Boolean = false, val error: String? = null)
 
 @Immutable
+data class PageBoundary(val startIndex: Int, val page: Int)
+
+@Immutable
 data class BrowseState(
     val request: CatalogRequest,
     val result: Load<Catalog> = Load(),
     val index: Int = 1,
     val pages: Map<Int, HttpUrl> = emptyMap(),
+    val pageStarts: List<PageBoundary> = emptyList(),
+    val appending: Boolean = false,
+    val appendError: String? = null,
+    val scrollResetToken: Int = 0,
     val pullRefreshing: Boolean = false
 )
 
@@ -69,6 +76,57 @@ data class TagJumpOrigin(
 internal fun <T> pushCapped(stack: List<T>, item: T, maxSize: Int = 16): List<T> {
     val next = stack + item
     return if (next.size > maxSize) next.drop(next.size - maxSize) else next
+}
+
+internal fun pageForItemIndex(pageStarts: List<PageBoundary>, itemIndex: Int, fallbackPage: Int): Int {
+    if (pageStarts.isEmpty()) return fallbackPage
+    val clamped = itemIndex.coerceAtLeast(0)
+    return pageStarts.lastOrNull { it.startIndex <= clamped }?.page ?: pageStarts.first().page
+}
+
+internal fun shiftPageBoundariesAfterRemoval(
+    pageStarts: List<PageBoundary>,
+    removedIndex: Int
+): List<PageBoundary> {
+    if (removedIndex < 0 || pageStarts.isEmpty()) return pageStarts
+    return pageStarts.map { boundary ->
+        if (boundary.startIndex > removedIndex) {
+            boundary.copy(startIndex = (boundary.startIndex - 1).coerceAtLeast(0))
+        } else {
+            boundary
+        }
+    }
+}
+
+internal fun mergeAppendedCatalog(current: BrowseState, nextCat: Catalog): Pair<BrowseState, List<Gallery>> {
+    val baseCat = requireNotNull(current.result.value)
+    val existingKeys = HashSet<String>(baseCat.galleries.size * 2)
+    baseCat.galleries.forEach { existingKeys.add(it.key) }
+    val newItems = nextCat.galleries.filter { existingKeys.add(it.key) }
+    val baseStarts = current.pageStarts.ifEmpty {
+        if (current.index > 0) listOf(PageBoundary(0, current.index)) else emptyList()
+    }
+    val lastPage = baseStarts.lastOrNull()?.page ?: current.index
+    val nextPage = if (lastPage > 0) lastPage + 1 else 0
+    val updatedStarts = if (nextPage > 0) {
+        baseStarts + PageBoundary(baseCat.galleries.size, nextPage)
+    } else {
+        baseStarts
+    }
+    val updatedPages = if (nextPage > 0) current.pages + (nextPage to nextCat.url) else current.pages
+    val mergedCatalog = baseCat.copy(
+        galleries = baseCat.galleries + newItems,
+        next = nextCat.next,
+        last = nextCat.last ?: baseCat.last
+    )
+    val nextState = current.copy(
+        result = Load(mergedCatalog),
+        pages = updatedPages,
+        pageStarts = updatedStarts,
+        appending = false,
+        appendError = null
+    )
+    return nextState to newItems
 }
 
 class ReaderViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
@@ -122,6 +180,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     private var browseJob: Job? = null
     private var cloudJob: Job? = null
+    private var browseAppendJob: Job? = null
+    private var cloudAppendJob: Job? = null
     private var browsePrefetchJob: Job? = null
     private var cloudPrefetchJob: Job? = null
     private var detailJob: Job? = null
@@ -201,7 +261,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         app.preferences.update { it.copy(site = site) }
         updateCatalog(_browse.value.request.copy(site = site))
         if (activeShelf() == Shelf.Cloud) updateCatalog(_cloud.value.request.copy(site = site))
-        else _cloud.value = BrowseState(CatalogRequest(site, Channel.Cloud))
+        else _cloud.value = BrowseState(CatalogRequest(site, Channel.Cloud), scrollResetToken = _cloud.value.scrollResetToken + 1)
     }
 
     fun search(input: String, ofCloud: Boolean = false, preserveJumpHistory: Boolean = false) {
@@ -244,6 +304,9 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         cancelCatalogJobs(cloud = false)
         val restoredBrowse = origin.previousBrowse.copy(
             result = origin.previousBrowse.result.copy(busy = false),
+            appending = false,
+            appendError = null,
+            scrollResetToken = _browse.value.scrollResetToken + 1,
             pullRefreshing = false
         )
         _browse.value = restoredBrowse
@@ -285,11 +348,19 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     private fun cancelCatalogJobs(cloud: Boolean, includeMain: Boolean = true) {
         if (cloud) {
-            if (includeMain) cloudJob?.cancel()
+            if (includeMain) {
+                cloudJob?.cancel()
+                cloudAppendJob?.cancel()
+                cloudAppendJob = null
+            }
             cloudPrefetchJob?.cancel()
             cloudPrefetchJob = null
         } else {
-            if (includeMain) browseJob?.cancel()
+            if (includeMain) {
+                browseJob?.cancel()
+                browseAppendJob?.cancel()
+                browseAppendJob = null
+            }
             browsePrefetchJob?.cancel()
             browsePrefetchJob = null
         }
@@ -303,6 +374,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             saved["query"] = request.query
             saved["exclude"] = request.exclude
         }
+        val sameRequest = state.value.request == request
         val cachedEntry = catalogMap[request]
         if (!fresh && cachedEntry != null) {
             val (savedAt, cached) = cachedEntry
@@ -310,17 +382,21 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 isSnapshotFresh(savedAt, System.currentTimeMillis(), preferences.value.metaMinutes)
             ) {
                 cancelCatalogJobs(isCloud)
-                state.value = cached.copy(pullRefreshing = false)
+                state.value = cached.copy(
+                    appending = false,
+                    appendError = null,
+                    scrollResetToken = if (sameRequest) state.value.scrollResetToken else state.value.scrollResetToken + 1,
+                    pullRefreshing = false
+                )
                 return
             } else {
                 catalogMap.remove(request)
             }
         }
-        val sameRequest = state.value.request == request
-        val base = if (sameRequest) state.value else BrowseState(request)
+        val base = if (sameRequest) state.value else BrowseState(request, scrollResetToken = state.value.scrollResetToken)
         val retainedValue = if (sameRequest) state.value.result.value else null
         val fetchUrl = if (sameRequest) base.result.value?.url ?: request.url() else request.url()
-        fetchCatalog(state, base, fetchUrl, base.index, fresh, retainedValue, fromPull)
+        fetchCatalog(state, base, fetchUrl, base.index, fresh, retainedValue, fromPull, resetScroll = !sameRequest || fresh)
     }
 
     fun moveCatalog(cloud: Boolean, direction: String) {
@@ -328,14 +404,17 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         val current = state.value
         val value = current.result.value ?: return
         val remaining = direction == "last"
+        val nextPageIndex = (current.pageStarts.lastOrNull()?.page ?: current.index) + 1
         val (destination, index) = when (direction) {
             "first" -> (value.first ?: current.request.url()) to 1
             "previous" -> value.previous to (current.index - 1).coerceAtLeast(1)
-            "next" -> value.next to current.index + 1
+            "next" -> value.next to nextPageIndex
             "last" -> value.last to 0
             else -> return
         }
-        if (destination != null) fetchCatalog(state, current, destination, if (remaining) 0 else index)
+        if (destination != null) {
+            fetchCatalog(state, current, destination, if (remaining) 0 else index, resetScroll = true)
+        }
     }
 
     fun jumpCatalog(cloud: Boolean, page: Int) {
@@ -343,7 +422,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         val current = state.value
         val known = current.pages[page]
         if (page == 1 || known != null) {
-            fetchCatalog(state, current, known ?: current.request.url(), page)
+            fetchCatalog(state, current, known ?: current.request.url(), page, resetScroll = true)
             return
         }
         val knownStart = current.pages.keys.filter { it > 0 && it < page }.maxOrNull() ?: 1
@@ -353,7 +432,11 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         }
         cancelCatalogJobs(cloud)
         val job = viewModelScope.launch {
-            state.value = current.copy(result = Load(current.result.value, busy = true))
+            state.value = current.copy(
+                result = Load(current.result.value, busy = true),
+                appending = false,
+                appendError = null
+            )
             readerResult {
                 var cursor = app.repository.catalog(current.pages[knownStart] ?: current.request.url())
                 val found = current.pages.toMutableMap()
@@ -362,15 +445,71 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                     cursor = app.repository.catalog(next)
                     found[index] = cursor.url
                 }
-                current.copy(result = Load(cursor), index = page, pages = found)
+                prewarmCovers(cursor.galleries)
+                current.copy(
+                    result = Load(cursor),
+                    index = page,
+                    pages = found,
+                    pageStarts = listOf(PageBoundary(0, page)),
+                    appending = false,
+                    appendError = null,
+                    scrollResetToken = current.scrollResetToken + 1,
+                    pullRefreshing = false
+                )
             }.fold({
                 commitCatalog(state, it)
                 scheduleNextCatalogPrefetch(cloud, it.result.value?.next)
             }, {
-                state.value = current.copy(result = Load(current.result.value, error = it.userMessage()))
+                state.value = current.copy(
+                    result = Load(current.result.value, error = it.userMessage()),
+                    appending = false,
+                    appendError = null,
+                    pullRefreshing = false
+                )
             })
         }
         if (cloud) cloudJob = job else browseJob = job
+    }
+
+    fun appendNextCatalog(cloud: Boolean, force: Boolean = false) {
+        if (!preferences.value.continuousScroll) return
+        val state = if (cloud) _cloud else _browse
+        val current = state.value
+        if (current.appending || current.result.busy) return
+        if (!force && current.appendError != null) return
+        val cat = current.result.value ?: return
+        val nextUrl = cat.next ?: return
+        val baseRequest = current.request
+        val expectedBaseUrl = cat.url
+        val expectedResetToken = current.scrollResetToken
+        state.value = current.copy(appending = true, appendError = null)
+        val job = viewModelScope.launch {
+            readerResult { app.repository.catalog(nextUrl) }.fold(
+                onSuccess = { nextCat ->
+                    val latest = state.value
+                    val latestCat = latest.result.value
+                    if (latest.request != baseRequest ||
+                        latest.scrollResetToken != expectedResetToken ||
+                        latestCat == null ||
+                        latestCat.url != expectedBaseUrl ||
+                        latestCat.next != nextUrl
+                    ) {
+                        return@fold
+                    }
+                    val (merged, newItems) = mergeAppendedCatalog(latest, nextCat)
+                    commitCatalog(state, merged)
+                    prewarmCovers(newItems)
+                    scheduleNextCatalogPrefetch(cloud, nextCat.next)
+                },
+                onFailure = { error ->
+                    val latest = state.value
+                    if (latest.request == baseRequest && latest.scrollResetToken == expectedResetToken) {
+                        state.value = latest.copy(appending = false, appendError = error.userMessage())
+                    }
+                }
+            )
+        }
+        if (cloud) cloudAppendJob = job else browseAppendJob = job
     }
 
     private fun fetchCatalog(
@@ -380,12 +519,19 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         index: Int,
         fresh: Boolean = false,
         retainedValue: Catalog? = current.result.value,
-        fromPull: Boolean = false
+        fromPull: Boolean = false,
+        resetScroll: Boolean = false
     ) {
         val cloud = current.request.channel == Channel.Cloud
         cancelCatalogJobs(cloud)
+        val baseToken = current.scrollResetToken
+        val targetResetToken = if (resetScroll) baseToken + 1 else baseToken
+        val initialPageStarts = if (index > 0) listOf(PageBoundary(0, index)) else emptyList()
         state.value = current.copy(
             result = Load(retainedValue, busy = true),
+            appending = false,
+            appendError = null,
+            scrollResetToken = if (retainedValue == null) targetResetToken else baseToken,
             pullRefreshing = fromPull && retainedValue != null
         )
         val job = viewModelScope.launch {
@@ -401,6 +547,10 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                     result = Load(snap.catalog, busy = !snap.fresh),
                     index = index,
                     pages = if (index > 0) current.pages + (index to snap.catalog.url) else current.pages,
+                    pageStarts = initialPageStarts,
+                    appending = false,
+                    appendError = null,
+                    scrollResetToken = targetResetToken,
                     pullRefreshing = false
                 )
                 if (snap.fresh) {
@@ -419,7 +569,11 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             session.value = activeSession
             if (current.request.channel == Channel.Watched) {
                 if (!activeSession.connected) {
-                    state.value = BrowseState(current.request, Load(error = "登录账号后即可查看关注列表。"))
+                    state.value = BrowseState(
+                        current.request,
+                        Load(error = "登录账号后即可查看关注列表。"),
+                        scrollResetToken = targetResetToken
+                    )
                     return@launch
                 }
                 if (tryHydrateSnapshot(useStartup = false)) return@launch
@@ -447,12 +601,21 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                         snapCatalog.next == result.next &&
                         snapCatalog.previous == result.previous
                     val finalCatalog = if (unchanged) requireNotNull(snapCatalog) else result
+                    val updatedPages = when {
+                        index <= 0 -> current.pages
+                        fresh -> mapOf(index to finalCatalog.url)
+                        else -> current.pages + (index to finalCatalog.url)
+                    }
                     commitCatalog(
                         state,
                         current.copy(
                             result = Load(finalCatalog),
                             index = index,
-                            pages = if (index > 0) current.pages + (index to finalCatalog.url) else current.pages,
+                            pages = updatedPages,
+                            pageStarts = initialPageStarts,
+                            appending = false,
+                            appendError = null,
+                            scrollResetToken = targetResetToken,
                             pullRefreshing = false
                         )
                     )
@@ -466,12 +629,19 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                             result = Load(snapCatalog),
                             index = index,
                             pages = if (index > 0) current.pages + (index to snapCatalog.url) else current.pages,
+                            pageStarts = initialPageStarts,
+                            appending = false,
+                            appendError = null,
+                            scrollResetToken = targetResetToken,
                             pullRefreshing = false
                         )
                         message.value = "当前显示缓存内容，${error.userMessage()}"
                     } else {
                         state.value = current.copy(
                             result = Load(current.result.value, error = error.userMessage()),
+                            appending = false,
+                            appendError = null,
+                            scrollResetToken = if (retainedValue == null) targetResetToken else baseToken,
                             pullRefreshing = false
                         )
                     }
@@ -655,7 +825,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             app.repository.clearCache()
         }
         cancelCatalogJobs(cloud = true)
-        _cloud.value = BrowseState(CatalogRequest(preferences.value.site, Channel.Cloud))
+        _cloud.value = BrowseState(CatalogRequest(preferences.value.site, Channel.Cloud), scrollResetToken = _cloud.value.scrollResetToken + 1)
         _jumpHistory.value = emptyList()
         session.value = Session()
         quota.value = Load()
@@ -737,10 +907,12 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         catalogMap.keys.removeAll { it.channel == Channel.Cloud }
         val currentCatalog = previous.result.value
         if (currentCatalog != null) {
-            val remaining = currentCatalog.galleries.filterNot { it.key == gallery.key }
-            if (remaining.size != currentCatalog.galleries.size) {
+            val removedIdx = currentCatalog.galleries.indexOfFirst { it.key == gallery.key }
+            if (removedIdx >= 0) {
+                val remaining = currentCatalog.galleries.filterNot { it.key == gallery.key }
                 _cloud.value = previous.copy(
-                    result = previous.result.copy(value = currentCatalog.copy(galleries = remaining))
+                    result = previous.result.copy(value = currentCatalog.copy(galleries = remaining)),
+                    pageStarts = shiftPageBoundariesAfterRemoval(previous.pageStarts, removedIdx)
                 )
             }
         }

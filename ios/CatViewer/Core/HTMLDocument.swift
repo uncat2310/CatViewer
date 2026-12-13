@@ -71,6 +71,12 @@ final class HTMLNode {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static let blockSeparatorTags: Set<String> = [
+        "div", "td", "th", "tr", "p", "li", "dd", "dt", "br",
+        "h1", "h2", "h3", "h4", "h5", "h6",
+        "section", "article", "header", "footer", "nav", "aside", "blockquote"
+    ]
+
     private func collectText(into buffer: inout String, preserveBreaks: Bool) {
         if tag == "#text" {
             buffer.append(textContent)
@@ -81,8 +87,15 @@ final class HTMLNode {
             buffer.append("\n")
             return
         }
+        let isBlock = Self.blockSeparatorTags.contains(tag)
+        if isBlock && !buffer.isEmpty && buffer.last != " " && buffer.last != "\n" {
+            buffer.append(" ")
+        }
         for child in children {
             child.collectText(into: &buffer, preserveBreaks: preserveBreaks)
+        }
+        if isBlock && !buffer.isEmpty && buffer.last != " " && buffer.last != "\n" {
+            buffer.append(" ")
         }
     }
 

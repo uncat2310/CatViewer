@@ -21,6 +21,7 @@
   --z-reader-scrim: 15;
   --z-reader-hud: 20;
   --z-sidebar: 30;
+  --z-floating-pager: 35;
   --z-toolbar: 40;
   --z-toast: 80;
 
@@ -988,6 +989,9 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   color: var(--label);
   animation: toast-in var(--dur-fast) var(--ease-out);
 }
+body:has(.floating-pager-wrap) .status-toast {
+  bottom: 68px;
+}
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(8px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -1497,6 +1501,156 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
 }
 .page-jump-go:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
 .page-jump-go:active { transform: scale(0.95); }
+
+/* ---------- Seamless Continuous Scroll Sentinel & Floating Liquid Glass Page Pill ---------- */
+.catalog-sentinel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 28px 0 46px;
+  font-size: 12.5px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.catalog-sentinel-hint {
+  color: var(--tertiary);
+}
+.catalog-sentinel-done {
+  color: var(--tertiary);
+}
+.catalog-sentinel-err {
+  color: var(--danger);
+}
+
+.mini-spinner {
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--sep);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  flex: none;
+  animation: spin 0.7s linear infinite;
+}
+.mini-spinner[hidden] {
+  display: none;
+}
+
+.floating-pager-wrap {
+  position: fixed;
+  right: 24px;
+  bottom: 20px;
+  z-index: var(--z-floating-pager);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.floating-pager.glass-capsule {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 5px;
+  border-radius: 99px;
+  background: var(--glass-sidebar);
+  color: var(--label);
+  -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
+  user-select: none;
+}
+
+.floating-pager-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--sep);
+  margin: 0 2px;
+  flex: none;
+}
+
+.floating-pager-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  color: var(--label);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background-color var(--dur-instant) ease, color var(--dur-instant) ease, transform var(--dur-instant) ease;
+}
+.floating-pager-btn:not(:disabled):hover {
+  background: var(--hover);
+}
+.floating-pager-btn:not(:disabled):active {
+  background: var(--press);
+  transform: scale(0.96);
+}
+.floating-pager-btn.icon-only {
+  padding: 0;
+  width: 28px;
+}
+.floating-page-trigger {
+  font-weight: 600;
+  padding-inline: 10px;
+}
+.floating-page-trigger[aria-expanded="true"] {
+  background: var(--active-row);
+  color: var(--accent);
+}
+
+.floating-jump-pop {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 11px;
+  border-radius: 12px;
+  background: var(--glass-sidebar);
+  color: var(--label);
+  -webkit-backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur-regular)) saturate(var(--glass-sat));
+  box-shadow: inset 0 1px 0 var(--hairline), var(--shadow-float);
+  animation: float-pop-in var(--dur-fast) var(--ease-out);
+}
+@keyframes float-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .floating-pager.glass-capsule,
+  .floating-jump-pop {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--surface);
+  }
+}
+
+@media (prefers-contrast: more) {
+  .floating-pager.glass-capsule,
+  .floating-jump-pop {
+    background: var(--surface);
+    outline: 1px solid var(--sep);
+  }
+}
 
 /* ---------- Detail View (Zero eyebrow above H1 per craft-floor.md ban!) ---------- */
 .detail-hero {

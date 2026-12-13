@@ -184,6 +184,7 @@ export interface AppSettings {
   meta_cache_minutes: number;
   auto_check_updates: boolean;
   image_quality: 'standard' | 'prefer_original' | 'strict_original';
+  continuous_scroll: boolean;
 }
 
 export interface UpdateInfo {

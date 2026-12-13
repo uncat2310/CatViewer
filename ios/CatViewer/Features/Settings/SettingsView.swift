@@ -91,6 +91,17 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                 }
                 .padding(.vertical, 4)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("列表浏览方式")
+                        .font(.body)
+                    Picker("列表浏览方式", selection: appState.preferenceBinding(\.continuousScroll)) {
+                        Text("连续滚动").tag(true)
+                        Text("传统分页").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 4)
             }
 
             // 3. Reading & Quality

@@ -72,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 private data class SheetOption(val value: String, val label: String, val subtitle: String? = null)
 
 private val catalogLayoutOptions = listOf(false, true)
+private val browsePagingOptions = listOf(true, false)
 private val prefetchOptions = listOf(0, 4, 8, 12, 15)
 private val parallelOptions = listOf(2, 4, 6, 8)
 private val metaMinuteOptions = listOf(0, 5, 15, 30, 60, 120)
@@ -299,6 +300,18 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         selected = prefs.compactCatalog,
                         label = { if (it) "详细列表" else "封面网格" },
                         onSelect = { compact -> store.update { it.copy(compactCatalog = compact) } },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        titleColor = colors.onSurface,
+                        spacing = 10.dp
+                    )
+                    InsetDivider()
+                    SegmentedSetting(
+                        title = "列表浏览方式",
+                        items = browsePagingOptions,
+                        selected = prefs.continuousScroll,
+                        label = { if (it) "连续滚动" else "传统分页" },
+                        onSelect = { continuous -> store.update { it.copy(continuousScroll = continuous) } },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         titleStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                         titleColor = colors.onSurface,

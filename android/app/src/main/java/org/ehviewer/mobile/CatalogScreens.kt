@@ -12,6 +12,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -69,6 +71,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FirstPage
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
@@ -91,11 +94,13 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -135,6 +140,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.imageLoader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 private val browseChannels = listOf(Channel.Latest, Channel.Popular, Channel.Watched, Channel.Top)
 private val toplistPeriods = listOf("15" to "昨日", "13" to "月榜", "12" to "年榜", "11" to "总榜")
@@ -179,7 +186,9 @@ fun BrowseScreen(
     val density = LocalDensity.current
 
     var filters by rememberSaveable { mutableStateOf(false) }
+    var jumpDialog by rememberSaveable { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
     var headerHeightPx by remember { mutableFloatStateOf(with(density) { 148.dp.toPx() }) }
     // Keep scroll offset in a state holder read ONLY in graphicsLayer / drawBehind (0 recompositions at 120Hz).
     val headerOffsetState = remember { mutableFloatStateOf(0f) }
@@ -232,7 +241,20 @@ fun BrowseScreen(
             }
     }
 
-    ResetScrollOnUrlChange(state.result.value?.url?.toString()) {
+    val activeResume = go?.takeIf { state.request.channel == Channel.Latest && state.request.query.isEmpty() }
+    val topItemCount = if (activeResume != null) 2 else 1
+    val livePage = rememberContinuousCatalogPage(
+        gridState = gridState,
+        state = state,
+        continuousScroll = prefs.continuousScroll,
+        topItemCount = topItemCount,
+        onAppendNext = { vm.appendNextCatalog(cloud = false) }
+    )
+    val canScrollUp by remember(gridState) {
+        derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0 }
+    }
+
+    ResetScrollOnToken(state.scrollResetToken) {
         gridState.scrollToItem(0)
         headerOffsetState.floatValue = 0f
         latestDockCb(false)
@@ -279,10 +301,9 @@ fun BrowseScreen(
                     item(key = "header-spacer", span = { GridItemSpan(maxLineSpan) }) {
                         Spacer(Modifier.height(topSafeInset + headerHeightDp + 2.dp))
                     }
-                    val resumeEntry = go
-                    if (resumeEntry != null && state.request.channel == Channel.Latest && state.request.query.isEmpty()) {
+                    if (activeResume != null) {
                         full("resume") {
-                            CompactResumePill(resumeEntry) { vm.openReader(resumeEntry.gallery, resumeEntry.page) }
+                            CompactResumePill(activeResume) { vm.openReader(activeResume.gallery, activeResume.page) }
                         }
                     }
                 },
@@ -290,7 +311,7 @@ fun BrowseScreen(
                 onOpen = vm::showDetail,
                 footer = {
                     full("browse-footer") {
-                        CatalogFooter(state, vm, false)
+                        CatalogFooter(state, vm, false, prefs.continuousScroll)
                         if (state.result.error != null &&
                             (state.request.site == Site.Private || state.request.channel == Channel.Watched)
                         ) {
@@ -468,6 +489,26 @@ fun BrowseScreen(
                     .background(fadeBrush)
             )
         }
+
+        FloatingPagePill(
+            visible = prefs.continuousScroll && state.result.value?.galleries.orEmpty().isNotEmpty(),
+            page = livePage,
+            appending = state.appending,
+            jumpEnabled = !state.result.busy,
+            canScrollUp = canScrollUp,
+            onJump = { jumpDialog = true },
+            onScrollTop = {
+                scope.launch {
+                    gridState.animateScrollToItem(0)
+                    headerOffsetState.floatValue = 0f
+                    latestDockCb(false)
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = bottomPad + 6.dp)
+                .zIndex(3f)
+        )
     }
 
     if (filters) {
@@ -481,6 +522,13 @@ fun BrowseScreen(
                 vm.filter(mask, updatedQuery)
             }
         )
+    }
+
+    if (jumpDialog) {
+        NumberDialog("跳转列表页", livePage.coerceAtLeast(1), null, { jumpDialog = false }) {
+            jumpDialog = false
+            vm.jumpCatalog(cloud = false, page = it)
+        }
     }
 }
 
@@ -649,10 +697,22 @@ fun ShelfScreen(
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
     var clearConfirm by rememberSaveable { mutableStateOf(false) }
+    var cloudJumpDialog by rememberSaveable { mutableStateOf(false) }
 
     val localGrid = rememberLazyGridState()
     val cloudGrid = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
     val historyCount = remember(entries) { entries.values.count { it.page > 0 } }
+    val cloudLivePage = rememberContinuousCatalogPage(
+        gridState = cloudGrid,
+        state = state,
+        continuousScroll = shelf == Shelf.Cloud && session.connected && prefs.continuousScroll,
+        topItemCount = 1,
+        onAppendNext = { vm.appendNextCatalog(cloud = true) }
+    )
+    val cloudCanScrollUp by remember(cloudGrid) {
+        derivedStateOf { cloudGrid.firstVisibleItemIndex > 0 || cloudGrid.firstVisibleItemScrollOffset > 0 }
+    }
     val latestDockCb by rememberUpdatedState(onDockVisibilityChange)
     val dockScroll = remember {
         object : NestedScrollConnection {
@@ -668,7 +728,7 @@ fun ShelfScreen(
     LaunchedEffect(shelf, session.connected) {
         if (shelf == Shelf.Cloud && session.connected) vm.ensureCloudLoaded()
     }
-    ResetScrollOnUrlChange(state.result.value?.url?.toString()) {
+    ResetScrollOnToken(state.scrollResetToken) {
         cloudGrid.scrollToItem(0)
         latestDockCb(false)
     }
@@ -742,56 +802,77 @@ fun ShelfScreen(
                 )
             }
         } else {
-            PullToRefreshBox(
-                isRefreshing = state.pullRefreshing,
-                onRefresh = { vm.updateCatalog(state.request, fresh = true, fromPull = true) },
-                modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(dockScroll)
-            ) {
-                GalleryGrid(
-                    grid = cloudGrid,
-                    items = state.result.value?.galleries.orEmpty(),
-                    onOpen = vm::showDetail,
-                    onRemoveCloud = vm::removeCloudFavorite,
-                    compact = prefs.compactCatalog,
-                    topPad = 10.dp,
-                    bottomPad = bottomPad,
-                    loadingEmpty = state.result.value == null && state.result.busy,
-                    pageFor = { entries[it.key]?.page ?: 0 },
-                    top = {
-                        full("cloud-form") {
-                            AppleSearchPill(
-                                query = state.request.query,
-                                placeholder = "搜索云端收藏",
-                                onSubmit = { vm.search(it, true) }
-                            )
-                            val folders = state.result.value?.folders.orEmpty()
-                            if (folders.isNotEmpty()) {
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    FilterChip(
-                                        selected = state.request.folder == null,
-                                        onClick = { vm.cloudFolder(null) },
-                                        label = { Text("全部") },
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    folders.forEach { folder ->
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(dockScroll)) {
+                PullToRefreshBox(
+                    isRefreshing = state.pullRefreshing,
+                    onRefresh = { vm.updateCatalog(state.request, fresh = true, fromPull = true) },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    GalleryGrid(
+                        grid = cloudGrid,
+                        items = state.result.value?.galleries.orEmpty(),
+                        onOpen = vm::showDetail,
+                        onRemoveCloud = vm::removeCloudFavorite,
+                        compact = prefs.compactCatalog,
+                        topPad = 10.dp,
+                        bottomPad = bottomPad,
+                        loadingEmpty = state.result.value == null && state.result.busy,
+                        pageFor = { entries[it.key]?.page ?: 0 },
+                        top = {
+                            full("cloud-form") {
+                                AppleSearchPill(
+                                    query = state.request.query,
+                                    placeholder = "搜索云端收藏",
+                                    onSubmit = { vm.search(it, true) }
+                                )
+                                val folders = state.result.value?.folders.orEmpty()
+                                if (folders.isNotEmpty()) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
                                         FilterChip(
-                                            selected = state.request.folder == folder.slot,
-                                            onClick = { vm.cloudFolder(folder.slot) },
-                                            leadingIcon = { CategoryDot(favoriteSlotColor(folder.slot), 7.dp) },
-                                            label = { Text(folder.label, maxLines = 1) },
+                                            selected = state.request.folder == null,
+                                            onClick = { vm.cloudFolder(null) },
+                                            label = { Text("全部") },
                                             shape = RoundedCornerShape(10.dp)
                                         )
+                                        folders.forEach { folder ->
+                                            FilterChip(
+                                                selected = state.request.folder == folder.slot,
+                                                onClick = { vm.cloudFolder(folder.slot) },
+                                                leadingIcon = { CategoryDot(favoriteSlotColor(folder.slot), 7.dp) },
+                                                label = { Text(folder.label, maxLines = 1) },
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
+                        },
+                        footer = { full("cloud-footer") { CatalogFooter(state, vm, true, prefs.continuousScroll) } }
+                    )
+                }
+
+                FloatingPagePill(
+                    visible = prefs.continuousScroll && state.result.value?.galleries.orEmpty().isNotEmpty(),
+                    page = cloudLivePage,
+                    appending = state.appending,
+                    jumpEnabled = !state.result.busy,
+                    canScrollUp = cloudCanScrollUp,
+                    onJump = { cloudJumpDialog = true },
+                    onScrollTop = {
+                        scope.launch {
+                            cloudGrid.animateScrollToItem(0)
+                            latestDockCb(false)
                         }
                     },
-                    footer = { full("cloud-footer") { CatalogFooter(state, vm, true) } }
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = bottomPad + 6.dp)
+                        .zIndex(3f)
                 )
             }
         }
@@ -805,6 +886,13 @@ fun ShelfScreen(
             onDismiss = { clearConfirm = false },
             onConfirm = { clearConfirm = false; vm.clearHistory() }
         )
+    }
+
+    if (cloudJumpDialog) {
+        NumberDialog("跳转列表页", cloudLivePage.coerceAtLeast(1), null, { cloudJumpDialog = false }) {
+            cloudJumpDialog = false
+            vm.jumpCatalog(cloud = true, page = it)
+        }
     }
 }
 
@@ -1264,7 +1352,152 @@ private fun AppleSearchPill(
 }
 
 @Composable
-private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolean) {
+private fun rememberContinuousCatalogPage(
+    gridState: LazyGridState,
+    state: BrowseState,
+    continuousScroll: Boolean,
+    topItemCount: Int,
+    onAppendNext: () -> Unit
+): Int {
+    val latestState by rememberUpdatedState(state)
+    val latestTopCount by rememberUpdatedState(topItemCount)
+    val latestAppend by rememberUpdatedState(onAppendNext)
+    var livePage by remember { mutableIntStateOf(state.index) }
+
+    LaunchedEffect(gridState, continuousScroll) {
+        if (!continuousScroll) return@LaunchedEffect
+        snapshotFlow {
+            val current = latestState
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val firstGallery = visible.firstOrNull { it.contentType == "gallery" }
+            val galleryIndex = if (firstGallery != null) {
+                (firstGallery.index - latestTopCount).coerceAtLeast(0)
+            } else {
+                (gridState.firstVisibleItemIndex - latestTopCount).coerceAtLeast(0)
+            }
+            pageForItemIndex(current.pageStarts, galleryIndex, current.index)
+        }
+            .distinctUntilChanged()
+            .collect { page -> livePage = page }
+    }
+
+    val itemCount = state.result.value?.galleries?.size ?: 0
+    val nextUrl = state.result.value?.next
+    LaunchedEffect(gridState, continuousScroll, itemCount, nextUrl, state.appending, state.result.busy, state.appendError) {
+        if (!continuousScroll || itemCount <= 0 || nextUrl == null || state.appending || state.result.busy || state.appendError != null) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val lastGallery = visible.lastOrNull { it.contentType == "gallery" }
+            lastGallery != null && (lastGallery.index - latestTopCount) >= itemCount - 7
+        }
+            .distinctUntilChanged()
+            .collect { nearEnd ->
+                if (nearEnd) latestAppend()
+            }
+    }
+
+    return livePage
+}
+
+@Composable
+private fun FloatingPagePill(
+    visible: Boolean,
+    page: Int,
+    appending: Boolean,
+    jumpEnabled: Boolean,
+    canScrollUp: Boolean,
+    onJump: () -> Unit,
+    onScrollTop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val extra = LocalEhColors.current
+    val haptic = LocalHapticFeedback.current
+    val animEnabled = ValueAnimator.areAnimatorsEnabled()
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (animEnabled) fadeIn(tween(160)) + scaleIn(tween(160), initialScale = 0.92f) else fadeIn(snap()),
+        exit = if (animEnabled) fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.92f) else fadeOut(snap()),
+        modifier = modifier
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = colors.surfaceContainerHigh,
+            border = BorderStroke(0.5.dp, extra.cardBorder),
+            shadowElevation = 3.dp
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .clickable(
+                            enabled = jumpEnabled,
+                            role = Role.Button,
+                            onClickLabel = "跳转列表页",
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onJump()
+                            }
+                        )
+                        .padding(start = 15.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (appending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.primary
+                        )
+                    }
+                    Text(
+                        text = if (page > 0) "第 $page 页" else "尾页",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = colors.onSurface,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    Modifier
+                        .width(0.5.dp)
+                        .height(20.dp)
+                        .background(extra.hairline)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(44.dp)
+                        .clickable(
+                            enabled = canScrollUp,
+                            role = Role.Button,
+                            onClickLabel = "回到顶部",
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onScrollTop()
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.KeyboardArrowUp,
+                        contentDescription = "回到顶部",
+                        tint = if (canScrollUp) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.38f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolean, continuous: Boolean) {
     val data = state.result.value
     if (state.result.error != null) {
         StatePanel("加载失败", state.result.error, "重试", { vm.updateCatalog(state.request, fresh = true) })
@@ -1276,8 +1509,73 @@ private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolea
         StatePanel("没有匹配的画廊", "试试其他搜索词或筛选条件。")
         return
     }
-    var jump by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    if (continuous) {
+        when {
+            state.appending -> {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 52.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.primary
+                    )
+                    Text(
+                        "正在加载下一页…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+            }
+            state.appendError != null -> {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 52.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        state.appendError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    TextButton(onClick = { vm.appendNextCatalog(cloud, force = true) }) {
+                        Text("重试")
+                    }
+                }
+            }
+            data.next == null -> {
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 52.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        "已显示全部",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant.copy(alpha = 0.72f)
+                    )
+                    if (data.resultCount.isNotBlank()) {
+                        Text(
+                            data.resultCount,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.onSurfaceVariant.copy(alpha = 0.56f)
+                        )
+                    }
+                }
+            }
+            else -> {
+                Spacer(Modifier.height(52.dp))
+            }
+        }
+        return
+    }
+    var jump by rememberSaveable { mutableStateOf(false) }
     val extra = LocalEhColors.current
     val haptic = LocalHapticFeedback.current
     val busy = state.result.busy

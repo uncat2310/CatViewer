@@ -27,7 +27,7 @@ import {
 } from './types';
 import './style.css';
 
-const APP_VERSION = '2.1.8';
+const APP_VERSION = '2.1.9';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -104,6 +104,8 @@ const ICONS: Record<string, string> = {
   winMax: '<rect x="5.5" y="5.5" width="13" height="13" rx="1.6"/>',
   winRestore: '<rect x="5" y="8" width="11" height="11" rx="1.5"/><path d="M8.5 8V6.5A1.5 1.5 0 0 1 10 5h7.5A1.5 1.5 0 0 1 19 6.5V14a1.5 1.5 0 0 1-1.5 1.5H16"/>',
   winClose: '<path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/>',
+  arrowUp: '<path d="M12 18.5V5.5m0 0-5 5M12 5.5l5 5"/>',
+  pages: '<rect x="3.5" y="5" width="7" height="14" rx="1.6"/><rect x="13.5" y="5" width="7" height="14" rx="1.6"/>',
 };
 
 function icon(name: string, size = 16): string {
@@ -142,11 +144,19 @@ function catLabel(category: string): string {
 }
 
 // ---------- Per-Tab Progress & Scroll Memory ----------
+interface PageBoundary {
+  startIndex: number;
+  page: number;
+}
+
 interface FeedTabState {
   catalog: Catalog | null;
   cursor: string | null;
   page: number;
   pageHistory: Map<number, string>;
+  pageBoundaries: PageBoundary[];
+  continuousMaxPage: number;
+  liveVisiblePage: number;
   query: string;
   excludedMask: number;
   favcat: number | null;
@@ -179,6 +189,7 @@ let settings: AppSettings = {
   meta_cache_minutes: 15,
   auto_check_updates: true,
   image_quality: 'standard',
+  continuous_scroll: true,
 };
 
 let session: SessionSummary = {
@@ -206,6 +217,15 @@ let query = '';
 let cursor: string | null = null;
 let currentPage = 1;
 let pageHistory = new Map<number, string>();
+let pageBoundaries: PageBoundary[] = [{ startIndex: 0, page: 1 }];
+let continuousMaxPage = 1;
+let liveVisiblePage = 1;
+let appendingCatalog = false;
+let appendErrorText = '';
+let floatingJumpOpen = false;
+let consecutiveEmptyAppends = 0;
+let catalogSentinelObserver: IntersectionObserver | null = null;
+let catalogScrollCleanup: (() => void) | null = null;
 let cloudFavCat: number | null = null;
 let preferredFavSection: 'cloud_favorites' | 'favorites' = 'favorites';
 let cloudFavSlotsCache: CloudFavSlot[] | null = null;
@@ -446,6 +466,10 @@ function isFeedSection(s: Section): boolean {
   return s === 'front' || s === 'popular' || s === 'watched' || s === 'cloud_favorites';
 }
 
+function isFeedView(v: View): boolean {
+  return v === 'front' || v === 'popular' || v === 'watched' || v === 'cloud_favorites';
+}
+
 function feedParam(s: Section): string {
   if (s === 'popular') return 'popular';
   if (s === 'watched') return 'watched';
@@ -466,6 +490,17 @@ function restoreExcludedCatsFromMask(mask: number) {
   }
 }
 
+function resetContinuousTracking(page = 1) {
+  const safePage = Math.max(1, page);
+  pageBoundaries = [{ startIndex: 0, page: safePage }];
+  continuousMaxPage = safePage;
+  liveVisiblePage = safePage;
+  appendingCatalog = false;
+  appendErrorText = '';
+  floatingJumpOpen = false;
+  consecutiveEmptyAppends = 0;
+}
+
 function saveTabState(forceFeed = false) {
   const scrollerTop = document.querySelector('#content-scroller')?.scrollTop ?? 0;
   if (!forceFeed && view !== section) return;
@@ -476,6 +511,9 @@ function saveTabState(forceFeed = false) {
       cursor,
       page: currentPage,
       pageHistory: new Map(pageHistory),
+      pageBoundaries: pageBoundaries.map((b) => ({ ...b })),
+      continuousMaxPage,
+      liveVisiblePage,
       query,
       excludedMask: excludedCatMask(),
       favcat: section === 'cloud_favorites' ? cloudFavCat : null,
@@ -493,6 +531,16 @@ function restoreTabState(site: Site, sec: Section): boolean {
   cursor = saved.cursor;
   currentPage = saved.page;
   pageHistory = new Map(saved.pageHistory);
+  pageBoundaries =
+    saved.pageBoundaries.length > 0
+      ? saved.pageBoundaries.map((b) => ({ ...b }))
+      : [{ startIndex: 0, page: saved.page }];
+  continuousMaxPage = Math.max(saved.page, saved.continuousMaxPage);
+  liveVisiblePage = Math.max(1, saved.liveVisiblePage);
+  appendingCatalog = false;
+  appendErrorText = '';
+  floatingJumpOpen = false;
+  consecutiveEmptyAppends = 0;
   query = saved.query;
   restoreExcludedCatsFromMask(saved.excludedMask);
   if (sec === 'cloud_favorites') cloudFavCat = saved.favcat;
@@ -505,6 +553,7 @@ function resetFeedState(sec: Section, clearQueryIfNonFront = false) {
   cursor = null;
   currentPage = 1;
   pageHistory = new Map();
+  resetContinuousTracking(1);
   if (sec === 'cloud_favorites') cloudFavCat = null;
   if (clearQueryIfNonFront && sec !== 'front') query = '';
 }
@@ -512,9 +561,9 @@ function resetFeedState(sec: Section, clearQueryIfNonFront = false) {
 function estimateTotalPages(cat: Catalog | null): number | null {
   if (!cat) return null;
   if (cat.total_results !== null && cat.total_results > 0) {
-    return Math.max(currentPage, Math.ceil(cat.total_results / 25));
+    return Math.max(continuousMaxPage, currentPage, Math.ceil(cat.total_results / 25));
   }
-  if (!cat.previous && !cat.next) return 1;
+  if (!cat.previous && !cat.next) return Math.max(continuousMaxPage, currentPage);
   return null;
 }
 
@@ -594,6 +643,10 @@ async function loadCatalog(
   view = section;
   cursor = nextCursor;
   currentPage = Math.max(1, targetPage);
+  appendingCatalog = false;
+  appendErrorText = '';
+  floatingJumpOpen = false;
+  consecutiveEmptyAppends = 0;
   if (nextCursor === null && currentPage === 1) {
     pageHistory = new Map();
   }
@@ -619,6 +672,7 @@ async function loadCatalog(
         }));
       }
       cursor = data.current_url || nextCursor;
+      resetContinuousTracking(currentPage);
       recordCatalogCursors(data);
     },
     (msg) => (catalog ? `翻页或刷新失败：${msg}` : null),
@@ -631,7 +685,32 @@ async function goToCatalogPage(rawTarget: number) {
   const totalPages = estimateTotalPages(catalog);
   let targetPage = Math.max(1, Math.floor(rawTarget));
   if (totalPages !== null) targetPage = Math.min(totalPages, targetPage);
-  if (targetPage === currentPage) return;
+
+  if (settings.continuous_scroll) {
+    const loadedBoundary = pageBoundaries.find((b) => b.page === targetPage);
+    if (loadedBoundary) {
+      const scroller = document.querySelector<HTMLElement>('#content-scroller');
+      const grid = document.querySelector<HTMLDivElement>('#content-inner .gallery-grid');
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const behavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
+      if (loadedBoundary.startIndex === 0 && scroller) {
+        scroller.scrollTo({ top: 0, behavior });
+      } else {
+        const targetCard = grid?.children[loadedBoundary.startIndex] as HTMLElement | undefined;
+        if (targetCard && scroller) {
+          const sRect = scroller.getBoundingClientRect();
+          const cRect = targetCard.getBoundingClientRect();
+          const nextTop = Math.max(0, scroller.scrollTop + (cRect.top - sRect.top) - 72);
+          scroller.scrollTo({ top: nextTop, behavior });
+        }
+      }
+      liveVisiblePage = targetPage;
+      patchFloatingPagerNumberInPlace();
+      return;
+    }
+  } else if (targetPage === currentPage) {
+    return;
+  }
 
   if (targetPage === 1) {
     void loadCatalog(catalog.first ?? null, false, 1);
@@ -641,7 +720,7 @@ async function goToCatalogPage(rawTarget: number) {
     void loadCatalog(catalog.previous, false, targetPage);
     return;
   }
-  if (targetPage === currentPage + 1 && catalog.next) {
+  if (targetPage === continuousMaxPage + 1 && catalog.next) {
     void loadCatalog(catalog.next, false, targetPage);
     return;
   }
@@ -657,6 +736,18 @@ async function goToCatalogPage(rawTarget: number) {
 
   const seq = ++requestSeq;
   const curCat = catalog;
+  let jumpStartPage = currentPage;
+  let jumpStartCursor = cursor ?? curCat.current_url;
+  if (targetPage > continuousMaxPage) {
+    const maxUrl = pageHistory.get(continuousMaxPage);
+    if (maxUrl) {
+      jumpStartPage = continuousMaxPage;
+      jumpStartCursor = maxUrl;
+    }
+  }
+  appendingCatalog = false;
+  appendErrorText = '';
+  floatingJumpOpen = false;
   await runWithDeferredSkeleton(
     seq,
     async () => {
@@ -666,8 +757,8 @@ async function goToCatalogPage(rawTarget: number) {
         query,
         cats: section === 'front' || section === 'watched' ? excludedCatMask() : 0,
         favcat: section === 'cloud_favorites' ? cloudFavCat : null,
-        startCursor: cursor ?? curCat.current_url,
-        startPage: currentPage,
+        startCursor: jumpStartCursor,
+        startPage: jumpStartPage,
         targetPage,
         totalPages,
         lastUrl: curCat.last,
@@ -679,12 +770,228 @@ async function goToCatalogPage(rawTarget: number) {
       for (const [p, u] of res.discovered) {
         if (p >= 1 && u) pageHistory.set(p, u);
       }
+      resetContinuousTracking(currentPage);
       recordCatalogCursors(res.catalog);
       if (res.approximate) showStatus(`已定位至第 ${currentPage} 页附近`);
     },
     (msg) => (catalog ? `翻页或刷新失败：${msg}` : null),
     true,
   );
+}
+
+// ---------- Seamless Continuous Scroll Engine (Incremental DOM Append + Scroll Tracking) ----------
+function stopCatalogContinuousTrackers() {
+  if (catalogSentinelObserver) {
+    catalogSentinelObserver.disconnect();
+    catalogSentinelObserver = null;
+  }
+  if (catalogScrollCleanup) {
+    catalogScrollCleanup();
+    catalogScrollCleanup = null;
+  }
+}
+
+function shouldShowFloatingPager(): boolean {
+  return (
+    settings.continuous_scroll &&
+    isFeedView(view) &&
+    !loading &&
+    Boolean(catalog && catalog.galleries.length > 0)
+  );
+}
+
+function updateLiveVisiblePageFromScroll() {
+  const scroller = document.querySelector<HTMLElement>('#content-scroller');
+  if (!scroller || !shouldShowFloatingPager() || pageBoundaries.length === 0) return;
+
+  const grid = document.querySelector<HTMLDivElement>('#content-inner .gallery-grid');
+  let detected = pageBoundaries[0].page;
+
+  if (grid && grid.children.length > 0) {
+    const atBottom =
+      scroller.scrollHeight > scroller.clientHeight + 24 &&
+      scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 24;
+    if (atBottom) {
+      detected = pageBoundaries[pageBoundaries.length - 1].page;
+    } else {
+      const sRect = scroller.getBoundingClientRect();
+      const anchorY = sRect.top + Math.min(180, sRect.height * 0.28);
+      for (let i = pageBoundaries.length - 1; i >= 0; i--) {
+        const b = pageBoundaries[i];
+        const el = grid.children[b.startIndex] as HTMLElement | undefined;
+        if (el && el.getBoundingClientRect().top <= anchorY) {
+          detected = b.page;
+          break;
+        }
+      }
+    }
+  }
+
+  const changed = detected !== liveVisiblePage;
+  if (changed) {
+    liveVisiblePage = detected;
+  }
+  patchFloatingPagerNumberInPlace(scroller.scrollTop);
+}
+
+function checkSentinelStillVisible() {
+  if (
+    !settings.continuous_scroll ||
+    appendingCatalog ||
+    loading ||
+    appendErrorText ||
+    !catalog?.next ||
+    !isFeedView(view) ||
+    consecutiveEmptyAppends >= 3
+  ) {
+    return;
+  }
+  requestAnimationFrame(() => {
+    const sentinel = document.querySelector<HTMLElement>('#catalog-sentinel');
+    const scroller = document.querySelector<HTMLElement>('#content-scroller');
+    if (!sentinel || !scroller) return;
+    const sRect = scroller.getBoundingClientRect();
+    const tRect = sentinel.getBoundingClientRect();
+    if (tRect.top <= sRect.bottom + 420) {
+      void appendNextCatalogPage();
+    }
+  });
+}
+
+function setupCatalogContinuousTrackers() {
+  stopCatalogContinuousTrackers();
+  if (!shouldShowFloatingPager()) return;
+
+  const scroller = document.querySelector<HTMLElement>('#content-scroller');
+  const sentinel = document.querySelector<HTMLElement>('#catalog-sentinel');
+  if (!scroller) return;
+
+  if (sentinel) {
+    catalogSentinelObserver = new IntersectionObserver(
+      (recs) => {
+        for (const rec of recs) {
+          if (rec.isIntersecting && !appendErrorText && catalog?.next && !appendingCatalog) {
+            void appendNextCatalogPage();
+            break;
+          }
+        }
+      },
+      { root: scroller, rootMargin: '420px 0px' },
+    );
+    catalogSentinelObserver.observe(sentinel);
+  }
+
+  let scrollRaf: number | null = null;
+  const onCatalogScroll = () => {
+    if (scrollRaf !== null) return;
+    scrollRaf = window.requestAnimationFrame(() => {
+      scrollRaf = null;
+      updateLiveVisiblePageFromScroll();
+    });
+  };
+  scroller.addEventListener('scroll', onCatalogScroll, { passive: true });
+  catalogScrollCleanup = () => {
+    scroller.removeEventListener('scroll', onCatalogScroll);
+    if (scrollRaf !== null) {
+      window.cancelAnimationFrame(scrollRaf);
+      scrollRaf = null;
+    }
+  };
+
+  updateLiveVisiblePageFromScroll();
+}
+
+async function appendNextCatalogPage() {
+  if (
+    !settings.continuous_scroll ||
+    appendingCatalog ||
+    loading ||
+    !catalog?.next ||
+    !isFeedView(view) ||
+    view !== section
+  ) {
+    return;
+  }
+
+  const seq = requestSeq;
+  const targetSite = settings.site;
+  const targetSec = section;
+  const targetCatalog = catalog;
+  const nextCursor = catalog.next;
+  const nextPage = continuousMaxPage + 1;
+
+  appendingCatalog = true;
+  appendErrorText = '';
+  patchCatalogFooterInPlace();
+  patchFloatingPagerInPlace();
+
+  try {
+    const data = await api.catalog({
+      site: targetSite,
+      feed: feedParam(targetSec),
+      query,
+      cats: targetSec === 'front' || targetSec === 'watched' ? excludedCatMask() : 0,
+      favcat: targetSec === 'cloud_favorites' ? cloudFavCat : null,
+      cursor: nextCursor,
+      forceRefresh: false,
+    });
+    if (
+      seq !== requestSeq ||
+      catalog !== targetCatalog ||
+      !settings.continuous_scroll ||
+      !isFeedView(view) ||
+      view !== targetSec
+    ) {
+      return;
+    }
+
+    const seen = new Set(targetCatalog.galleries.map((g) => g.url));
+    const newItems = data.galleries.filter((g) => !seen.has(g.url));
+    const oldLen = targetCatalog.galleries.length;
+
+    if (newItems.length > 0) {
+      consecutiveEmptyAppends = 0;
+      targetCatalog.galleries.push(...newItems);
+      pageBoundaries.push({ startIndex: oldLen, page: nextPage });
+    } else {
+      consecutiveEmptyAppends += 1;
+    }
+
+    const nextUrl = data.current_url || nextCursor;
+    if (nextUrl) pageHistory.set(nextPage, nextUrl);
+    if (data.next) pageHistory.set(nextPage + 1, data.next);
+
+    targetCatalog.next = data.next;
+    if (data.last) targetCatalog.last = data.last;
+    if (data.total_results !== null) targetCatalog.total_results = data.total_results;
+    continuousMaxPage = nextPage;
+
+    // Incremental DOM append into .gallery-grid — never wipe existing cards!
+    const grid = document.querySelector<HTMLDivElement>('#content-inner .gallery-grid');
+    if (grid && newItems.length > 0) {
+      const oldChildCount = grid.children.length;
+      const removableMode = targetSec === 'cloud_favorites' ? 'cloud-fav' : false;
+      const newCardsHtml = renderCardItemsHtml(newItems, 16, removableMode);
+      grid.insertAdjacentHTML('beforeend', newCardsHtml);
+      for (let i = oldChildCount; i < grid.children.length; i++) {
+        wireSmoothImages(grid.children[i]);
+      }
+    }
+
+    saveTabState(true);
+  } catch (e) {
+    if (seq !== requestSeq || catalog !== targetCatalog) return;
+    appendErrorText = errMsg(e);
+    showStatus(`加载第 ${nextPage} 页失败：${appendErrorText}`);
+  } finally {
+    if (seq === requestSeq) {
+      appendingCatalog = false;
+      patchCatalogFooterInPlace();
+      patchFloatingPagerInPlace();
+      updateLiveVisiblePageFromScroll();
+      checkSentinelStillVisible();
+    }
+  }
 }
 
 async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
@@ -1070,13 +1377,13 @@ function hideFilterPopoverIfOpen() {
 }
 
 // ---------- View Renderers ----------
-function renderCards(
+function renderCardItemsHtml(
   items: Gallery[],
   eagerCount = 16,
   removableMode: false | 'history' | 'cloud-fav' = false,
 ): string {
   for (const g of items) indexGallery(g);
-  return `<div class="gallery-grid">${items
+  return items
     .map((item, idx) => {
       const entry = entries.get(item.url);
       const dl = downloads.get(item.gid);
@@ -1113,7 +1420,15 @@ function renderCards(
         <button type="button" class="card-remove-btn" ${dataAttr} aria-label="${actionLabel} ${esc(item.title)}" title="${actionLabel}">${icon('close', 13)}</button>
       </div>`;
     })
-    .join('')}</div>`;
+    .join('');
+}
+
+function renderCards(
+  items: Gallery[],
+  eagerCount = 16,
+  removableMode: false | 'history' | 'cloud-fav' = false,
+): string {
+  return `<div class="gallery-grid">${renderCardItemsHtml(items, eagerCount, removableMode)}</div>`;
 }
 
 const READER_MODE_OPTIONS: ReadonlyArray<readonly [AppSettings['reader_mode'], string]> = [
@@ -1230,6 +1545,178 @@ function renderPagination(): string {
   });
 }
 
+function renderCatalogSentinelInner(): string {
+  if (!catalog) return '';
+  if (appendingCatalog) {
+    return `<span class="mini-spinner" aria-hidden="true"></span><span>正在加载第 ${continuousMaxPage + 1} 页…</span>`;
+  }
+  if (appendErrorText) {
+    return `<span class="catalog-sentinel-err">加载第 ${continuousMaxPage + 1} 页失败：${esc(appendErrorText)}</span><button type="button" class="btn compact" data-action="retry-append">重试</button>`;
+  }
+  if (catalog.next) {
+    return `<span class="catalog-sentinel-hint">继续向下滚动加载第 ${continuousMaxPage + 1} 页</span>`;
+  }
+  return `<span class="catalog-sentinel-done">已显示全部（共 ${catalog.galleries.length.toLocaleString()} 部）</span>`;
+}
+
+function renderCatalogSentinel(): string {
+  if (!catalog) return '';
+  return `<div id="catalog-sentinel" class="catalog-sentinel" role="status" aria-live="polite">${renderCatalogSentinelInner()}</div>`;
+}
+
+function patchCatalogFooterInPlace() {
+  const el = document.querySelector<HTMLDivElement>('#catalog-sentinel');
+  if (el) el.innerHTML = renderCatalogSentinelInner();
+}
+
+function formatFloatingPageText(): string {
+  const totalPages = estimateTotalPages(catalog);
+  return totalPages ? `第 ${liveVisiblePage} / ${totalPages} 页` : `第 ${liveVisiblePage} 页`;
+}
+
+function renderFloatingJumpPopoverHtml(): string {
+  if (!floatingJumpOpen) return '';
+  const totalPages = estimateTotalPages(catalog);
+  return `<form id="floating-jump-form" class="floating-jump-pop" aria-label="跳转至指定页码">
+    <label class="page-jump-label" for="floating-jump-input">跳至</label>
+    <input id="floating-jump-input" class="page-jump-input" name="page" type="number" min="1"${totalPages ? ` max="${totalPages}"` : ''} value="${liveVisiblePage}" aria-label="输入目标页码" />
+    ${totalPages ? `<span class="page-jump-label">/ ${totalPages}</span>` : ''}
+    <button type="submit" class="page-jump-go">前往</button>
+  </form>`;
+}
+
+function renderFloatingPager() {
+  const root = document.querySelector<HTMLDivElement>('#floating-pager-root');
+  if (!root) return;
+  if (!shouldShowFloatingPager()) {
+    root.innerHTML = '';
+    return;
+  }
+  const scrollerTop = document.querySelector<HTMLElement>('#content-scroller')?.scrollTop ?? 0;
+  root.innerHTML = `<div class="floating-pager-wrap">
+    <div id="floating-jump-slot">${renderFloatingJumpPopoverHtml()}</div>
+    <div class="floating-pager glass-capsule" role="region" aria-label="页码与浏览控制">
+      <button type="button" id="floating-page-btn" class="floating-pager-btn floating-page-trigger" data-action="toggle-floating-jump" aria-expanded="${floatingJumpOpen}" aria-controls="floating-jump-slot" title="点击跳转至指定页码">
+        <span id="floating-pager-spinner" class="mini-spinner"${appendingCatalog ? '' : ' hidden'} aria-hidden="true"></span>
+        <span id="floating-page-text">${formatFloatingPageText()}</span>
+      </button>
+      <span class="floating-pager-sep" aria-hidden="true"></span>
+      <button type="button" class="floating-pager-btn" data-action="switch-to-paged" aria-label="切换为传统分页" title="切换为传统分页模式">${icon('pages', 13)}<span>分页</span></button>
+      <span class="floating-pager-sep" aria-hidden="true"></span>
+      <button type="button" id="floating-top-btn" class="floating-pager-btn icon-only" data-action="scroll-to-top"${scrollerTop <= 16 ? ' disabled' : ''} aria-label="回到顶部" title="回到顶部">${icon('arrowUp', 14)}</button>
+    </div>
+  </div>`;
+}
+
+function patchFloatingPagerNumberInPlace(scrollTopOverride?: number) {
+  const textEl = document.querySelector<HTMLSpanElement>('#floating-page-text');
+  if (textEl) {
+    const nextText = formatFloatingPageText();
+    if (textEl.textContent !== nextText) textEl.textContent = nextText;
+  }
+  const topBtn = document.querySelector<HTMLButtonElement>('#floating-top-btn');
+  if (topBtn) {
+    const top =
+      scrollTopOverride ?? (document.querySelector<HTMLElement>('#content-scroller')?.scrollTop ?? 0);
+    topBtn.disabled = top <= 16;
+  }
+}
+
+function patchFloatingPagerInPlace() {
+  if (!shouldShowFloatingPager()) {
+    const root = document.querySelector<HTMLDivElement>('#floating-pager-root');
+    if (root) root.innerHTML = '';
+    return;
+  }
+  const spinner = document.querySelector<HTMLSpanElement>('#floating-pager-spinner');
+  if (!spinner) {
+    renderFloatingPager();
+    return;
+  }
+  spinner.hidden = !appendingCatalog;
+  patchFloatingPagerNumberInPlace();
+}
+
+function openFloatingJumpInPlace() {
+  if (!shouldShowFloatingPager()) return;
+  floatingJumpOpen = true;
+  const slot = document.querySelector<HTMLDivElement>('#floating-jump-slot');
+  const trigger = document.querySelector<HTMLButtonElement>('#floating-page-btn');
+  if (!slot || !trigger) {
+    renderFloatingPager();
+  } else {
+    slot.innerHTML = renderFloatingJumpPopoverHtml();
+    trigger.setAttribute('aria-expanded', 'true');
+  }
+  const input = document.querySelector<HTMLInputElement>('#floating-jump-input');
+  input?.focus();
+  input?.select();
+}
+
+function closeFloatingJumpInPlace(returnFocus = false) {
+  if (!floatingJumpOpen) return;
+  floatingJumpOpen = false;
+  const slot = document.querySelector<HTMLDivElement>('#floating-jump-slot');
+  if (slot) slot.innerHTML = '';
+  const trigger = document.querySelector<HTMLButtonElement>('#floating-page-btn');
+  if (trigger) {
+    trigger.setAttribute('aria-expanded', 'false');
+    if (returnFocus) trigger.focus({ preventScroll: true });
+  }
+}
+
+function syncContinuousScrollUiInPlace() {
+  syncSegmented('data-continuous-scroll', String(settings.continuous_scroll));
+  const desc = document.querySelector<HTMLElement>('#continuous-scroll-desc');
+  if (desc) {
+    desc.textContent = settings.continuous_scroll
+      ? '触底自动无缝加载下一页，右下角浮窗可随时看页码与跳转'
+      : '每页独立展示，底部显示经典页码栏与直达跳转';
+  }
+}
+
+async function setContinuousScrollMode(enabled: boolean) {
+  if (enabled === settings.continuous_scroll) {
+    syncContinuousScrollUiInPlace();
+    return;
+  }
+  floatingJumpOpen = false;
+  await persistSettingPatch({ continuous_scroll: enabled });
+  syncContinuousScrollUiInPlace();
+  showStatus(
+    enabled
+      ? '已切换为连续滚动：触底自动无缝续载下一页。'
+      : '已切换为传统分页：底部显示经典页码栏。',
+  );
+
+  if (!enabled) {
+    for (const [k, st] of tabStates.entries()) {
+      if (st.pageBoundaries.length > 1) {
+        tabStates.delete(k);
+      }
+    }
+    if (isFeedView(view) && view === section && catalog) {
+      if (pageBoundaries.length > 1) {
+        const stayPage = Math.max(1, liveVisiblePage);
+        const knownUrl = pageHistory.get(stayPage);
+        if (stayPage === 1) {
+          void loadCatalog(catalog.first ?? null, false, 1);
+        } else if (knownUrl) {
+          void loadCatalog(knownUrl, false, stayPage);
+        } else {
+          void goToCatalogPage(stayPage);
+        }
+        return;
+      }
+      renderShell(false, false);
+    }
+  } else if (isFeedView(view) && view === section && catalog) {
+    resetContinuousTracking(currentPage);
+    saveTabState(true);
+    renderShell(false, false);
+  }
+}
+
 function renderCatalogView(): string {
   const pills: string[] = [];
   if (query) {
@@ -1304,7 +1791,7 @@ function renderCatalogView(): string {
     </div>`;
   }
 
-  return `${stripHtml}${folderBarHtml}${renderCards(catalog.galleries, 16, section === 'cloud_favorites' ? 'cloud-fav' : false)}${renderPagination()}`;
+  return `${stripHtml}${folderBarHtml}${renderCards(catalog.galleries, 16, section === 'cloud_favorites' ? 'cloud-fav' : false)}${settings.continuous_scroll ? renderCatalogSentinel() : renderPagination()}`;
 }
 
 function renderDetailView(): string {
@@ -1657,6 +2144,17 @@ function renderSettingsView(): string {
               <span class="row-desc">跟随 Windows 系统或固定浅色 / 深色</span>
             </div>
             ${renderSegmentedGroup('外观主题', 'data-theme-choice', settings.theme, [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']])}
+          </div>
+          <div class="inset-row">
+            <div class="row-copy">
+              <span class="row-title">列表浏览方式</span>
+              <span class="row-desc" id="continuous-scroll-desc">${
+                settings.continuous_scroll
+                  ? '触底自动无缝加载下一页，右下角浮窗可随时看页码与跳转'
+                  : '每页独立展示，底部显示经典页码栏与直达跳转'
+              }</span>
+            </div>
+            ${renderSegmentedGroup('列表浏览方式', 'data-continuous-scroll', String(settings.continuous_scroll), [['true', '连续滚动'], ['false', '传统分页']])}
           </div>
           <div class="inset-row">
             <div class="row-copy">
@@ -2568,6 +3066,7 @@ async function runArchiveDownload(opt: { dltype: string; dlcheck: string; label:
 
 function renderShell(restoreScroll = false, animate = false) {
   stopReaderTimers();
+  stopCatalogContinuousTrackers();
   ensureFilterPopover();
 
   const activeDownloads = [...downloads.values()].filter((d) => d.status === 'downloading').length;
@@ -2676,6 +3175,7 @@ function renderShell(restoreScroll = false, animate = false) {
       <main id="content-scroller" class="content-scroller" tabindex="-1">
         <div id="content-inner" class="content-inner"></div>
       </main>
+      <div id="floating-pager-root"></div>
     </div>`;
     shell = document.querySelector<HTMLDivElement>('.app-shell')!;
   } else {
@@ -2709,6 +3209,10 @@ function renderShell(restoreScroll = false, animate = false) {
   if (scroller) {
     if (restoreScroll) scroller.scrollTop = savedScroll;
     else if (animate && !loading) scroller.scrollTop = 0;
+  }
+  renderFloatingPager();
+  if (shouldShowFloatingPager()) {
+    setupCatalogContinuousTrackers();
   }
   wireDialogFallbacks();
 }
@@ -2790,6 +3294,7 @@ function openReader(startPage: number, returnTo: 'detail' | 'downloads' | 'list'
   if (!detail || detail.total < 1) return;
   ++requestSeq;
   clearSkeletonTimer();
+  stopCatalogContinuousTrackers();
   loading = false;
   hideFilterPopoverIfOpen();
   readerReturnView = returnTo;
@@ -3341,10 +3846,18 @@ async function quickRemoveCloudFavorite(url: string) {
   if (!requireLoginFor('移出云端收藏')) return;
   const prevCatalog = view === 'cloud_favorites' && catalog ? catalog : null;
   const prevGalleries = prevCatalog ? prevCatalog.galleries : null;
+  const prevBoundaries = pageBoundaries.map((b) => ({ ...b }));
   if (prevCatalog && prevGalleries) {
+    const removedIdx = prevGalleries.findIndex((g) => g.url === url);
     const nextGalleries = prevGalleries.filter((g) => g.url !== url);
     if (nextGalleries.length !== prevGalleries.length) {
       prevCatalog.galleries = nextGalleries;
+      if (removedIdx >= 0) {
+        pageBoundaries = pageBoundaries.map((b) => ({
+          ...b,
+          startIndex: b.startIndex > removedIdx ? Math.max(0, b.startIndex - 1) : b.startIndex,
+        }));
+      }
       renderShell(false, false);
     }
   }
@@ -3361,6 +3874,7 @@ async function quickRemoveCloudFavorite(url: string) {
   } catch (e) {
     if (prevCatalog && prevGalleries && catalog === prevCatalog) {
       prevCatalog.galleries = prevGalleries;
+      pageBoundaries = prevBoundaries;
       if (view === 'cloud_favorites') renderShell(false, false);
     }
     showStatus(`移出云端收藏失败：${errMsg(e)}`);
@@ -3432,8 +3946,9 @@ app.addEventListener('submit', async (event) => {
     query = raw;
     if (!isFeedSection(section) || section === 'popular') section = 'front';
     void loadCatalog(null, false, 1);
-  } else if (form.id === 'page-jump-form') {
+  } else if (form.id === 'page-jump-form' || form.id === 'floating-jump-form') {
     const num = Number(fd.get('page'));
+    if (form.id === 'floating-jump-form') closeFloatingJumpInPlace();
     if (Number.isFinite(num) && num >= 1) {
       void goToCatalogPage(num);
     }
@@ -3539,6 +4054,10 @@ app.addEventListener('input', (event) => {
 app.addEventListener('click', async (event) => {
   const targetEl = event.target as HTMLElement;
 
+  if (floatingJumpOpen && !targetEl.closest('.floating-pager-wrap')) {
+    closeFloatingJumpInPlace();
+  }
+
   if (targetEl.closest('.bookmarklet-pill')) {
     event.preventDefault();
     showStatus('请用鼠标按住「拖到书签栏同步」，拖放到默认浏览器的书签栏上，再在 E-Hentai 页面点击它。');
@@ -3637,6 +4156,10 @@ app.addEventListener('click', async (event) => {
     await persistSettingPatch({ auto_check_updates: enabled });
     syncAutoUpdateUiInPlace();
     showStatus(enabled ? '已开启启动时自动检测更新。' : '已关闭启动时自动检测更新。');
+    return;
+  }
+  if (button.dataset.continuousScroll !== undefined) {
+    await setContinuousScrollMode(button.dataset.continuousScroll === 'true');
     return;
   }
   if (button.dataset.nav) {
@@ -3753,6 +4276,26 @@ app.addEventListener('click', async (event) => {
       break;
     case 'refresh-catalog':
       void loadCatalog(cursor, true, currentPage);
+      break;
+    case 'toggle-floating-jump':
+      if (floatingJumpOpen) closeFloatingJumpInPlace(true);
+      else openFloatingJumpInPlace();
+      break;
+    case 'switch-to-paged':
+      await setContinuousScrollMode(false);
+      break;
+    case 'scroll-to-top': {
+      const scroller = document.querySelector<HTMLElement>('#content-scroller');
+      if (scroller) {
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        scroller.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+      }
+      break;
+    }
+    case 'retry-append':
+      appendErrorText = '';
+      consecutiveEmptyAppends = 0;
+      void appendNextCatalogPage();
       break;
     case 'page-first-cat':
       void goToCatalogPage(1);
@@ -4092,6 +4635,11 @@ document.addEventListener('keydown', (event) => {
     const input = document.querySelector<HTMLInputElement>('#search-input');
     input?.focus();
     input?.select();
+    return;
+  }
+  if (event.key === 'Escape' && floatingJumpOpen) {
+    event.preventDefault();
+    closeFloatingJumpInPlace(true);
     return;
   }
   if (event.altKey && event.key === 'ArrowLeft' && view === 'detail') {

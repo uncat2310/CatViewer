@@ -244,6 +244,72 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(decoded.quality, .preferred)
         XCTAssertEqual(decoded.pageTurn, .slide)
         XCTAssertEqual(decoded.tapZoneFlip, true)
+        XCTAssertEqual(decoded.continuousScroll, true)
+
+        let explicitPagedJSON = #"{"continuousScroll":false}"#
+        let pagedDecoded = try JSONDecoder().decode(Preferences.self, from: Data(explicitPagedJSON.utf8))
+        XCTAssertEqual(pagedDecoded.continuousScroll, false)
+    }
+
+    func testPageBoundariesAndCatalogMerging() {
+        let boundaries = [
+            PageBoundary(startIndex: 0, page: 5),
+            PageBoundary(startIndex: 25, page: 6),
+            PageBoundary(startIndex: 48, page: 7)
+        ]
+        XCTAssertEqual(boundaries.pageNumber(forItemIndex: 0, fallback: 1), 5)
+        XCTAssertEqual(boundaries.pageNumber(forItemIndex: 24, fallback: 1), 5)
+        XCTAssertEqual(boundaries.pageNumber(forItemIndex: 25, fallback: 1), 6)
+        XCTAssertEqual(boundaries.pageNumber(forItemIndex: 47, fallback: 1), 6)
+        XCTAssertEqual(boundaries.pageNumber(forItemIndex: 48, fallback: 1), 7)
+        XCTAssertEqual([PageBoundary]().pageNumber(forItemIndex: 10, fallback: 3), 3)
+
+        let adjusted = boundaries.adjustingForRemoval(at: 10)
+        XCTAssertEqual(adjusted, [
+            PageBoundary(startIndex: 0, page: 5),
+            PageBoundary(startIndex: 24, page: 6),
+            PageBoundary(startIndex: 47, page: 7)
+        ])
+
+        let g1 = Gallery(url: "https://e-hentai.org/g/1001/abcdef0123/", title: "One")
+        let g2 = Gallery(url: "https://e-hentai.org/g/1002/abcdef0123/", title: "Two")
+        let g3 = Gallery(url: "https://e-hentai.org/g/1003/abcdef0123/", title: "Three")
+        let page1URL = URL(string: "https://e-hentai.org/")!
+        let page2URL = URL(string: "https://e-hentai.org/?next=1002")!
+        let page3URL = URL(string: "https://e-hentai.org/?next=1003")!
+        let lastURL = URL(string: "https://e-hentai.org/?prev=1")!
+
+        let cat1 = Catalog(
+            galleries: [g1, g2],
+            url: page1URL,
+            first: page1URL,
+            previous: nil,
+            next: page2URL,
+            last: nil,
+            folders: [],
+            resultCount: "Found 3 results."
+        )
+        let cat2 = Catalog(
+            galleries: [g2, g3], // g2 is duplicate
+            url: page2URL,
+            first: page1URL,
+            previous: page1URL,
+            next: page3URL,
+            last: lastURL,
+            folders: [],
+            resultCount: ""
+        )
+
+        let merged = cat1.mergingNext(cat2)
+        XCTAssertEqual(merged.startIndex, 2)
+        XCTAssertEqual(merged.added.map(\.gid), ["1003"])
+        XCTAssertEqual(merged.catalog.galleries.map(\.gid), ["1001", "1002", "1003"])
+        XCTAssertEqual(merged.catalog.url, page1URL)
+        XCTAssertEqual(merged.catalog.first, page1URL)
+        XCTAssertNil(merged.catalog.previous)
+        XCTAssertEqual(merged.catalog.next, page3URL)
+        XCTAssertEqual(merged.catalog.last, lastURL)
+        XCTAssertEqual(merged.catalog.resultCount, "Found 3 results.")
     }
 
     func testExact509QuotaGifDetectionDoesNotFalseTriggerOnNormalFilenames() throws {
@@ -280,5 +346,24 @@ final class CatViewerCoreTests: XCTestCase {
         // Verify EOCD signature exists near end
         let eocdSig = Data([0x50, 0x4B, 0x05, 0x06])
         XCTAssertNotNil(archive.range(of: eocdSig))
+    }
+
+    func testCatalogPageCountDoesNotConcatenatePostedTime() throws {
+        let base = URL(string: "https://e-hentai.org/")!
+        let html = """
+        <html><body><div class="itg gltc">
+          <div class="gl1t">
+            <a href="https://e-hentai.org/g/123456/abcdef1234/"><div class="glink">Sample Book</div></a>
+            <div class="gl5t">
+              <div><div class="cs">Doujinshi</div><div id="posted_123456">2026-12-13 22:30</div></div>
+              <div><div class="ir" style="background-position:0px -1px"></div><div>145 pages</div></div>
+            </div>
+          </div>
+        </div></body></html>
+        """
+        let catalog = try HTMLParser.catalog(base: base, html: html)
+        XCTAssertEqual(catalog.galleries.count, 1)
+        XCTAssertEqual(catalog.galleries[0].pages, 145)
+        XCTAssertEqual(catalog.galleries[0].posted, "2026-12-13 22:30")
     }
 }

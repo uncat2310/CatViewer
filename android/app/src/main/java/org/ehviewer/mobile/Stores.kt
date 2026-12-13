@@ -97,6 +97,7 @@ class PreferencesStore(context: Context) {
             metaMinutes = prefs.getInt("metaMinutes", 15).coerceIn(0, 120),
             proxy = prefs.getString("proxy", "").orEmpty(),
             compactCatalog = prefs.getBoolean("compactCatalog", false),
+            continuousScroll = prefs.getBoolean("continuousScroll", true),
             tapZoneFlip = prefs.getBoolean("tapZoneFlip", true),
             volumeKeyFlip = if (version < 2) true else rawVolumeFlip,
             showReaderStatus = prefs.getBoolean("showReaderStatus", true),
@@ -138,6 +139,7 @@ class PreferencesStore(context: Context) {
             putInt("metaMinutes", value.metaMinutes)
             putString("proxy", value.proxy)
             putBoolean("compactCatalog", value.compactCatalog)
+            putBoolean("continuousScroll", value.continuousScroll)
             putBoolean("tapZoneFlip", value.tapZoneFlip)
             putBoolean("volumeKeyFlip", value.volumeKeyFlip)
             putBoolean("showReaderStatus", value.showReaderStatus)

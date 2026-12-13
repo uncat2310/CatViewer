@@ -3,12 +3,14 @@ import SwiftUI
 struct LibraryView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var cloudSearch = ""
     @State private var localSearch = ""
     @State private var visibleLocalCount = 60
     @State private var showClearHistoryConfirm = false
     @State private var managingCloudGallery: Gallery?
+    @State private var cloudScrolledPastTop = false
 
     private var shelf: Shelf { appState.selectedShelf }
     private var cloud: BrowseState { appState.cloudState }
@@ -121,52 +123,106 @@ struct LibraryView: View {
                 .buttonStyle(.borderedProminent)
             }
         } else {
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    // Folder Filter Chips (0-9)
-                    if let folders = cloud.result.value?.folders, !folders.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                folderChip(slot: nil, label: "全部", color: CatTheme.accent)
-                                ForEach(folders) { folder in
-                                    folderChip(
-                                        slot: folder.slot,
-                                        label: folder.label,
-                                        color: CatTheme.favoriteSlotColor(folder.slot)
-                                    )
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        Color.clear.frame(height: 0).id("cloud-top")
+
+                        // Folder Filter Chips (0-9)
+                        if let folders = cloud.result.value?.folders, !folders.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    folderChip(slot: nil, label: "全部", color: CatTheme.accent)
+                                    ForEach(folders) { folder in
+                                        folderChip(
+                                            slot: folder.slot,
+                                            label: folder.label,
+                                            color: CatTheme.favoriteSlotColor(folder.slot)
+                                        )
+                                    }
                                 }
+                                .padding(.vertical, 2)
                             }
-                            .padding(.vertical, 2)
                         }
+
+                        InlineSearchField(
+                            placeholder: "搜索云端收藏",
+                            text: $cloudSearch,
+                            onSubmit: { appState.submitSearch(cloudSearch, isCloud: true) },
+                            onClear: { appState.submitSearch("", isCloud: true) }
+                        )
+
+                        CatalogContentView(
+                            result: cloud.result,
+                            appendingMore: cloud.appendingMore,
+                            appendError: cloud.appendError,
+                            nextLoadingPage: cloud.nextLoadingPage,
+                            errorTitle: "云端收藏加载失败",
+                            errorIcon: "exclamationmark.icloud",
+                            emptyTitle: "暂无云端收藏",
+                            emptyIcon: "star.slash",
+                            emptyDescription: "在画廊详情点击「云端收藏」即可同步至此。",
+                            onRemoveCloudFavorite: { appState.removeCloudFavorite($0) },
+                            onManageCloudFavorite: { managingCloudGallery = $0 },
+                            onItemAppear: { index in
+                                appState.updateVisiblePage(isCloud: true, itemIndex: index)
+                                if index >= 6 && !cloudScrolledPastTop {
+                                    cloudScrolledPastTop = true
+                                } else if index <= 1 && cloudScrolledPastTop {
+                                    cloudScrolledPastTop = false
+                                }
+                            },
+                            onLoadMore: {
+                                appState.appendNextCatalog(isCloud: true)
+                            },
+                            onRetryAppend: {
+                                appState.appendNextCatalog(isCloud: true, retry: true)
+                            },
+                            onRetry: { appState.loadCatalog(cloud.request, fresh: true) }
+                        )
                     }
-
-                    InlineSearchField(
-                        placeholder: "搜索云端收藏",
-                        text: $cloudSearch,
-                        onSubmit: { appState.submitSearch(cloudSearch, isCloud: true) },
-                        onClear: { appState.submitSearch("", isCloud: true) }
-                    )
-
-                    CatalogContentView(
-                        result: cloud.result,
-                        pageIndex: cloud.pageIndex,
-                        errorTitle: "云端收藏加载失败",
-                        errorIcon: "exclamationmark.icloud",
-                        emptyTitle: "暂无云端收藏",
-                        emptyIcon: "star.slash",
-                        emptyDescription: "在画廊详情点击「云端收藏」即可同步至此。",
-                        onRemoveCloudFavorite: { appState.removeCloudFavorite($0) },
-                        onManageCloudFavorite: { managingCloudGallery = $0 },
-                        onRetry: { appState.loadCatalog(cloud.request, fresh: true) },
-                        onMove: { appState.moveCatalog(isCloud: true, direction: $0) },
-                        onJump: { appState.jumpCatalog(isCloud: true, targetPage: $0) }
-                    )
+                    .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
+                    .padding(.vertical, 10)
                 }
-                .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
-                .padding(.vertical, 10)
+                .refreshable {
+                    await appState.refreshCatalog(cloud.request)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let catalog = cloud.result.value, !catalog.galleries.isEmpty {
+                        let continuous = appState.preferences.continuousScroll
+                        FloatingCatalogPager(
+                            catalog: catalog,
+                            activePage: continuous ? cloud.activeVisiblePage : cloud.pageIndex,
+                            continuousScroll: continuous,
+                            busy: cloud.result.busy,
+                            appendingMore: cloud.appendingMore,
+                            showScrollToTop: cloudScrolledPastTop || cloud.activeVisiblePage > 1,
+                            onMove: { appState.moveCatalog(isCloud: true, direction: $0) },
+                            onJump: { appState.jumpCatalog(isCloud: true, targetPage: $0) },
+                            onScrollToTop: {
+                                cloudScrolledPastTop = false
+                                scrollCloudToTop(proxy)
+                            },
+                            onToggleContinuousScroll: { enabled in
+                                appState.updatePreferences { $0.continuousScroll = enabled }
+                            }
+                        )
+                    }
+                }
+                .onChange(of: cloud.scrollResetToken) { _, _ in
+                    cloudScrolledPastTop = false
+                    proxy.scrollTo("cloud-top", anchor: .top)
+                }
             }
-            .refreshable {
-                await appState.refreshCatalog(cloud.request)
+        }
+    }
+
+    private func scrollCloudToTop(_ proxy: ScrollViewProxy) {
+        if reduceMotion {
+            proxy.scrollTo("cloud-top", anchor: .top)
+        } else {
+            withAnimation(.easeOut(duration: 0.24)) {
+                proxy.scrollTo("cloud-top", anchor: .top)
             }
         }
     }

@@ -204,6 +204,7 @@ struct Preferences: Codable, Equatable, Sendable {
     var metaMinutes: Int = 15
     var proxy: String = ""
     var compactCatalog: Bool = false
+    var continuousScroll: Bool = true
     var tapZoneFlip: Bool = true
     var showReaderStatus: Bool = true
     var autoCheckUpdates: Bool = true
@@ -227,6 +228,7 @@ struct Preferences: Codable, Equatable, Sendable {
         metaMinutes = try c.decodeIfPresent(Int.self, forKey: .metaMinutes) ?? d.metaMinutes
         proxy = try c.decodeIfPresent(String.self, forKey: .proxy) ?? d.proxy
         compactCatalog = try c.decodeIfPresent(Bool.self, forKey: .compactCatalog) ?? d.compactCatalog
+        continuousScroll = try c.decodeIfPresent(Bool.self, forKey: .continuousScroll) ?? d.continuousScroll
         tapZoneFlip = try c.decodeIfPresent(Bool.self, forKey: .tapZoneFlip) ?? d.tapZoneFlip
         showReaderStatus = try c.decodeIfPresent(Bool.self, forKey: .showReaderStatus) ?? d.showReaderStatus
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? d.autoCheckUpdates
@@ -408,11 +410,71 @@ struct Catalog: Codable, Hashable, Sendable {
         default: return (nil, currentPage)
         }
     }
+
+    /// Appends unique galleries from `nextCatalog` while keeping base `url`, `first`, and `previous`.
+    func mergingNext(_ nextCatalog: Catalog) -> (catalog: Catalog, added: [Gallery], startIndex: Int) {
+        var seen = Set(galleries.map(\.key))
+        var mergedGalleries = galleries
+        let oldCount = mergedGalleries.count
+        var newlyAdded: [Gallery] = []
+        for gallery in nextCatalog.galleries where seen.insert(gallery.key).inserted {
+            mergedGalleries.append(gallery)
+            newlyAdded.append(gallery)
+        }
+        let merged = Catalog(
+            galleries: mergedGalleries,
+            url: url,
+            first: first,
+            previous: previous,
+            next: nextCatalog.next,
+            last: nextCatalog.last ?? last,
+            folders: folders.isEmpty ? nextCatalog.folders : folders,
+            resultCount: !resultCount.isEmpty ? resultCount : nextCatalog.resultCount
+        )
+        return (merged, newlyAdded, oldCount)
+    }
 }
 
 struct CatalogSnapshot: Codable, Sendable {
     let savedAt: TimeInterval
     let catalog: Catalog
+}
+
+struct PageBoundary: Codable, Hashable, Sendable {
+    let startIndex: Int
+    let page: Int
+}
+
+extension Array where Element == PageBoundary {
+    /// Resolves the page number containing `itemIndex`, falling back to `fallbackPage`.
+    func pageNumber(forItemIndex itemIndex: Int, fallback fallbackPage: Int) -> Int {
+        guard !isEmpty else { return fallbackPage }
+        var resolved = first?.page ?? fallbackPage
+        for boundary in self {
+            if boundary.startIndex <= itemIndex {
+                resolved = boundary.page
+            } else {
+                break
+            }
+        }
+        return resolved
+    }
+
+    /// Adjusts boundary offsets after removing a single item at `removedIndex`.
+    func adjustingForRemoval(at removedIndex: Int) -> [PageBoundary] {
+        guard !isEmpty else { return self }
+        var adjusted: [PageBoundary] = []
+        adjusted.reserveCapacity(count)
+        for boundary in self {
+            let nextStart = boundary.startIndex > removedIndex ? Swift.max(0, boundary.startIndex - 1) : boundary.startIndex
+            if let last = adjusted.last, last.startIndex == nextStart {
+                adjusted[adjusted.count - 1] = PageBoundary(startIndex: nextStart, page: boundary.page)
+            } else {
+                adjusted.append(PageBoundary(startIndex: nextStart, page: boundary.page))
+            }
+        }
+        return adjusted
+    }
 }
 
 struct SpriteRect: Codable, Hashable, Sendable {

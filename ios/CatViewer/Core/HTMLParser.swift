@@ -1,7 +1,8 @@
 import Foundation
 
 enum HTMLParser {
-    private static let pageCountRx = try! NSRegularExpression(pattern: #"([\d,]+)\s+pages?\b"#, options: [.caseInsensitive])
+    private static let pageCountRx = try! NSRegularExpression(pattern: #"(?<![:\d])([\d,]+)\s+pages?\b"#, options: [.caseInsensitive])
+    private static let exactPageCountRx = try! NSRegularExpression(pattern: #"^\s*([\d,]+)\s+pages?\s*$"#, options: [.caseInsensitive])
     private static let cssImageRx = try! NSRegularExpression(pattern: #"url\(\s*['"]?([^'")]+)['"]?\)"#)
     private static let dimensionsRx = try! NSRegularExpression(pattern: #"(width|height):\s*(\d+)px"#)
     private static let coordinatesRx = try! NSRegularExpression(pattern: #"\)\s*(-?\d+)px\s+(-?\d+)px"#)
@@ -67,7 +68,7 @@ enum HTMLParser {
 
             let cover = extractItemCover(item: item, base: base)
             let category = item.first { $0.hasClass("cn") || $0.hasClass("cs") }?.text ?? ""
-            let pages = parsePageCount(item.text)
+            let pages = extractItemPageCount(item: item)
             let rating = parseRating(item.first(class: "ir")?.attr("style") ?? "")
             let posted = item.first { $0.id.hasPrefix("posted_") }?.text ?? ""
 
@@ -595,6 +596,25 @@ enum HTMLParser {
             }
         }
         return nil
+    }
+
+    private static func extractItemPageCount(item: HTMLNode) -> Int {
+        // First search leaf elements whose own text is strictly "<N> pages" so timestamps never contaminate the count.
+        var exactCount = 0
+        _ = item.first { node in
+            guard node.tag == "div" || node.tag == "td" || node.tag == "span" else { return false }
+            let hasElementChild = node.children.contains { $0.tag != "#text" }
+            guard !hasElementChild else { return false }
+            let txt = node.text
+            guard !txt.isEmpty, txt.count <= 24, let raw = firstGroup(exactPageCountRx, in: txt) else { return false }
+            if let value = Int(raw.replacingOccurrences(of: ",", with: "")), value > 0 {
+                exactCount = value
+                return true
+            }
+            return false
+        }
+        if exactCount > 0 { return exactCount }
+        return parsePageCount(item.text)
     }
 
     private static func parsePageCount(_ text: String) -> Int {
