@@ -246,6 +246,25 @@ actor NetworkClient {
         return data
     }
 
+    /// Fallback update check via `github.com/.../releases/latest` redirect (immune to api.github.com 60/hr IP rate limit).
+    func resolveLatestReleaseRedirect(_ url: URL, userAgent: String) async throws -> URL {
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 15
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let (_, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw CatError("无法连接 GitHub 检查更新，请检查网络或代理。")
+        }
+        if (300...399).contains(http.statusCode),
+           let loc = http.value(forHTTPHeaderField: "Location"),
+           let target = URL(string: loc, relativeTo: url)?.absoluteURL {
+            return target
+        }
+        if let finalURL = http.url { return finalURL }
+        throw CatError("GitHub 更新服务返回状态 \(http.statusCode)，请稍后再试。")
+    }
+
     // MARK: - Redirect-Safe Core Request Loop
 
     private func requestData(

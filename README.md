@@ -29,15 +29,15 @@
 
 三端共用统一克制的视觉语言（[`DESIGN.md`](DESIGN.md) 清爽白瓷浅色 / 纯正 OLED 深色、统一猫猫品牌徽章与语义配色）、完整表/里站协议、高速预读缓存与 **GitHub Releases 自动检测更新**。
 
-### 下载使用（三端最新：`v2.1.3`）
+### 下载使用（最新：`v2.1.4`）
 
 前往 [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/latest) 直接下载对应平台成品：
 
 | 平台 | 文件名 | 说明 |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `CatViewer-Desktop_2.1.3_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用；支持跨平台 Release 精准检测与设置内一键原地替换更新，数据自动兼容保留于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
-| **Android (8.0+)** | `CatViewer-Android_2.1.3.apk` | **约 2.1 MB 轻量原生安装包** · 沿用同签名无损覆盖升级；冷启动秒开、6 线程后台离线下载（无任务零驻留）、居中打孔全面屏无缝适配、标签跳转多级返回、书库默认云端收藏与子页记忆及内置 GitHub 自动更新 |
-| **iOS / iPadOS (17.0+)** | `CatViewer-iOS_2.1.3.ipa` | **约 1.8 MB 纯 SwiftUI 通用安装包（iPhone & iPad）** · 零第三方依赖；支持 iPhone 底栏 / iPad 侧边栏自适应、四模式阅读器与外接键盘快捷键、Keychain 加密会话、HTTP/SOCKS5 代理、多线程离线下载与 CBZ/ZIP 导出（支持 Sideloadly / AltStore / SideStore / TrollStore 自签安装） |
+| **Windows (x64)** | `CatViewer-Desktop_2.1.4_x64_portable.exe` | **绿色单文件免安装版** · 下载双击即用；支持跨平台 Release 精准检测与设置内一键原地替换更新，本地收藏与历史升级为 60 条/页分页渲染，数据自动兼容保留于 `%LOCALAPPDATA%\org.ehviewer.desktop\` |
+| **iOS / iPadOS (17.0+)** | `CatViewer-iOS_2.1.4.ipa` | **约 1.9 MB 纯 SwiftUI 通用安装包（iPhone & iPad）** · 零第三方依赖；支持 iPhone 底栏 / iPad 侧边栏自适应、四模式阅读器与外接键盘快捷键、Keychain 加密会话、HTTP/SOCKS5 代理、多线程离线下载、海量本地收藏增量分页与防限流 GitHub 更新检查（支持 Sideloadly / AltStore / SideStore / TrollStore 自签安装） |
+| **Android (8.0+)** | `CatViewer-Android_2.1.3.apk` | **约 2.1 MB 轻量原生安装包** · 位于 [`v2.1.3` Release](https://github.com/uncat2310/CatViewer/releases/tag/v2.1.3)；源码已同步完成 `library_v2.json` 迁移与后台排序优化（待本机签名环境出 `v2.1.4` APK） |
 
 > **系统要求**：Windows 端需 Windows 10 / 11 (x64) 及 WebView2 Runtime（Win11 自带）；Android 端需 Android 8.0 (API 26) 及以上；iOS / iPadOS 端需 iOS / iPadOS 17.0 及以上。
 
@@ -67,11 +67,11 @@
   </tr>
 </table>
 
-### 双端核心特性
+### 三端核心特性
 
 #### Windows 桌面端（CatViewer Desktop）
 - **极速图片与缓存引擎**：Rust 后端自定义 `ehimg://` 协议直连拉流，18 槽位 HTTP/2 缩略图并发预热、分池内存 LRU 缓存、异步磁盘缓存与 7 秒 H@H (`?nl=`) 自动切线重试。
-- **表/里站与云端双轨收藏**：一键复用默认浏览器登录态或内置登录/导入 Cookie，自动探测 `igneous` 通行证；支持 0–9 云端彩色收藏夹、备注同步与离线本地收藏。
+- **表/里站与云端双轨收藏**：一键复用默认浏览器登录态或内置登录/导入 Cookie，自动探测 `igneous` 通行证；支持 0–9 云端彩色收藏夹、备注同步与 60 条/页分页本地收藏/历史（海量收藏零卡顿）。
 - **自动检测更新与原地替换**：启动静默检查 GitHub Releases，支持设置内一键下载校验、原子替换 exe 并自动重启，全程自动继承代理。
 - **多模式阅读器与原图保护**：支持单页、日漫双页（RTL）、双页（LTR）、条漫四种模式；提供标准 / 优先原图 / 严格原图三档画质、实时配额进度条（`home.php`）与官方原包直下（`archiver.php`）。
 - **离线下载与 CBZ/ZIP 导出**：多线程离线断点续传，纯 Rust UTF-8 引擎一键打包 `.zip` / `.cbz`。
@@ -79,10 +79,16 @@
 
 #### Android 移动端（CatViewer Android）
 - **居中打孔全面屏无缝适配**：顶栏背景无缝向上包住打孔状态栏（零色差割线），向下滚动时自动淡出收起并切换顶部柔和渐隐遮罩；阅读器（含条漫模式）开启 `shortEdges / always` 真全面屏延伸，横竖屏均自动避让摄像头挖孔。
-- **冷启动秒开 + 静默刷新（SWR）**：Keystore 解密、书库解析与 DNS 预热全异步移出主线程；画廊列表与详情支持轻量 JSON 快照秒开，封面缓存键统一零闪烁直出，过期内容后台无感刷新。
+- **冷启动秒开 + 静默刷新（SWR）**：Keystore 解密、独立 `library_v2.json` 书库异步解析与 DNS 预热全移出主线程；画廊列表与详情支持轻量 JSON 快照秒开，封面缓存键统一零闪烁直出，过期内容后台无感刷新。
 - **6 线程流水线后台下载（无任务零耗电）**：滑动窗口协程池 + `showkey` 预热 + 直写离线盘消除重复 I/O，显示实时下载速率；仅在存在下载任务时通过系统 WorkManager 按需挂载 `dataSync` 前台进度通知，任务结束即自动销毁零驻留，支持「仅在 Wi-Fi 下离线下载」。
 - **丝滑翻页预读管线**：开箱预设推荐参数（12 页智能预读、1024 MB 缓存、6 线程离线下载、音量键/边缘点击翻页）；详情页并行预热前 4 页、`showpage` 平稳节流、5 路并发预载 + 3 路 GPU 硬件预解码 + 预载失败自动退避补载（彻底杜绝漏页）+ H@H 慢节点快切。
 - **双色主题直通阅读器 & 顺手交互**：清爽白瓷浅色与纯正 OLED 纯黑深色；一屏免滑动 10 夹云端收藏弹窗、对称胶囊底部翻页栏、5×2 分类与语言快捷筛选、内置 GitHub 自动更新、官方原包直下与 CBZ/ZIP 导出。
+
+#### iOS / iPadOS 端（CatViewer iOS & iPadOS）
+- **纯 SwiftUI 零第三方依赖，通用兼容 iPhone & iPad**：无需 CocoaPods / SwiftPM；iPhone 使用原生底部 4 标签 `TabView`，iPadOS 18+ 原生支持 `.sidebarAdaptable` 悬浮顶栏/侧边栏切换（iPadOS 17 自动回退 `NavigationSplitView`），并支持多栏画廊网格、分屏多任务与多级 `NavigationStack` 标签/上传者跳转右滑返回。
+- **纯 Swift 协议引擎与 Keychain 安全会话**：内置纯 Swift HTML5 DOM 解析器、系统 Keychain 加密会话、`WKWebView` 受限域登录与 Cookie 导入、iOS 17 原生 HTTP / SOCKS5 代理（`ProxyConfiguration`）、自动刷新里站 `igneous` 与防 403 限流 GitHub 更新检查。
+- **四模式沉浸阅读器 & iPad 键鼠快捷键**：支持单页、双页日漫（RTL）、双页（LTR）、条漫滚动，支持双指捏合与双击 2.4× 缩放、边缘点击翻页、12 页智能预读与自愈退避补载、单页保存至系统相册/文件，以及 iPad 外接键盘快捷键（`←` / `→` / `Space` / `H` / `R` / `Esc`）。
+- **多线程离线下载 & 海量收藏流畅体验**：滑动窗口多线程离线下载（实时网速 + `NWPathMonitor` 仅 Wi-Fi 开关）、纯 Swift PKZIP `.cbz` / `.zip` 导出与官方原包直下；本地收藏后台异步加载、防抖原子写盘与 60 条/批增量分页，数万条收藏依然丝滑。
 
 ### 桌面端快捷键
 
@@ -147,28 +153,32 @@ xcodebuild build -project CatViewer.xcodeproj -scheme CatViewer -configuration R
 
 All three clients share a restrained Apple-inspired design language ([`DESIGN.md`](DESIGN.md): Porcelain Light / pure OLED Black Dark, unified cat brand emblem, semantic tokens), high-speed prefetching and failover pipelines, full Cloud & Local Favorites, Official Archive downloads, and built-in **GitHub Releases update checks**.
 
-### Download (Latest: `v2.1.3` for Windows, Android & iOS)
+### Download (Latest: `v2.1.4`)
 
 Download from [GitHub Releases](https://github.com/uncat2310/CatViewer/releases/latest):
 
 | Platform | Asset | Notes |
 | :--- | :--- | :--- |
-| **Windows (x64)** | `CatViewer-Desktop_2.1.3_x64_portable.exe` | **Portable single EXE** — zero install, double-click to run; platform-aware in-app auto-update with atomic swap. Preserves existing `%LOCALAPPDATA%\org.ehviewer.desktop\` data seamlessly. |
-| **Android (8.0+)** | `CatViewer-Android_2.1.3.apk` | **~2.1 MB native APK** — in-place upgrade compatible; instant cold-start SWR snapshots, 6-thread pipeline background downloads (zero idle drain), centered punch-hole full-screen UI, multi-step tag-jump back stack, Cloud-first persistent Library tabs, and built-in GitHub auto-update. |
-| **iOS / iPadOS (17.0+)** | `CatViewer-iOS_2.1.3.ipa` | **~1.8 MB pure SwiftUI universal IPA** — zero third-party dependencies; adaptive iPhone tab bar & iPad sidebar-adaptable navigation, 4-mode reader with iPad keyboard shortcuts, Keychain session storage, HTTP/SOCKS5 proxy, multi-threaded offline downloads, and CBZ/ZIP export. |
+| **Windows (x64)** | `CatViewer-Desktop_2.1.4_x64_portable.exe` | **Portable single EXE** — zero install, double-click to run; platform-aware in-app auto-update with atomic swap and 60-item paginated Local Favorites / History. Preserves `%LOCALAPPDATA%\org.ehviewer.desktop\` data seamlessly. |
+| **iOS / iPadOS (17.0+)** | `CatViewer-iOS_2.1.4.ipa` | **~1.9 MB pure SwiftUI universal IPA** — zero third-party dependencies; adaptive iPhone tab bar & iPad sidebar-adaptable navigation, 4-mode reader with iPad keyboard shortcuts, Keychain session storage, HTTP/SOCKS5 proxy, multi-threaded offline downloads, rate-limit-resilient GitHub update checks, and CBZ/ZIP export. |
+| **Android (8.0+)** | `CatViewer-Android_2.1.3.apk` | **~2.1 MB native APK** — available on [`v2.1.3` Release](https://github.com/uncat2310/CatViewer/releases/tag/v2.1.3); source on `main` already includes `library_v2.json` migration and background sorting for 10k+ local favorites. |
 
 ### Highlights
 
 - **CatViewer Desktop (Windows)**:
   - Custom Rust `ehimg://` protocol with 18-slot HTTP/2 thumbnail pre-warmer, split RAM LRU + async disk cache, and 7s H@H (`?nl=`) failover.
   - One-click browser session sync, built-in WebView2 login, and cookie import with automatic `igneous` probing.
-  - Cloud Favorites (0–9 color-coded folders + notes) & offline Local Favorites, Standard / Prefer Original / Strict Original quality modes, live Image Limits meter (`home.php`), Official Archive streaming download (`archiver.php`), and ZIP/CBZ export.
+  - Cloud Favorites (0–9 color-coded folders + notes) & paginated offline Local Favorites / History, Standard / Prefer Original / Strict Original quality modes, live Image Limits meter (`home.php`), Official Archive streaming download (`archiver.php`), and ZIP/CBZ export.
   - Built-in GitHub Releases auto-update check & atomic portable EXE self-replacement.
 - **CatViewer Android (Android 8.0+)**:
   - Seamless centered punch-hole full-screen adaptation (`shortEdges` / `always` cutout mode, unified top header wrapping the status bar with zero color seam, soft top fade scrim on scroll, and full-bleed immersive reader).
   - Instant cold-start UX: off-main-thread Keystore/storage/DNS warmup, fast JSON catalog snapshots with Stale-While-Revalidate background refresh, unified Coil RGB565 cover caching, and anti-flash skeleton cards.
   - 6-thread sliding-window background download engine with live transfer rate, zero-double-write storage, Wi-Fi-only toggle, and on-demand WorkManager `dataSync` foreground notification (zero idle background services).
   - Reliable prefetch pipeline: 12-page smart prefetch, paced `showpage` API calls, automatic self-healing retry for transient prefetch drops, 3-way GPU hardware pre-decode, plus single-screen 10-folder Cloud Favorites sheet, symmetrical pagination capsule, and built-in GitHub auto-update.
+- **CatViewer iOS & iPadOS (iOS 17.0+)**:
+  - 100% pure Swift & SwiftUI with zero third-party dependencies: native bottom `TabView` on iPhone, iPadOS 18+ `.sidebarAdaptable` floating tab bar/sidebar (with iPadOS 17 `NavigationSplitView` fallback), adaptive multi-column cover grids, and native `NavigationStack` multi-step tag/uploader navigation.
+  - Pure-Swift HTML5 DOM parser, Keychain-encrypted session storage, restricted-host `WKWebView` login, native iOS 17 HTTP/SOCKS5 `ProxyConfiguration`, SWR catalog snapshots, `ImageIO` downsampling & sprite cropping, and rate-limit-resilient GitHub release checks.
+  - 4-mode full-bleed reader (Single, Double RTL, Double LTR, Webtoon Scroll) with pinch/double-tap zoom, tap zones, 12-page priority prefetching, iPad hardware keyboard shortcuts (`←`, `→`, `Space`, `H`, `R`, `Esc`), multi-threaded offline downloads with `NWPathMonitor` Wi-Fi gate, and pure-Swift PKZIP `.cbz`/`.zip` export.
 
 ### Build from Source
 
@@ -182,6 +192,10 @@ cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-pro
 # Android Mobile (JDK 17, Android SDK 36)
 cd android
 ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+
+# iOS & iPadOS (macOS + Xcode 16+, zero external packages)
+cd ios
+xcodebuild build -project CatViewer.xcodeproj -scheme CatViewer -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO
 ```
 
 ### License

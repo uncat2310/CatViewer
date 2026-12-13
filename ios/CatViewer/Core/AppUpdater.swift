@@ -44,7 +44,7 @@ struct SemVer: Equatable, Comparable, Sendable {
 
 enum AppUpdater {
     static let currentVersion: String = {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.3"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.4"
     }()
 
     static let releasesAPIURL = URL(string: "https://api.github.com/repos/uncat2310/CatViewer/releases/latest")!
@@ -65,43 +65,64 @@ enum AppUpdater {
     }
 
     static func checkLatestRelease(network: NetworkClient) async throws -> AppUpdateInfo {
-        let data = try await network.fetchGitHubJSON(releasesAPIURL, userAgent: "CatViewer-iOS/\(currentVersion)")
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw CatError("解析更新信息失败。")
-        }
-        var tag = (json["tag_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        while tag.first == "v" || tag.first == "V" { tag.removeFirst() }
-        guard !tag.isEmpty else { throw CatError("未找到有效的版本标签。") }
+        let userAgent = "CatViewer-iOS/\(currentVersion)"
+        do {
+            let data = try await network.fetchGitHubJSON(releasesAPIURL, userAgent: userAgent)
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CatError("解析更新信息失败。")
+            }
+            var tag = (json["tag_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            while tag.first == "v" || tag.first == "V" { tag.removeFirst() }
+            guard !tag.isEmpty else { throw CatError("未找到有效的版本标签。") }
 
-        let releaseURL = (json["html_url"] as? String)
-            .flatMap(URL.init(string:))
-            .flatMap { isAllowedGitHubURL($0) ? $0 : nil } ?? releasesPageURL
+            let releaseURL = (json["html_url"] as? String)
+                .flatMap(URL.init(string:))
+                .flatMap { isAllowedGitHubURL($0) ? $0 : nil } ?? releasesPageURL
 
-        var ipaURL: URL?
-        var ipaSize: Int64 = 0
-        if let assets = json["assets"] as? [[String: Any]] {
-            for asset in assets {
-                let name = (asset["name"] as? String ?? "").lowercased()
-                if name.hasSuffix(".ipa"),
-                   let dlStr = asset["browser_download_url"] as? String,
-                   let dlURL = URL(string: dlStr),
-                   isAllowedGitHubURL(dlURL) {
-                    ipaURL = dlURL
-                    ipaSize = (asset["size"] as? NSNumber)?.int64Value ?? 0
-                    break
+            var ipaURL: URL?
+            var ipaSize: Int64 = 0
+            if let assets = json["assets"] as? [[String: Any]] {
+                for asset in assets {
+                    let name = (asset["name"] as? String ?? "").lowercased()
+                    if name.hasSuffix(".ipa"),
+                       let dlStr = asset["browser_download_url"] as? String,
+                       let dlURL = URL(string: dlStr),
+                       isAllowedGitHubURL(dlURL) {
+                        ipaURL = dlURL
+                        ipaSize = (asset["size"] as? NSNumber)?.int64Value ?? 0
+                        break
+                    }
                 }
             }
-        }
 
-        let notes = (json["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return AppUpdateInfo(
-            currentVersion: currentVersion,
-            latestVersion: tag,
-            hasUpdate: isNewer(current: currentVersion, latest: tag),
-            releaseURL: releaseURL,
-            releaseNotes: notes,
-            ipaDownloadURL: ipaURL,
-            ipaSize: ipaSize
-        )
+            let notes = (json["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return AppUpdateInfo(
+                currentVersion: currentVersion,
+                latestVersion: tag,
+                hasUpdate: isNewer(current: currentVersion, latest: tag),
+                releaseURL: releaseURL,
+                releaseNotes: notes,
+                ipaDownloadURL: ipaURL,
+                ipaSize: ipaSize
+            )
+        } catch {
+            // Fallback to github.com/releases/latest redirect when api.github.com is rate-limited (HTTP 403/429)
+            let redirected = try await network.resolveLatestReleaseRedirect(releasesPageURL, userAgent: userAgent)
+            guard isAllowedGitHubURL(redirected) else { throw error }
+            let parts = redirected.pathComponents.filter { $0 != "/" }
+            guard let tagIdx = parts.firstIndex(of: "tag"), tagIdx + 1 < parts.count else { throw error }
+            var tag = parts[tagIdx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            while tag.first == "v" || tag.first == "V" { tag.removeFirst() }
+            guard SemVer.parse(tag) != nil else { throw error }
+            return AppUpdateInfo(
+                currentVersion: currentVersion,
+                latestVersion: tag,
+                hasUpdate: isNewer(current: currentVersion, latest: tag),
+                releaseURL: redirected,
+                releaseNotes: "",
+                ipaDownloadURL: nil,
+                ipaSize: 0
+            )
+        }
     }
 }
