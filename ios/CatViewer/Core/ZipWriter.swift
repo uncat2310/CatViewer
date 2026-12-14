@@ -34,6 +34,10 @@ enum ZipWriter {
     }
 
     static func write(entries: [EntryInput], to destinationURL: URL) throws {
+        guard entries.count < Int(UInt16.max),
+              entries.allSatisfy({ !$0.filename.isEmpty && $0.filename.utf8.count <= Int(UInt16.max) }) else {
+            throw CatError("文件数量或名称超出标准 ZIP 上限。")
+        }
         let fm = FileManager.default
         if fm.fileExists(atPath: destinationURL.path) {
             try fm.removeItem(at: destinationURL)
@@ -76,6 +80,10 @@ enum ZipWriter {
             records.append(CentralRecord(nameBytes: nameBytes, crc32: crc, size: size, localOffset: localOffset))
         }
 
+        let centralSize = records.reduce(UInt64(0)) { $0 + 46 + UInt64($1.nameBytes.count) }
+        guard offset + centralSize + 22 < UInt64(UInt32.max) else {
+            throw CatError("归档文件超出标准 ZIP 体积上限。")
+        }
         let centralOffset = UInt32(offset)
         var centralData = Data()
         for rec in records {

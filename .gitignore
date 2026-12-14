@@ -35,4 +35,7 @@ ios/DerivedData/
 *.ipa
 *.xcarchive
 
-
+# macOS / Xcode
+macos/**/xcuserdata/
+macos/DerivedData/
+macos/build/

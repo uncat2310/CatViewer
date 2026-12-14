@@ -1,5 +1,8 @@
+import CoreGraphics
 import Foundation
-import UIKit
+#if os(macOS)
+import Darwin
+#endif
 
 /// Cancellation-aware async semaphore for pacing E-Hentai `showpage` JSON API calls.
 actor AsyncGate {
@@ -96,7 +99,7 @@ actor GalleryRepository {
     private var recentReads: [String: Date] = [:]
     private var inflightPages: [String: Task<URL, Error>] = [:]
     private var inflightDetails: [String: Task<GalleryDetail, Error>] = [:]
-    private var inflightSheets: [String: Task<URL, Error>] = [:]
+    private var inflightSheets: [String: Task<CGImage?, Never>] = [:]
     private var lastTrim = Date.distantPast
     private var isTrimming = false
     private let showPageGate = AsyncGate(permits: 6)
@@ -400,11 +403,14 @@ actor GalleryRepository {
                 if size > 0 { return 0 }
             }
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: cached.path), let data = try? Data(contentsOf: cached), !data.isEmpty {
-                try data.write(to: target, options: .atomic)
-                return Int64(data.count)
-            }
-            return nil
+            guard let size = try? cached.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else { return nil }
+            #if os(macOS)
+            // APFS clones share storage until either file changes. Never depend on the cache after promotion.
+            if clonefile(cached.path, target.path, 0) == 0 { return Int64(size) }
+            #endif
+            guard let data = try? Data(contentsOf: cached, options: .mappedIfSafe), !data.isEmpty else { return nil }
+            try data.write(to: target, options: .atomic)
+            return Int64(data.count)
         }.value
         if let bytes = existingOrCopied {
             return bytes
@@ -617,7 +623,7 @@ actor GalleryRepository {
 
     // MARK: - Preview Sprite Thumbnail
 
-    func thumbnailImage(preview: GalleryPreview, session: Session) async -> UIImage? {
+    func thumbnailImage(preview: GalleryPreview, session: Session) async -> PlatformImage? {
         guard !preview.image.isEmpty, let url = URL(string: preview.image) else { return nil }
         guard let sprite = preview.sprite else {
             return await imageCache.loadCover(urlString: preview.image, maxPixelSize: 320, network: network, session: session)
@@ -628,40 +634,29 @@ actor GalleryRepository {
             return hit
         }
 
-        let sheetKey = sha256Hex("sheet|\(preview.image)")
-        let sheetURL = imagesDir.appendingPathComponent("\(sheetKey).image")
+        guard let sheet = await previewSheet(url: url, key: preview.image, session: session),
+              !Task.isCancelled, let cropped = ImageCache.cropSprite(sheet, sprite: sprite) else { return nil }
+        imageCache.storeMemory(cropped, for: memKey)
+        return cropped
+    }
 
-        do {
-            let readySheet: URL
-            if FileManager.default.fileExists(atPath: sheetURL.path) {
-                readySheet = sheetURL
-            } else if let existing = inflightSheets[sheetKey] {
-                readySheet = try await existing.value
-            } else {
-                let task = Task<URL, Error> {
-                    let data = try await self.network.fetchCoverData(url, auth: session)
-                    try await Task.detached(priority: .userInitiated) {
-                        try data.write(to: sheetURL, options: .atomic)
-                    }.value
-                    return sheetURL
-                }
-                inflightSheets[sheetKey] = task
-                defer { inflightSheets.removeValue(forKey: sheetKey) }
-                readySheet = try await task.value
-            }
-            recentReads[readySheet.path] = Date()
-            let cache = imageCache
-            let cropped = await Task.detached(priority: .userInitiated) {
-                cache.cropSprite(sheetURL: readySheet, sheetKey: sheetKey, sprite: sprite)
-            }.value
-            if let cropped {
-                imageCache.storeMemory(cropped, for: memKey)
-                return cropped
-            }
-        } catch {
-            return nil
+    private func previewSheet(url: URL, key: String, session: Session) async -> CGImage? {
+        if let cached = imageCache.spriteSheet(for: key) { return cached }
+        if let pending = inflightSheets[key] { return await pending.value }
+        let path = imagesDir.appendingPathComponent("\(sha256Hex("sheet|\(key)")).image")
+        let task = Task<CGImage?, Never>.detached(priority: .userInitiated) { [network, imageCache] in
+            if let data = try? Data(contentsOf: path, options: .mappedIfSafe),
+               let sheet = imageCache.decodeSheet(data, for: key) { return sheet }
+            guard let data = try? await network.fetchCoverData(url, auth: session),
+                  let sheet = imageCache.decodeSheet(data, for: key) else { return nil }
+            try? data.write(to: path, options: .atomic)
+            return sheet
         }
-        return nil
+        inflightSheets[key] = task
+        defer { inflightSheets[key] = nil }
+        let sheet = await task.value
+        if sheet != nil { recentReads[path.path] = Date() }
+        return sheet
     }
 
     // MARK: - Cloud Favorites, Quota, Official Archive & Export
@@ -781,8 +776,18 @@ actor GalleryRepository {
                 guard let imgExt = imageExtension(at: fileURL) else { throw CatError("第 \(idx) 页损坏，请重新下载。") }
                 entries.append(ZipWriter.EntryInput(filename: String(format: "%05d.%@", idx, imgExt), fileURL: fileURL))
             }
+            #if os(macOS)
+            guard ["cbz", "zip"].contains(ext) else { throw CatError("不支持此导出格式。") }
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(ext)")
+            #else
             let dest = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeFileName(gallery.title)).\(ext)")
-            try ZipWriter.write(entries: entries, to: dest)
+            #endif
+            do {
+                try ZipWriter.write(entries: entries, to: dest)
+            } catch {
+                try? FileManager.default.removeItem(at: dest)
+                throw error
+            }
             return dest
         }
     }

@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import UIKit
 
 /// Pure, bounds-safe spread descriptor for paged reader modes.
 struct ReaderSpread: Identifiable, Equatable, Sendable {
@@ -110,7 +109,7 @@ func shouldAutoRetryPrefetch(errorMessage: String?, attempts: Int, now: Date, ne
 
 struct PageMedia: Equatable {
     let fileURL: URL
-    let image: UIImage
+    let image: PlatformImage
     let aspectRatio: CGFloat
     let revision: Int
 }
@@ -206,17 +205,15 @@ final class ReaderPageWindow {
         visible = nextVisible
         ordered = nextOrder
 
-        // Decouple decoded in-RAM UIImage window (current ± 5) from broader disk prefetch window (up to 12 pages)
-        let ramRadius = max(5, safeStride * 2 + 1)
+        // Keep neighboring spreads for animation, independent of the longer disk prefetch queue.
+        var ramRadius = max(5, safeStride * 2 + 1)
+        #if os(macOS)
+        if self.maxDecodePixels > 2048 { ramRadius = safeStride + 1 }
+        #endif
         let ramLow = max(1, clampedPage - ramRadius)
         let ramHigh = min(total, clampedPage + ramRadius)
-        var nextRAM = Set<Int>()
-        if ramLow <= ramHigh {
-            for p in ramLow...ramHigh {
-                nextRAM.insert(p)
-            }
-        }
-        nextRAM.formUnion(nextVisible)
+        let previousRAM = ramRetained
+        let nextRAM = Set(ramLow...ramHigh).union(nextVisible)
         ramRetained = nextRAM
 
         let keepTasks = Set(nextOrder).union(nextRAM)
@@ -227,10 +224,10 @@ final class ReaderPageWindow {
 
         // Release far-offscreen decoded bitmaps from RAM while keeping PageSlotState box identity intact
         // so mounted SwiftUI / UIPageViewController views never observe a detached stale box.
-        for p in Array(slots.keys) where !ramRetained.contains(p) {
-            if slots[p]?.state.value != nil {
-                slots[p]?.state = LoadState(busy: true)
-            }
+        // Only the previous RAM window can own decoded images. A long book may
+        // have thousands of empty slot boxes, none of which need visiting here.
+        for p in previousRAM where !nextRAM.contains(p) {
+            if let box = slots[p], box.state.value != nil { box.state = LoadState(busy: true) }
         }
 
         for p in visible {
@@ -311,7 +308,9 @@ final class ReaderPageWindow {
             return 1
         }()
         let limit = visibleLoading ? min(baseLimit, 2) : baseLimit
-        let activeBackground = meta.filter { !visible.contains($0.key) && $0.value.task != nil }.count
+        let activeBackground = meta.reduce(into: 0) { count, item in
+            if item.value.task != nil && !visible.contains(item.key) { count += 1 }
+        }
         var available = max(0, limit - activeBackground)
         let now = Date()
         let offscreen = ordered.filter { !visible.contains($0) }
@@ -396,9 +395,9 @@ final class ReaderPageWindow {
                 self.meta[page]?.nextRetryAt = .distantPast
                 self.meta[page]?.diskError = nil
 
-                if decodeToRAM || self.ramRetained.contains(page) {
+                if self.ramRetained.contains(page) {
                     let priority: TaskPriority = isUrgent ? .userInitiated : .utility
-                    let decoded: (UIImage, CGFloat)? = await Task.detached(priority: priority) {
+                    let decoded: (PlatformImage, CGFloat)? = await Task.detached(priority: priority) {
                         guard let img = ImageCache.downsample(fileURL: fileURL, maxPixelSize: decodeMax) else {
                             return nil
                         }
@@ -416,13 +415,13 @@ final class ReaderPageWindow {
                     }
                 }
             } catch {
-                if Task.isCancelled || error.isCancellationError { return }
+                if Task.isCancelled { return }
                 var m = self.meta[page] ?? SlotMeta()
                 let backoff: TimeInterval = m.autoRetries == 0 ? 1.2 : 3.0
                 m.nextRetryAt = Date().addingTimeInterval(backoff)
                 m.diskError = error.userMessage
                 self.meta[page] = m
-                if decodeToRAM || self.ramRetained.contains(page) {
+                if self.ramRetained.contains(page) {
                     let box = self.slot(for: page)
                     box.state = LoadState(value: box.state.value, error: error.userMessage)
                 }

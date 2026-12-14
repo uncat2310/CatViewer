@@ -3,9 +3,13 @@ import Foundation
 enum HTMLParser {
     private static let pageCountRx = try! NSRegularExpression(pattern: #"(?<![:\d])([\d,]+)\s+pages?\b"#, options: [.caseInsensitive])
     private static let exactPageCountRx = try! NSRegularExpression(pattern: #"^\s*([\d,]+)\s+pages?\s*$"#, options: [.caseInsensitive])
-    private static let cssImageRx = try! NSRegularExpression(pattern: #"url\(\s*['"]?([^'")]+)['"]?\)"#)
-    private static let dimensionsRx = try! NSRegularExpression(pattern: #"(width|height):\s*(\d+)px"#)
-    private static let coordinatesRx = try! NSRegularExpression(pattern: #"\)\s*(-?\d+)px\s+(-?\d+)px"#)
+    private static let cssImageRx = try! NSRegularExpression(pattern: #"url\(\s*['"]?([^'")]+)['"]?\s*\)"#, options: [.caseInsensitive])
+    private static let dimensionsRx = try! NSRegularExpression(pattern: #"(?:^|;)\s*(width|height)\s*:\s*([0-9]{1,6})px\b"#, options: [.caseInsensitive])
+    // The gallery uses both "url(...) -200px 0 no-repeat" and "background-position: 0 -160px".
+    private static let coordinatesRx = try! NSRegularExpression(
+        pattern: #"(?:\)|background-position\s*:)\s*(?:no-repeat\s+)?(-?[0-9]{1,6}px|-?0)\s+(-?[0-9]{1,6}px|-?0)(?=[\s;/!]|$)"#,
+        options: [.caseInsensitive]
+    )
     private static let retryRx = try! NSRegularExpression(pattern: #"\bnl\(['"]([^'"]+)['"]\)"#)
     private static let showKeyRx = try! NSRegularExpression(pattern: #"\bshowkey\s*=\s*['"]([0-9a-zA-Z_-]+)['"]"#)
     private static let ratingPosRx = try! NSRegularExpression(pattern: #"(-?\d+)px\s+(-?\d+)px"#)
@@ -15,6 +19,7 @@ enum HTMLParser {
     private static let archiveSizeRx = try! NSRegularExpression(pattern: #"\b[KMGT]i?B\b"#, options: [.caseInsensitive])
     private static let archiveCostRx = try! NSRegularExpression(pattern: #"gp|credits|free"#, options: [.caseInsensitive])
     private static let balanceRx = try! NSRegularExpression(pattern: #"Current funds:\s*[0-9,]+\s*(?:GP|Credits)(?:\s+[0-9,]+\s*Credits)?"#, options: [.caseInsensitive])
+    private static let folderSlotRx = try! NSRegularExpression(pattern: #"[?&]favcat=([0-9])(?=[&#'"\s]|$)"#)
     private static let docLocationRx = try! NSRegularExpression(pattern: #"document\.location\s*=\s*["']([^"']+)["']"#)
 
     private static let trustedImageSuffixes = ["ehgt.org", "hath.network", "ehwiki.org", "e-hentai.org", "exhentai.org"]
@@ -143,6 +148,10 @@ enum HTMLParser {
             let href = anchor.attr("href")
             guard href.contains("favcat"),
                   let resolved = resolve(href, relativeTo: base),
+                  resolved.isCatSite, resolved.host?.lowercased() == baseHost,
+                  resolved.path == "/favorites.php",
+                  !["dfirst", "ufirst", "dprev", "uprev", "dnext", "unext", "dlast", "ulast"].contains(anchor.id),
+                  !["next", "prev", "seek", "jump", "last", "page"].contains(where: { resolved.queryValue(for: $0) != nil }),
                   let slotStr = resolved.queryValue(for: "favcat"),
                   let slot = Int(slotStr),
                   (0...9).contains(slot)
@@ -150,6 +159,15 @@ enum HTMLParser {
             if folderBySlot[slot] == nil {
                 let label = anchor.text.isEmpty ? "收藏夹 \(slot + 1)" : anchor.text
                 folderBySlot[slot] = FavoriteFolder(slot: slot, label: label)
+            }
+        }
+        // Some layouts render the folders as clickable blocks instead of links.
+        if base.path == "/favorites.php" {
+            for row in doc.all(class: "fp") {
+                guard let raw = firstGroup(folderSlotRx, in: row.attr("onclick")),
+                      let slot = Int(raw), folderBySlot[slot] == nil else { continue }
+                let name = row.all(tag: "div").last?.text ?? ""
+                folderBySlot[slot] = FavoriteFolder(slot: slot, label: name.isEmpty ? "收藏夹 \(slot + 1)" : name)
             }
         }
         let folders = folderBySlot.values.sorted { $0.slot < $1.slot }
@@ -313,7 +331,7 @@ enum HTMLParser {
         if let err = json["error"] as? String, !err.isEmpty {
             let lower = err.lowercased()
             if lower.contains("509") || lower.contains("limit") || lower.contains("quota") {
-                throw CatError("图片配额已用完，请等待恢复。")
+                throw CatError.quota
             }
             throw CatError("站点暂时无法按页加载。")
         }
@@ -332,7 +350,7 @@ enum HTMLParser {
         }
         let fileName = imageURL.lastPathComponent.lowercased()
         if fileName == "509.gif" || fileName == "509s.gif" {
-            throw CatError("图片配额已用完，请等待恢复。")
+            throw CatError.quota
         }
         let original = doc.first { $0.tag == "a" && $0.attr("href").contains("fullimg") }
             .flatMap { resolve($0.attr("href"), relativeTo: base) }
@@ -386,6 +404,7 @@ enum HTMLParser {
             )
         }
 
+        if let error = accessFailure(doc: doc, privateSite: false) { throw error }
         let cleaned = sectionText.replacingOccurrences(of: "Image Limits", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleaned.isEmpty && !lower.contains("log in") && !lower.contains("logged in") {
             return ImageQuota(mode: "ip_unrestricted", used: 0, limit: 0, resetCost: 0, summary: String(cleaned.prefix(120)))
@@ -427,10 +446,7 @@ enum HTMLParser {
         }
 
         if folders.isEmpty {
-            let text = doc.text.lowercased()
-            if text.contains("requires you to log on") || text.contains("must be logged in") {
-                throw CatError("站点要求登录，请在设置中检查当前账号。")
-            }
+            if let error = accessFailure(doc: doc, privateSite: false) { throw error }
             throw CatError("站点没有返回可识别的云端收藏夹，请稍后重试。")
         }
 
@@ -502,18 +518,32 @@ enum HTMLParser {
 
     // MARK: - Error Classification
 
-    static func pageFailure(base: URL, doc: HTMLNode, fallback: String) -> CatError {
+    /// Only classify an error page. A normal gallery can contain "Log In" navigation or user comments.
+    static func accessFailure(doc: HTMLNode, privateSite: Bool) -> CatError? {
         let text = doc.text.lowercased()
+        if doc.byId("challenge-form") != nil || doc.byId("challenge-stage") != nil ||
+            text.contains("verify you are human") || text.contains("performing security verification") ||
+            text.contains("正在进行安全验证") || doc.first(tag: "title")?.text.lowercased().hasPrefix("just a moment") == true {
+            return .challenge
+        }
         if text.contains("temporarily banned") {
             return CatError("当前网络暂时受到站点限制，请稍后重试。")
         }
         if text.contains("bandwidth exceeded") {
-            return CatError("图片配额已用完，请等待恢复。")
+            return .quota
         }
-        if text.contains("log in") || text.contains("logged in") {
-            return CatError("站点要求登录。请到设置检查会话。")
+        if text.contains("requires you to log on") || text.contains("must be logged in") ||
+            text.contains("you must log in") || text.contains("please log in to") ||
+            doc.first(where: { $0.tag == "input" && $0.attr("type").lowercased() == "password" }) != nil {
+            return privateSite ? .privateDenied : .loginRequired
         }
-        if text.isEmpty && base.host?.lowercased() == Site.private.host {
+        return nil
+    }
+
+    static func pageFailure(base: URL, doc: HTMLNode, fallback: String) -> CatError {
+        let privateSite = base.host?.lowercased() == Site.private.host
+        if let error = accessFailure(doc: doc, privateSite: privateSite) { return error }
+        if privateSite && doc.text.isEmpty {
             return CatError("里站返回空白。请检查账号权限和里站通行证。")
         }
         return CatError(fallback)
@@ -550,39 +580,39 @@ enum HTMLParser {
             let pair = parts[2].split(separator: "-", maxSplits: 1)
             guard pair.count == 2, String(pair[0]) == gid, let page = Int(pair[1]), page > 0 else { continue }
 
-            let styles = [
-                anchor.first(where: { $0.attr("style").contains("url(") })?.attr("style"),
-                anchor.attr("style"),
-                anchor.parent?.attr("style")
-            ].compactMap { $0 }
-            let style = styles.first { $0.contains("url(") } ?? ""
-
-            let image: String
+            func hasImage(_ node: HTMLNode) -> Bool {
+                node.attr("style").range(of: "url(", options: .caseInsensitive) != nil
+            }
+            let styled = anchor.first(where: hasImage) ?? (hasImage(anchor) ? anchor : anchor.parent)
+            let style = styled?.attr("style") ?? ""
+            var image = ""
+            var sprite: SpriteRect?
             if let rawCSS = firstGroup(cssImageRx, in: style), let safe = safeImage(base: base, value: rawCSS) {
                 image = safe
+                sprite = previewRect(style)
             } else if let img = anchor.first(tag: "img"), let safe = extractImageURL(base: base, element: img) {
                 image = safe
-            } else {
-                image = ""
-            }
-
-            var dims: [String: Int] = [:]
-            let nsStyle = style as NSString
-            for m in dimensionsRx.matches(in: style, range: NSRange(location: 0, length: nsStyle.length)) {
-                if m.numberOfRanges >= 3, let val = Int(nsStyle.substring(with: m.range(at: 2))) {
-                    dims[nsStyle.substring(with: m.range(at: 1))] = val
-                }
-            }
-            var sprite: SpriteRect?
-            if let xy = firstMatch(coordinatesRx, in: style), xy.numberOfRanges >= 3,
-               let x = Int(nsStyle.substring(with: xy.range(at: 1))),
-               let y = Int(nsStyle.substring(with: xy.range(at: 2))),
-               let w = dims["width"], let h = dims["height"] {
-                sprite = SpriteRect(x: -x, y: -y, width: w, height: h)
             }
             result[page] = GalleryPreview(page: page, url: link, image: image, sprite: sprite)
         }
         return result
+    }
+
+    private static func previewRect(_ style: String) -> SpriteRect? {
+        guard let xy = firstMatch(coordinatesRx, in: style) else { return nil }
+        let css = style as NSString
+        func offset(_ index: Int) -> Int? {
+            let token = css.substring(with: xy.range(at: index))
+            return Int(token.count > 2 ? String(token.dropLast(2)) : token)
+        }
+        guard let x = offset(1), let y = offset(2), x <= 0, y <= 0 else { return nil }
+        var width = 0, height = 0
+        for m in dimensionsRx.matches(in: style, range: NSRange(location: 0, length: css.length)) {
+            guard let length = Int(css.substring(with: m.range(at: 2))) else { continue }
+            if css.substring(with: m.range(at: 1)).lowercased() == "width" { width = length } else { height = length }
+        }
+        guard width > 0, height > 0 else { return nil }
+        return SpriteRect(x: -x, y: -y, width: width, height: height)
     }
 
     private static func extractItemCover(item: HTMLNode, base: URL) -> String {

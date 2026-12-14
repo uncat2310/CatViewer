@@ -1,6 +1,20 @@
 import Foundation
 import ImageIO
+#if os(macOS)
+import AppKit
+typealias PlatformImage = NSImage
+#else
 import UIKit
+typealias PlatformImage = UIImage
+#endif
+
+private func makePlatformImage(_ cg: CGImage) -> PlatformImage {
+    #if os(macOS)
+    return NSImage(cgImage: cg, size: .zero)
+    #else
+    return UIImage(cgImage: cg)
+    #endif
+}
 
 func directoryBytes(_ dir: URL) -> Int64 {
     guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
@@ -14,13 +28,17 @@ func directoryBytes(_ dir: URL) -> Int64 {
 
 /// High-performance two-tier image cache (RAM NSCache + Disk) with CGImageSource hardware downsampling.
 final class ImageCache: @unchecked Sendable {
+    #if os(macOS)
+    private static let coverSizeTiers: [Int] = [128, 160, 224, 520]
+    #else
     private static let coverSizeTiers: [Int] = [520, 560, 640]
+    #endif
 
     let coverDirectory: URL
-    private let memory = NSCache<NSString, UIImage>()
+    private let memory = NSCache<NSString, PlatformImage>()
     private let spriteSheets = NSCache<NSString, CGImage>()
     private let inflightLock = NSLock()
-    private var inflightCovers: [String: Task<UIImage?, Never>] = [:]
+    private var inflightCovers: [String: Task<PlatformImage?, Never>] = [:]
     private var inflightData: [String: Task<Data?, Never>] = [:]
 
     init() {
@@ -33,11 +51,11 @@ final class ImageCache: @unchecked Sendable {
         spriteSheets.totalCostLimit = 32 * 1024 * 1024
     }
 
-    func memoryImage(for key: String) -> UIImage? {
+    func memoryImage(for key: String) -> PlatformImage? {
         memory.object(forKey: key as NSString)
     }
 
-    func cachedCover(urlString: String, maxPixelSize: CGFloat) -> UIImage? {
+    func cachedCover(urlString: String, maxPixelSize: CGFloat) -> PlatformImage? {
         guard !urlString.isEmpty else { return nil }
         let target = Int(maxPixelSize)
         if let exact = memoryImage(for: "cover:\(urlString):\(target)") {
@@ -51,8 +69,12 @@ final class ImageCache: @unchecked Sendable {
         return nil
     }
 
-    func storeMemory(_ image: UIImage, for key: String) {
+    func storeMemory(_ image: PlatformImage, for key: String) {
+        #if os(macOS)
+        let cost = Int(image.size.width * image.size.height * 4)
+        #else
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        #endif
         memory.setObject(image, forKey: key as NSString, cost: max(cost, 1))
     }
 
@@ -79,7 +101,7 @@ final class ImageCache: @unchecked Sendable {
         network: NetworkClient,
         session: Session,
         priority: TaskPriority = .userInitiated
-    ) async -> UIImage? {
+    ) async -> PlatformImage? {
         guard !urlString.isEmpty, let url = URL(string: urlString) else { return nil }
         if let hit = cachedCover(urlString: urlString, maxPixelSize: maxPixelSize) {
             return hit
@@ -90,7 +112,7 @@ final class ImageCache: @unchecked Sendable {
         // Prewarming and visible cells share disk reads and ImageIO work at the same resolution.
         let task = inflightLock.withLock {
             if let pending = inflightCovers[memKey] { return pending }
-            let created = Task<UIImage?, Never>.detached(priority: priority) { [self] in
+            let created = Task<PlatformImage?, Never>.detached(priority: priority) { [self] in
                 defer { _ = inflightLock.withLock { inflightCovers.removeValue(forKey: memKey) } }
                 if let hit = cachedCover(urlString: urlString, maxPixelSize: maxPixelSize) { return hit }
                 return await decodeCover(
@@ -107,7 +129,7 @@ final class ImageCache: @unchecked Sendable {
     private func decodeCover(
         _ url: URL, urlString: String, key memKey: String, maxPixelSize: CGFloat,
         network: NetworkClient, session: Session, priority: TaskPriority
-    ) async -> UIImage? {
+    ) async -> PlatformImage? {
         let diskURL = coverDirectory.appendingPathComponent("\(sha256Hex(urlString)).img")
         if FileManager.default.fileExists(atPath: diskURL.path),
             let hit = Self.downsample(fileURL: diskURL, maxPixelSize: maxPixelSize)
@@ -172,7 +194,7 @@ final class ImageCache: @unchecked Sendable {
 
     // MARK: - ImageIO Decoding & Sprite Cropping
 
-    static func downsample(fileURL: URL, maxPixelSize: CGFloat) -> UIImage? {
+    static func downsample(fileURL: URL, maxPixelSize: CGFloat) -> PlatformImage? {
         let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, opts as CFDictionary) else {
             return nil
@@ -180,7 +202,7 @@ final class ImageCache: @unchecked Sendable {
         return decode(source: source, maxPixelSize: maxPixelSize)
     }
 
-    static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
+    static func downsample(data: Data, maxPixelSize: CGFloat) -> PlatformImage? {
         let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(data as CFData, opts as CFDictionary) else {
             return nil
@@ -188,28 +210,32 @@ final class ImageCache: @unchecked Sendable {
         return decode(source: source, maxPixelSize: maxPixelSize)
     }
 
-    func cropSprite(sheetURL: URL, sheetKey: String, sprite: SpriteRect) -> UIImage? {
-        guard sprite.width > 0, sprite.height > 0 else { return nil }
-        let cacheKey = sheetKey as NSString
-        let full: CGImage
-        if let cached = spriteSheets.object(forKey: cacheKey) {
-            full = cached
-        } else {
-            let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
-            guard let source = CGImageSourceCreateWithURL(sheetURL as CFURL, opts as CFDictionary),
-                  let decoded = CGImageSourceCreateImageAtIndex(source, 0, opts as CFDictionary)
-            else { return nil }
-            let cost = max(1, decoded.bytesPerRow * decoded.height)
-            spriteSheets.setObject(decoded, forKey: cacheKey, cost: cost)
-            full = decoded
-        }
-        let rect = CGRect(x: sprite.x, y: sprite.y, width: sprite.width, height: sprite.height)
-        let bounds = CGRect(x: 0, y: 0, width: full.width, height: full.height)
-        guard bounds.contains(rect), let cropped = full.cropping(to: rect) else { return nil }
-        return UIImage(cgImage: cropped)
+    func spriteSheet(for image: String) -> CGImage? {
+        spriteSheets.object(forKey: image as NSString)
     }
 
-    private static func decode(source: CGImageSource, maxPixelSize: CGFloat) -> UIImage? {
+    /// Decode one sheet eagerly on a background task so all tiles share its pixel buffer.
+    func decodeSheet(_ data: Data, for image: String) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0, w <= 16_777_216 / h,
+              let sheet = CGImageSourceCreateImageAtIndex(
+                source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { return nil }
+        spriteSheets.setObject(sheet, forKey: image as NSString, cost: sheet.bytesPerRow * sheet.height)
+        return sheet
+    }
+
+    static func cropSprite(_ sheet: CGImage, sprite: SpriteRect) -> PlatformImage? {
+        guard sprite.width > 0, sprite.height > 0, sprite.x >= 0, sprite.y >= 0,
+              sprite.x <= sheet.width - sprite.width, sprite.y <= sheet.height - sprite.height
+        else { return nil }
+        let rect = CGRect(x: sprite.x, y: sprite.y, width: sprite.width, height: sprite.height)
+        return sheet.cropping(to: rect).map(makePlatformImage)
+    }
+
+    private static func decode(source: CGImageSource, maxPixelSize: CGFloat) -> PlatformImage? {
         let clamped = max(64, maxPixelSize)
         let thumbOpts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -218,10 +244,10 @@ final class ImageCache: @unchecked Sendable {
             kCGImageSourceThumbnailMaxPixelSize: Int(clamped)
         ]
         if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) {
-            return UIImage(cgImage: cg)
+            return makePlatformImage(cg)
         }
         if let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-            return UIImage(cgImage: cg)
+            return makePlatformImage(cg)
         }
         return nil
     }

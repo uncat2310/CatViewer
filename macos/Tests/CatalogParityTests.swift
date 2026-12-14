@@ -1,0 +1,464 @@
+import SwiftUI
+import XCTest
+
+@testable import CatViewer
+
+final class CatalogParityTests: XCTestCase {
+    private let base = CatalogRequest(site: .private, channel: .cloud, folder: 2, sortByPosted: true).url()
+
+    private func url(_ page: Int) -> URL {
+        page == 1 ? base : base.settingQueryItem(name: "next", value: "\(page)")
+    }
+
+    private func gallery(_ id: Int) -> Gallery {
+        Gallery(
+            url: "https://exhentai.org/g/\(id)/123456789a/", title: "Book \(id)", category: "Manga",
+            language: "Japanese")
+    }
+
+    private func page(_ index: Int, ids: [Int], next: Int?) -> Catalog {
+        Catalog(
+            galleries: ids.map(gallery), url: url(index), first: nil, previous: index == 1 ? nil : url(index - 1),
+            next: next.map(url), last: nil, folders: [FavoriteFolder(slot: 2, label: "样例")], resultCount: "")
+    }
+
+    func testCatalogRequiresLoginOnlyForAccountChannelsAndPrivateSites() {
+        for channel in Channel.allCases {
+            let personal = channel == .cloud || channel == .watched
+            XCTAssertEqual(channel.requiresAccount, personal)
+            XCTAssertEqual(CatalogRequest(site: .public, channel: channel).requiresAccount, personal)
+            XCTAssertTrue(CatalogRequest(site: .private, channel: channel).requiresAccount)
+        }
+    }
+
+    func testCatalogDistinguishesPrivateFailureFromExpiredLogin() {
+        let expired = CatError.loginRequired
+        let privateOnly = CatalogFailure(expired, site: .private, publicVerified: true)
+        XCTAssertEqual(privateOnly.issue, .privateDenied)
+        XCTAssertFalse(privateOnly.message.contains("重新登录"))
+        XCTAssertEqual(CatalogFailure(expired, site: .public, publicVerified: true).issue, .loginRequired)
+        XCTAssertEqual(CatalogFailure(expired, site: .private, publicVerified: false).issue, .loginRequired)
+        XCTAssertEqual(CatalogFailure(URLError(.timedOut), site: .private, publicVerified: true).issue, .network)
+        XCTAssertEqual(CatalogFailure(CatError.challenge, site: .public, publicVerified: true).issue, .challenge)
+        XCTAssertEqual(CatalogFailure(CatError.quota, site: .private, publicVerified: true).issue, .quota)
+    }
+
+    @MainActor
+    func testGuestAccountRowOpensLoginExceptForSettingsButton() async throws {
+        var logins = 0
+        var settings = 0
+        let row = AccountButton(connected: false, settings: { settings += 1 }, action: { logins += 1 })
+        let host = NSHostingView(rootView: row.frame(width: 168, height: 44))
+        let window = NSPanel(
+            contentRect: NSRect(x: -3000, y: 0, width: 168, height: 44),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(180))
+        for (index, x) in [16, 48, 114, 150].enumerated() {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(
+                    NSEvent.mouseEvent(
+                        with: type, location: NSPoint(x: CGFloat(x), y: 22), modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: index, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+                NSApp.postEvent(event, atStart: false)
+            }
+            try await Task.sleep(for: .milliseconds(120))
+            XCTAssertEqual(logins, min(index + 1, 3))
+            XCTAssertEqual(settings, index == 3 ? 1 : 0)
+        }
+    }
+
+    func testPrivateCloudKeepsFolderAndSortAcrossNavigation() throws {
+        let html = """
+            <div class="fp" onclick="location.href='favorites.php?favcat=2'"><div>7</div><div>样例</div></div>
+            <table class="itg"><tr><td><a href="/g/1/123456789a/">Example</a></td></tr></table>
+            <a id="dnext" href="/favorites.php?favcat=2&amp;next=1234">Next</a>
+            """
+        let first = try HTMLParser.catalog(base: base, html: html)
+        XCTAssertEqual(first.folders, [FavoriteFolder(slot: 2, label: "样例")])
+        let cursor = try XCTUnwrap(first.next)
+        XCTAssertEqual(cursor.host, Site.private.host)
+        XCTAssertEqual(cursor.queryValue(for: "favcat"), "2")
+        XCTAssertEqual(cursor.queryValue(for: "inline_set"), "fs_p")
+        XCTAssertEqual(cursor.queryValue(for: "next"), "1234")
+    }
+
+    func testContinuousCatalogRejectsStaleResponsesAndLoops() {
+        var state = CatalogPages()
+        state.show(page(1, ids: [1, 2], next: 2), page: 1)
+        XCTAssertFalse(state.append(page(3, ids: [4], next: 4)))
+        XCTAssertTrue(state.append(page(2, ids: [2, 3], next: 3)))
+        XCTAssertTrue(state.append(page(3, ids: [4], next: 4)))
+        XCTAssertTrue(state.append(page(4, ids: [5], next: 2)))
+        XCTAssertNil(state.next)
+        XCTAssertEqual(state.catalog?.galleries.map(\.gid), ["1", "2", "3", "4", "5"])
+        XCTAssertEqual(state.page(at: 2), 2)
+        XCTAssertEqual(state.page(at: 4), 4)
+        XCTAssertEqual(state.known[3], url(3))
+    }
+
+    func testAppendIndexTracksRemovalReloadAndDuplicateOnlyPages() {
+        var state = CatalogPages()
+        state.show(page(1, ids: [1, 2], next: 2), page: 1)
+        XCTAssertTrue(state.append(page(2, ids: [2, 1], next: 3)))
+        XCTAssertEqual(state.boundaries.count, 1)
+        XCTAssertTrue(state.remove(gallery(1), from: 2, newSlot: nil))
+        XCTAssertTrue(state.append(page(3, ids: [1, 1, 2, 3], next: 4)))
+        XCTAssertEqual(state.catalog?.galleries.map(\.gid), ["2", "1", "3"])
+        XCTAssertEqual(state.page(at: 1), 3)
+        state.show(page(1, ids: [3], next: 2), page: 1)
+        XCTAssertTrue(state.append(page(2, ids: [3, 1], next: nil)))
+        XCTAssertEqual(state.catalog?.galleries.map(\.gid), ["3", "1"])
+    }
+
+    func testPagerKeepsVisitedRangeAfterReturningToFirstPage() {
+        var state = CatalogPages()
+        let first = page(1, ids: [1], next: 2)
+        state.show(first, page: 1)
+        XCTAssertEqual(state.scrubLimit, 2)
+        for number in 2...5 {
+            XCTAssertTrue(state.append(page(number, ids: [number], next: number + 1)))
+        }
+        XCTAssertEqual(state.scrubLimit, 6)
+        state.show(first, page: 1)
+        XCTAssertEqual(state.scrubLimit, 5)
+    }
+
+    func testMovingFavoriteAdjustsIndicesAndKeepsOtherLoadedPages() {
+        var state = CatalogPages()
+        state.show(page(1, ids: [1, 2], next: 2), page: 1)
+        state.append(page(2, ids: [3], next: 3))
+        XCTAssertFalse(state.remove(gallery(1), from: nil, newSlot: 3))
+        XCTAssertFalse(state.remove(gallery(1), from: 2, newSlot: 2))
+        XCTAssertTrue(state.remove(gallery(1), from: 2, newSlot: 7))
+        XCTAssertEqual(state.page(at: 1), 2)
+        XCTAssertTrue(state.remove(gallery(3), from: 2, newSlot: nil))
+        XCTAssertEqual(state.next, url(3))
+        XCTAssertTrue(state.append(page(3, ids: [4], next: nil)))
+        XCTAssertEqual(state.page(at: 1), 3)
+        XCTAssertEqual(state.catalog?.galleries.map(\.gid), ["2", "4"])
+    }
+
+    func testJumpResolvesOnlyMissingCursorsAndBoundsWork() async throws {
+        var state = CatalogPages()
+        state.show(page(4, ids: [9], next: 5), page: 4)
+        var calls: [URL] = []
+        let path = try await state.resolve(target: 6, base: base) { cursor in
+            calls.append(cursor)
+            let index = try XCTUnwrap(Int(cursor.queryValue(for: "next") ?? ""))
+            return self.page(index, ids: [index], next: index + 1)
+        }
+        XCTAssertEqual(calls, [url(4), url(5), url(6)])
+        XCTAssertEqual(path.0.url, url(6))
+        XCTAssertEqual(path.1[5], url(5))
+        do {
+            _ = try await state.resolve(target: 30, base: base) { _ in
+                XCTFail("Must reject a distant jump before issuing requests")
+                return self.page(1, ids: [], next: nil)
+            }
+            XCTFail("Jump unexpectedly accepted")
+        } catch {
+            XCTAssertTrue(error.userMessage.contains("太远"))
+        }
+    }
+
+    func testLocalSearchAndResetPreserveTextQuery() {
+        let item = gallery(4)
+        XCTAssertTrue(item.matchesLibrarySearch(" book "))
+        XCTAssertTrue(item.matchesLibrarySearch("漫画"))
+        XCTAssertTrue(item.matchesLibrarySearch("日语"))
+        XCTAssertFalse(item.matchesLibrarySearch("English"))
+        var request = CatalogRequest(site: .private, channel: .watched, query: "tag language:chinese", exclude: 2)
+        XCTAssertTrue(request.hasFilters)
+        request.resetFilters()
+        XCTAssertEqual(request, CatalogRequest(site: .private, channel: .watched, query: "tag"))
+    }
+
+    func testPrivateRankingRemapsOnlyContentAndPreservesPublicCursors() throws {
+        let base = CatalogRequest(site: .private, channel: .top).url()
+        let next = base.settingQueryItem(name: "p", value: "1")
+        func ranking(_ url: URL, ids: [Int], next: URL?) -> Catalog {
+            Catalog(
+                galleries: ids.map { self.gallery($0).forRanking(on: .public) },
+                url: url, first: nil, previous: nil, next: next, last: nil, folders: [], resultCount: "3")
+        }
+        let first = ranking(base, ids: [1, 2], next: next)
+        var state = CatalogPages()
+        state.show(first, page: 1, site: .private)
+        XCTAssertEqual(state.next?.host, Site.public.host)
+        XCTAssertEqual(state.catalog?.galleries.first?.key, gallery(1).key)
+        XCTAssertTrue(state.append(ranking(next, ids: [2, 3], next: nil)))
+        XCTAssertEqual(state.catalog?.galleries.map(\.key), [1, 2, 3].map { self.gallery($0).key })
+        state.show(first, page: 1, site: .public)
+        XCTAssertEqual(state.catalog?.galleries, first.galleries)
+    }
+
+    @MainActor
+    func testDownloadRowOpensFromIconTextAndEmptySpace() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = MacModel()
+        let host = NSHostingView(rootView: CatalogView().environment(model).defaultAppStorage(defaults))
+        let window = NSPanel(
+            contentRect: NSRect(x: -3000, y: 0, width: 1100, height: 600),
+            styleMask: [.titled, .nonactivatingPanel, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        window.makeKey()
+        defer { window.close() }
+        func tables(_ view: NSView) -> [NSTableView] {
+            if let table = view as? NSTableView { return [table] }
+            return view.subviews.flatMap { tables($0) }
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        let sidebar = try XCTUnwrap(tables(host).first(where: { $0.numberOfRows > 5 }))
+        // A selection change alone used to leave the old content visible. Assert
+        // both the window title and the presence of the destination's own list.
+        let clicks = [
+            (3, 0.4, "本地收藏"), (5, 0.15, "下载"), (1, 0.5, "阅读历史"),
+            (5, 0.30, "下载"), (2, 0.50, "最近打开"), (5, 0.85, "下载"),
+        ]
+        for (row, fraction, title) in clicks {
+            let rect = sidebar.rect(ofRow: row)
+            let point = sidebar.convert(NSPoint(x: rect.minX + fraction * rect.width, y: rect.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(
+                    NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: row, clickCount: 1,
+                        pressure: type == .leftMouseDown ? 1 : 0))
+                NSApp.postEvent(event, atStart: false)
+            }
+            try await Task.sleep(for: .milliseconds(220))
+            XCTAssertEqual(sidebar.selectedRow, row)
+            XCTAssertEqual(window.title, title)
+            if title == "下载" { XCTAssertTrue(tables(host).contains { $0 !== sidebar }) }
+        }
+    }
+
+}
+
+extension CatalogParityTests {
+    @MainActor
+    private func hostControl(_ view: some View) async throws -> NSPanel {
+        let window = NSPanel(
+            contentRect: NSRect(x: -2900, y: 10, width: 280, height: 56),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view.frame(width: 280, height: 56))
+        window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(180))
+        return window
+    }
+
+    @MainActor
+    private func mouse(_ panel: NSPanel, _ type: NSEvent.EventType, _ x: CGFloat, y: CGFloat = 28) async throws {
+        let event = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: y),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 10, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+        NSApp.postEvent(event, atStart: false)
+        try await Task.sleep(for: .milliseconds(65))
+    }
+
+    @MainActor
+    func testCatalogWindowUsesNativeNavigationControls() async throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Requires the Liquid Glass toolbar") }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let original = NSApp.appearance
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            NSApp.appearance = original
+        }
+        let model = MacModel(defaults: PreferencesStore(defaults: defaults))
+        let panel = NSPanel(
+            contentRect: NSRect(x: -3000, y: 50, width: 1020, height: 600),
+            styleMask: [.nonactivatingPanel, .titled, .closable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.toolbar = NSToolbar(identifier: "CatalogTest")
+        panel.contentViewController = NSHostingController(
+            rootView: CatalogView().environment(model).defaultAppStorage(defaults))
+        panel.setContentSize(NSSize(width: 1020, height: 600))
+        panel.orderBack(nil)
+        defer { panel.close() }
+        try await Task.sleep(for: .milliseconds(380))
+
+        func descendants<T: NSView>(_ view: NSView, of type: T.Type) -> [T] {
+            if let match = view as? T { return [match] }
+            return view.subviews.flatMap { descendants($0, of: type) }
+        }
+        let content = try XCTUnwrap(panel.contentView)
+        let root = try XCTUnwrap(content.superview)
+        func navigationControl(_ labels: [String], selected: Int) throws -> CGRect {
+            let control = try XCTUnwrap(
+                descendants(root, of: NSSegmentedControl.self).first { segment in
+                    (0..<segment.segmentCount).map { segment.label(forSegment: $0) } == labels
+                        && !segment.isHiddenOrHasHiddenAncestor
+                })
+            let rect = control.convert(control.bounds, to: nil)
+            if rect.minY < panel.contentLayoutRect.maxY {
+                XCTAssertEqual(labels, Site.allCases.map(\.label))
+                #if compiler(>=6.4)
+                    if #available(macOS 27, *) { XCTAssertEqual(control.role, .tabs) }
+                #endif
+            }
+            XCTAssertEqual(control.selectedSegment, selected)
+            XCTAssertEqual(control.trackingMode, .selectOne)
+            return rect
+        }
+        let sites = try navigationControl(Site.allCases.map(\.label), selected: 0)
+        func drag(_ rect: CGRect, from start: CGFloat, to end: CGFloat) async throws {
+            try await mouse(panel, .leftMouseDown, rect.minX + rect.width * start, y: rect.midY)
+            for step in 1...8 {
+                let position = start + (end - start) * CGFloat(step) / 8
+                try await mouse(panel, .leftMouseDragged, rect.minX + rect.width * position, y: rect.midY)
+            }
+            try await mouse(panel, .leftMouseUp, rect.minX + rect.width * end, y: rect.midY)
+        }
+        // Signed out on the private site, ranking changes stay offline.
+        try await drag(sites, from: 0.25, to: 0.75)
+        guard model.preferences.site == .private else { return XCTFail("Site drag did not commit") }
+        let sidebar = try XCTUnwrap(descendants(content, of: NSTableView.self).first { $0.numberOfRows > 5 })
+        let row = sidebar.rect(ofRow: sidebar.numberOfRows - 1)
+        let point = sidebar.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
+        try await mouse(panel, .leftMouseDown, point.x, y: point.y)
+        try await mouse(panel, .leftMouseUp, point.x, y: point.y)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(panel.title, "排行榜")
+        let periods = ToplistPeriod.all.map(\.label)
+        let ranking = try navigationControl(periods, selected: 0)
+        try await drag(ranking, from: 0.125, to: 0.875)
+        #if compiler(>=6.4)
+            if #available(macOS 27, *) {
+                panel.setContentSize(NSSize(width: 740, height: 480))
+                try await Task.sleep(for: .milliseconds(300))
+            }
+        #endif
+        _ = try navigationControl(periods, selected: 3)
+        _ = try navigationControl(Site.allCases.map(\.label), selected: 1)
+    }
+
+    @MainActor
+    func testCatalogSegmentsSupportDragScrubCancelAndClick() async throws {
+        var writes = [String]()
+        let choices = ToplistPeriod.all
+        let segment = CatalogSegments(
+            title: "榜单周期", values: choices.map(\.code),
+            selection: Binding(get: { writes.last ?? choices[0].code }, set: { writes.append($0) }),
+            label: { code in choices.first { $0.code == code }?.label ?? code }
+        )
+        let panel = try await hostControl(segment.pickerStyle(.segmented).controlSize(.large).frame(width: 260))
+        defer { panel.close() }
+        // Press and drag across segments; only commits once on release.
+        try await mouse(panel, .leftMouseDown, 44)
+        for x: CGFloat in [106, 170, 234] { try await mouse(panel, .leftMouseDragged, x) }
+        XCTAssertTrue(writes.isEmpty)
+        try await mouse(panel, .leftMouseUp, 234)
+        XCTAssertEqual(writes, [choices[3].code])
+        // Dragging vertically away cancels selection change.
+        try await mouse(panel, .leftMouseDown, 234)
+        try await mouse(panel, .leftMouseDragged, 48, y: 110)
+        try await mouse(panel, .leftMouseUp, 48, y: 110)
+        XCTAssertEqual(writes.count, 1)
+        // Direct click switches immediately.
+        try await mouse(panel, .leftMouseDown, 108)
+        try await mouse(panel, .leftMouseUp, 108)
+        XCTAssertEqual(writes.last, choices[1].code)
+    }
+
+    @MainActor
+    func testCatalogSiteSwitchTracksDragInBothDirections() async throws {
+        var writes = [Site]()
+        let sites = CatalogSegments(
+            title: "站点", values: Site.allCases,
+            selection: Binding(get: { writes.last ?? .public }, set: { writes.append($0) }),
+            label: \.label
+        )
+        let panel = try await hostControl(sites.pickerStyle(.segmented).controlSize(.large).frame(width: 156))
+        defer { panel.close() }
+        for (a, b) in [(100, 180), (180, 100)] {
+            try await mouse(panel, .leftMouseDown, CGFloat(a))
+            try await mouse(panel, .leftMouseDragged, CGFloat(b))
+            try await mouse(panel, .leftMouseUp, CGFloat(b))
+        }
+        XCTAssertEqual(writes, [.private, .public])
+    }
+
+    @MainActor
+    func testFloatingCatalogPagerSupportsOneClickHomeAndPagedNavigation() async throws {
+        var homeClicks = 0
+        var moves = [Int]()
+        var contWidth: CGFloat = 0
+        let continuous = FloatingCatalogPager(
+            page: 4, count: 100, continuousScroll: true, online: true, busy: false,
+            hasPrevious: true, hasNext: true, hasLast: true, showReturnHome: true,
+            maximumJumpPage: nil, onMove: { moves.append($0) }, onGoHome: { homeClicks += 1 },
+            onGoLast: {}, onJump: { _ in }, onLoadNext: {}, onToggleContinuous: { _ in }
+        )
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { contWidth = $0 })
+        let contPanel = try await hostControl(continuous)
+        defer { contPanel.close() }
+        XCTAssertGreaterThan(contWidth, 90)
+        // Click the trailing one-click home/top icon button inside the centered continuous capsule.
+        let homeX = 140 + contWidth / 2 - 19
+        try await mouse(contPanel, .leftMouseDown, homeX, y: 28)
+        try await mouse(contPanel, .leftMouseUp, homeX, y: 28)
+        XCTAssertEqual(homeClicks, 1)
+
+        var classicWidth: CGFloat = 0
+        let classic = FloatingCatalogPager(
+            page: 3, count: 50, continuousScroll: false, online: true, busy: false,
+            hasPrevious: true, hasNext: true, hasLast: true, showReturnHome: true,
+            maximumJumpPage: nil, onMove: { moves.append($0) }, onGoHome: { homeClicks += 1 },
+            onGoLast: {}, onJump: { _ in }, onLoadNext: nil, onToggleContinuous: { _ in }
+        )
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { classicWidth = $0 })
+        let classicPanel = try await hostControl(classic)
+        defer { classicPanel.close() }
+        XCTAssertGreaterThan(classicWidth, 160)
+        let leftEdge = 140 - classicWidth / 2
+        let rightEdge = 140 + classicWidth / 2
+        // Leftmost button = previous (<), rightmost = home, second from right = next (>).
+        for x in [leftEdge + 19, rightEdge - 58, rightEdge - 19] {
+            try await mouse(classicPanel, .leftMouseDown, x, y: 28)
+            try await mouse(classicPanel, .leftMouseUp, x, y: 28)
+        }
+        XCTAssertEqual(moves, [-1, 1])
+        XCTAssertEqual(homeClicks, 2)
+    }
+
+    @MainActor
+    func testNativeScrubSliderSnapsAndCommitsIncludingRTL() async throws {
+        XCTAssertEqual(NativeScrubSlider.snapped(121.9, in: 120...246, step: 4), 120)
+        XCTAssertEqual(NativeScrubSlider.snapped(122.1, in: 120...246, step: 4), 124)
+        XCTAssertEqual(NativeScrubSlider.snapped(999, in: 120...246, step: 4), 246)
+        for rtl in [false, true] {
+            var preview: Double?
+            var writes = [Double]()
+            let control = NativeScrubSlider(
+                title: "进度", range: 1...101, value: 51,
+                preview: Binding(get: { preview }, set: { preview = $0 }), reversed: rtl, commit: { writes.append($0) })
+            let panel = try await hostControl(control.frame(width: 176))
+            defer { panel.close() }
+            try await mouse(panel, .leftMouseDown, 140)
+            try await mouse(panel, .leftMouseDragged, 224)
+            try await mouse(panel, .leftMouseUp, 224)
+            let committed = try XCTUnwrap(writes.last)
+            if rtl {
+                XCTAssertLessThan(committed, 25)
+            } else {
+                XCTAssertGreaterThan(committed, 75)
+            }
+            XCTAssertNil(preview)
+        }
+    }
+}

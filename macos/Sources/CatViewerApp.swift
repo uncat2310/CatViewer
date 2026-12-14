@@ -1,0 +1,88 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct CatViewerApp: App {
+    @NSApplicationDelegateAdaptor(MacDelegate.self) private var delegate
+    @State private var model = MacModel()
+    @Environment(\.openWindow) private var openWindow
+    private let testing = NSClassFromString("XCTestCase") != nil
+
+    var body: some Scene {
+        Window("CatViewer", id: "library") {
+            Group {
+                if testing { EmptyView() } else if model.ready { CatalogView() } else { ProgressView("正在打开书库…") }
+            }
+            .frame(minWidth: 740, minHeight: 480)
+            .environment(model)
+            .task {
+                if !testing {
+                    delegate.model = model
+                    await model.start()
+                }
+            }
+            .onOpenURL { if $0.isFileURL { openWindow(value: Book.file($0)) } }
+            .dropDestination(for: URL.self) { urls, _ in
+                let local = urls.filter(\.isFileURL)
+                for url in local { openWindow(value: Book.file(url)) }
+                return !local.isEmpty
+            }
+            .errorAlert($model.message)
+        }
+        .defaultSize(width: 1020, height: 660)
+        .commands {
+            SidebarCommands()
+            CommandGroup(after: .appInfo) {
+                UpdateMenuItem(model: model)
+            }
+            CommandGroup(replacing: .newItem) {
+                Button("显示书库") { openWindow(id: "library") }.keyboardShortcut("1")
+                Button("打开…") { openFiles(openWindow) }.keyboardShortcut("o")
+            }
+            ReaderCommands()
+        }
+
+        WindowGroup("阅读", for: Book.self) { $book in
+            Group {
+                if let book, model.ready {
+                    ReaderHost(book: book).id(book)
+                } else {
+                    ProgressView()
+                }
+            }
+            .environment(model)
+            .frame(minWidth: 460, minHeight: 340)
+            .task {
+                delegate.model = model
+                await model.start()
+            }
+        }
+        .defaultSize(width: 940, height: 860)
+        .handlesExternalEvents(matching: [])
+
+        Settings {
+            MacSettings().environment(model).task { await model.start() }
+        }.windowResizability(.contentSize)
+    }
+}
+
+private final class MacDelegate: NSObject, NSApplicationDelegate {
+    weak var model: MacModel?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model?.library.flushBeforeTermination()
+    }
+}
+
+@MainActor
+func openFiles(_ open: OpenWindowAction) {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = true
+    panel.allowedContentTypes = [.image, .zip, .folder, UTType(filenameExtension: "cbz") ?? .archive]
+    panel.begin { response in
+        if response == .OK {
+            for url in panel.urls { open(value: Book.file(url)) }
+        }
+    }
+}

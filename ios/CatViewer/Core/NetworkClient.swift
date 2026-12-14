@@ -29,6 +29,13 @@ actor NetworkClient {
         self.coverSession = Self.makeSession(proxy: parsed, delegate: nil, maxPerHost: 12)
     }
 
+    #if DEBUG && os(macOS)
+    init(testSession: URLSession) {
+        self.session = testSession
+        self.coverSession = testSession
+    }
+    #endif
+
     func applyProxy(_ raw: String) throws {
         if raw == configuredProxy { return }
         let parsed = try Self.parseProxy(raw)
@@ -58,12 +65,12 @@ actor NetworkClient {
               comps.user == nil, comps.password == nil,
               comps.path.isEmpty, comps.query == nil, comps.fragment == nil
         else {
-            throw CatError("代理格式为 http://主机:端口 或 socks5://主机:端口。")
+            throw CatError("代理格式为 http://主机:端口 或 socks5://主机:端口。", issue: .network)
         }
         switch scheme {
         case "http": return .http(host: host, port: UInt16(port))
         case "socks5": return .socks5(host: host, port: UInt16(port))
-        default: throw CatError("代理协议仅支持 HTTP 和 SOCKS5。")
+        default: throw CatError("代理协议仅支持 HTTP 和 SOCKS5。", issue: .network)
         }
     }
 
@@ -75,21 +82,19 @@ actor NetworkClient {
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 60
         config.urlCache = nil
-        if let proxy {
-            switch proxy {
-            case let .http(host, port):
-                if let nwPort = NWEndpoint.Port(rawValue: port) {
-                    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
-                    config.proxyConfigurations = [ProxyConfiguration(httpCONNECTProxy: endpoint)]
-                }
-            case let .socks5(host, port):
-                if let nwPort = NWEndpoint.Port(rawValue: port) {
-                    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
-                    config.proxyConfigurations = [ProxyConfiguration(socksv5Proxy: endpoint)]
-                }
-            }
-        }
+        if let proxy { config.proxyConfigurations = proxyConfigurations(for: proxy) }
         return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+
+    static func proxyConfigurations(for proxy: ProxyKind) -> [ProxyConfiguration] {
+        switch proxy {
+        case let .http(host, port):
+            guard let nwPort = NWEndpoint.Port(rawValue: port) else { return [] }
+            return [ProxyConfiguration(httpCONNECTProxy: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort))]
+        case let .socks5(host, port):
+            guard let nwPort = NWEndpoint.Port(rawValue: port) else { return [] }
+            return [ProxyConfiguration(socksv5Proxy: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort))]
+        }
     }
 
     // MARK: - Core Requests
@@ -120,8 +125,7 @@ actor NetworkClient {
             start: url,
             auth: auth,
             postBody: body,
-            contentType: body != nil ? "application/x-www-form-urlencoded; charset=utf-8" : nil,
-            allowImages: false
+            contentType: body != nil ? "application/x-www-form-urlencoded; charset=utf-8" : nil
         )
         return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
     }
@@ -153,7 +157,6 @@ actor NetworkClient {
             auth: auth,
             postBody: body,
             contentType: "application/json",
-            allowImages: false,
             pageAPIReferer: pageURL,
             timeout: 5.5
         )
@@ -168,7 +171,7 @@ actor NetworkClient {
         let (data, _) = try await requestData(
             start: url,
             auth: auth,
-            allowImages: true,
+            purpose: .image,
             timeout: quickTimeout ? 6.5 : 20.0
         )
         guard imageExtension(from: data) != nil else {
@@ -178,55 +181,53 @@ actor NetworkClient {
     }
 
     func fetchCoverData(_ url: URL, auth: Session) async throws -> Data {
-        guard HTMLParser.safeImage(base: url, value: url.absoluteString) != nil else {
-            throw CatError("无效的封面链接。")
-        }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 15
-        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        if let origin = Self.thumbnailOrigin(for: url) {
-            req.setValue(origin, forHTTPHeaderField: "Referer")
-            if url.host?.lowercased() == "s.exhentai.org",
-               let originURL = URL(string: origin),
-               let cookie = auth.cookieHeader(for: originURL) {
-                req.setValue(cookie, forHTTPHeaderField: "Cookie")
-            }
-        }
-        let (data, response) = try await coverSession.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw CatError("封面加载失败。")
-        }
+        let (data, _) = try await requestData(start: url, auth: auth, purpose: .cover)
         return data
     }
 
-    func refreshPass(auth: Session) async throws -> Session {
-        guard auth.connected else {
-            throw CatError("请先登录或导入 Cookie。")
-        }
-        let url = URL(string: "https://exhentai.org/")!
-        var stripped = auth
-        stripped.pass = ""
-        let (_, response) = try await requestData(start: url, auth: stripped, allowImages: false)
+    private static func issuedPass(_ response: HTTPURLResponse) -> String? {
+        guard let url = response.url, url.isCatSite, url.host?.lowercased() == Site.private.host else { return nil }
         let headerFields = response.allHeaderFields.reduce(into: [String: String]()) { acc, pair in
             if let k = pair.key as? String, let v = pair.value as? String {
                 acc[k] = v
             }
         }
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url)
-        guard let pass = cookies.first(where: { $0.name == "igneous" })?.value else {
-            throw CatError("站点未签发里站通行证。请检查网络和账号权限。")
+        return cookies.first {
+            $0.name == "igneous" && $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) == Site.private.host
+        }?.value
+    }
+
+    func refreshPass(auth: Session) async throws -> Session {
+        guard auth.connected else { throw CatError("请先登录。", issue: .loginRequired) }
+        let url = URL(string: "https://exhentai.org/")!
+        var stripped = auth
+        stripped.pass = ""
+        let (data, response) = try await requestData(start: url, auth: stripped, purpose: .privateGrant)
+        guard let pass = Self.issuedPass(response) else {
+            if let error = Self.accessFailure(data, privateSite: true) { throw error }
+            throw CatError("站点未签发里站通行证。请检查网络和账号权限。", issue: .privateDenied)
         }
-        if pass.isEmpty || pass.caseInsensitiveCompare("mystery") == .orderedSame || pass.caseInsensitiveCompare("expired") == .orderedSame {
-            throw CatError("站点暂未授权里站访问。")
-        }
+        guard !Self.isInvalidPass(pass) else { throw CatError.privateDenied }
         return try Session.fromCookies(
             "ipb_member_id=\(auth.member); ipb_pass_hash=\(auth.hash); igneous=\(pass); sk=\(auth.accessKey)"
         )
     }
 
     func probe(site: Site, auth: Session) async throws {
+        #if os(macOS)
+        // An account check must not change the user's favorite sort order.
+        let url = URL(string: "https://\(site.host)/favorites.php")!
+        let (data, response) = try await requestData(start: url, auth: auth)
+        guard let final = response.url, final.isCatSite, final.host?.lowercased() == site.host,
+              final.path == url.path else {
+            throw CatError("站点未返回当前账号的云端收藏，请检查登录状态。")
+        }
+        let html = String(decoding: data, as: UTF8.self)
+        #else
         let url = CatalogRequest(site: site, channel: .cloud).url()
         let html = try await fetchHTML(url, session: auth)
+        #endif
         _ = try HTMLParser.catalog(base: url, html: html)
     }
 
@@ -267,12 +268,31 @@ actor NetworkClient {
 
     // MARK: - Redirect-Safe Core Request Loop
 
+    private enum Purpose { case site, privateGrant, image, cover }
+
+    private static func isInvalidPass(_ pass: String) -> Bool {
+        pass.isEmpty || pass.caseInsensitiveCompare("mystery") == .orderedSame || pass.caseInsensitiveCompare("expired") == .orderedSame
+    }
+
+    private static func accessFailure(_ data: Data, privateSite: Bool) -> CatError? {
+        guard !data.isEmpty else { return nil }
+        let doc = HTMLDocument.parse(String(decoding: data.prefix(64 * 1024), as: UTF8.self))
+        return HTMLParser.accessFailure(doc: doc, privateSite: privateSite)
+    }
+
+    private static func redirectsToLogin(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443 else { return false }
+        return url.host?.lowercased() == "forums.e-hentai.org" && url.path == "/index.php" &&
+            url.queryValue(for: "act")?.lowercased() == "login"
+    }
+
     private func requestData(
         start: URL,
         auth: Session,
         postBody: Data? = nil,
         contentType: String? = nil,
-        allowImages: Bool,
+        purpose: Purpose = .site,
         pageAPIReferer: URL? = nil,
         timeout: TimeInterval = 15
     ) async throws -> (Data, HTTPURLResponse) {
@@ -281,8 +301,9 @@ actor NetworkClient {
 
         for _ in 0..<6 {
             let isAPI = pageAPIReferer != nil && currentURL == start && currentURL.path == "/api.php" && body != nil
-            let isMedia = HTMLParser.safeImage(base: currentURL, value: currentURL.absoluteString) != nil
-            if !isAPI && !currentURL.isCatSite && (!allowImages || !isMedia) {
+            let isMedia = (purpose == .image || purpose == .cover) &&
+                HTMLParser.safeImage(base: currentURL, value: currentURL.absoluteString) != nil
+            if !isAPI && !currentURL.isCatSite && !isMedia {
                 throw CatError("站点返回了无法使用的链接。")
             }
 
@@ -290,11 +311,15 @@ actor NetworkClient {
             req.timeoutInterval = timeout
             req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
+            var cookieTarget = isAPI ? (pageAPIReferer ?? currentURL) : currentURL
             if let origin = Self.thumbnailOrigin(for: currentURL) {
                 req.setValue(origin, forHTTPHeaderField: "Referer")
+                if purpose == .cover, currentURL.host?.lowercased() == "s.exhentai.org",
+                   currentURL.port == nil || currentURL.port == 443, let originURL = URL(string: origin) {
+                    cookieTarget = originURL
+                }
             }
 
-            let cookieTarget = isAPI ? (pageAPIReferer ?? currentURL) : currentURL
             if let cookie = auth.cookieHeader(for: cookieTarget) {
                 req.setValue(cookie, forHTTPHeaderField: "Cookie")
             }
@@ -312,17 +337,31 @@ actor NetworkClient {
                 }
             }
 
-            let (data, response) = try await session.data(for: req)
+            let transport = purpose == .cover ? coverSession : session
+            let (data, response) = try await transport.data(for: req, delegate: redirectDelegate)
             guard let http = response as? HTTPURLResponse else {
-                throw CatError("网络请求失败，请检查连接和代理。")
+                throw CatError("网络请求失败，请检查连接和代理。", issue: .network)
+            }
+            if http.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() == "challenge" {
+                throw CatError.challenge
+            }
+            let privateSite = currentURL.host?.lowercased() == Site.private.host
+            if privateSite, purpose == .site, http.value(forHTTPHeaderField: "Set-Cookie") != nil,
+               let pass = Self.issuedPass(http), Self.isInvalidPass(pass) {
+                throw CatError.privateDenied
             }
 
             if (300...399).contains(http.statusCode) {
                 if isAPI { throw CatError("站点暂时无法按页加载。") }
+                // A grant may be issued on the redirect itself. The caller checks it against private favorites.
+                if purpose == .privateGrant, Self.issuedPass(http) != nil { return (data, http) }
                 guard let location = http.value(forHTTPHeaderField: "Location"),
                       let next = URL(string: location, relativeTo: currentURL)?.absoluteURL
                 else {
                     throw CatError("站点返回了无效的重定向。")
+                }
+                if currentURL.isCatSite && Self.redirectsToLogin(next) {
+                    throw privateSite ? CatError.privateDenied : CatError.loginRequired
                 }
                 currentURL = next
                 body = nil
@@ -330,8 +369,13 @@ actor NetworkClient {
             }
 
             guard (200...299).contains(http.statusCode) else {
+                // A generic 403 or a rejected CDN URL is not evidence of a revoked account.
+                if currentURL.isCatSite, [401, 403, 503].contains(http.statusCode),
+                   let error = Self.accessFailure(data, privateSite: privateSite) { throw error }
                 switch http.statusCode {
-                case 401, 403: throw CatError("站点拒绝访问。请检查会话和网络。")
+                case 401 where currentURL.isCatSite: throw privateSite ? CatError.privateDenied : CatError.loginRequired
+                case 401, 403: throw CatError("站点拒绝访问。请检查网络或稍后重试。")
+                case 407: throw CatError("代理服务器要求身份验证，请检查代理设置。", issue: .network)
                 case 404:
                     if galleryAddress(currentURL.absoluteString) != nil {
                         let site = currentURL.host == Site.private.host ? Site.private : Site.public
@@ -339,7 +383,7 @@ actor NetworkClient {
                     }
                     throw CatError("站点找不到此内容。")
                 case 429: throw CatError("请求过于频繁，请稍后重试。")
-                case 509: throw CatError("图片配额已用完，请等待恢复。")
+                case 509: throw CatError.quota
                 default: throw CatError("站点返回 HTTP \(http.statusCode)。")
                 }
             }

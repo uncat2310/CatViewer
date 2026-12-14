@@ -414,14 +414,14 @@ struct FavoriteFolder: Codable, Hashable, Identifiable, Sendable {
 }
 
 struct Catalog: Codable, Hashable, Sendable {
-    let galleries: [Gallery]
+    private(set) var galleries: [Gallery]
     let url: URL
     let first: URL?
     let previous: URL?
-    let next: URL?
-    let last: URL?
-    let folders: [FavoriteFolder]
-    let resultCount: String
+    private(set) var next: URL?
+    private(set) var last: URL?
+    private(set) var folders: [FavoriteFolder]
+    private(set) var resultCount: String
 
     func navigationTarget(direction: String, baseURL: URL, currentPage: Int) -> (URL?, Int) {
         switch direction {
@@ -435,26 +435,22 @@ struct Catalog: Codable, Hashable, Sendable {
 
     /// Appends unique galleries from `nextCatalog` while keeping base `url`, `first`, and `previous`.
     func mergingNext(_ nextCatalog: Catalog) -> (catalog: Catalog, added: [Gallery], startIndex: Int) {
-        var seen = Set(galleries.map(\.key))
-        var mergedGalleries = galleries
-        let oldCount = mergedGalleries.count
-        var newlyAdded: [Gallery] = []
-        for gallery in nextCatalog.galleries where seen.insert(gallery.key).inserted {
-            mergedGalleries.append(gallery)
-            newlyAdded.append(gallery)
+        var seen = Set(galleries.lazy.map(\.key))
+        var merged = self
+        merged.appendPage(nextCatalog, seen: &seen)
+        return (merged, Array(merged.galleries.dropFirst(galleries.count)), galleries.count)
+    }
+
+    /// A continuous catalog can reuse its index instead of rebuilding it for every page.
+    mutating func appendPage(_ incoming: Catalog, seen: inout Set<String>) {
+        for gallery in incoming.galleries where seen.insert(gallery.key).inserted {
+            galleries.append(gallery)
         }
-        let merged = Catalog(
-            galleries: mergedGalleries,
-            url: url,
-            first: first,
-            previous: previous,
-            // A repeated cursor would otherwise keep the visible footer fetching the same page.
-            next: nextCatalog.next.flatMap { $0 == nextCatalog.url || $0 == url || $0 == next ? nil : $0 },
-            last: nextCatalog.last ?? last,
-            folders: folders.isEmpty ? nextCatalog.folders : folders,
-            resultCount: !resultCount.isEmpty ? resultCount : nextCatalog.resultCount
-        )
-        return (merged, newlyAdded, oldCount)
+        let current = next
+        next = incoming.next.flatMap { $0 == incoming.url || $0 == url || $0 == current ? nil : $0 }
+        last = incoming.last ?? last
+        if folders.isEmpty { folders = incoming.folders }
+        if resultCount.isEmpty { resultCount = incoming.resultCount }
     }
 }
 
@@ -736,13 +732,40 @@ struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
 
 // MARK: - Error & Helpers
 
+enum AccessIssue: Sendable, Equatable {
+    case loginRequired, challenge, privateDenied, network, quota, other
+}
+
 struct CatError: LocalizedError, Sendable {
     let message: String
-    init(_ message: String) { self.message = message }
+    let issue: AccessIssue
+
+    init(_ message: String) { self.init(message, issue: .other) }
+    init(_ message: String, issue: AccessIssue) {
+        self.message = message
+        self.issue = issue
+    }
+
+    static let challenge = CatError("站点要求完成人机验证，请在登录页继续。", issue: .challenge)
+    static let quota = CatError("图片配额已用完，请等待恢复。", issue: .quota)
+    static let loginRequired = CatError("站点要求登录，请重新登录。", issue: .loginRequired)
+    static let privateDenied = CatError("里站授权已失效或暂不可用。", issue: .privateDenied)
     var errorDescription: String? { message }
 }
 
 extension Error {
+    var accessIssue: AccessIssue {
+        if let error = self as? CatError { return error.issue }
+        let error = self as NSError
+        guard error.domain == NSURLErrorDomain else { return .other }
+        switch URLError.Code(rawValue: error.code) {
+        case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .dnsLookupFailed,
+             .notConnectedToInternet, .internationalRoamingOff, .dataNotAllowed, .secureConnectionFailed:
+            return .network
+        default: return .other
+        }
+    }
+
     var isCancellationError: Bool {
         if self is CancellationError { return true }
         if let urlErr = self as? URLError, urlErr.code == .cancelled { return true }

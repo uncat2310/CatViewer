@@ -4,11 +4,20 @@ import Security
 // MARK: - Keychain Session Store
 
 final class KeychainSessionStore: @unchecked Sendable {
+    #if os(macOS)
+    private let service: String
+    init(service: String = "org.ehviewer.macos.session") { self.service = service }
+    #else
     private let service = "org.ehviewer.ios.session"
+    #endif
     private let account = "default-v1"
     private let lock = NSLock()
 
     func load() -> Session {
+        (try? restore()) ?? Session()
+    }
+
+    func restore() throws -> Session {
         lock.lock()
         defer { lock.unlock() }
         let query: [String: Any] = [
@@ -20,13 +29,18 @@ final class KeychainSessionStore: @unchecked Sendable {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return Session() }
         guard status == errSecSuccess, let data = item as? Data else {
-            return Session()
+            throw CatError("无法读取钥匙串。请解锁钥匙串并允许访问，然后重试。")
         }
-        return (try? JSONDecoder().decode(Session.self, from: data)) ?? Session()
+        guard let session = try? JSONDecoder().decode(Session.self, from: data) else {
+            throw CatError("保存的会话无法读取，请重新登录。")
+        }
+        return session
     }
 
-    func save(_ session: Session) {
+    @discardableResult
+    func save(_ session: Session) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         let baseQuery: [String: Any] = [
@@ -34,14 +48,19 @@ final class KeychainSessionStore: @unchecked Sendable {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(baseQuery as CFDictionary)
-        guard session.connected, let data = try? JSONEncoder().encode(session) else {
-            return
+        guard session.connected else {
+            let result = SecItemDelete(baseQuery as CFDictionary)
+            return result == errSecSuccess || result == errSecItemNotFound
         }
+        guard let data = try? JSONEncoder().encode(session) else { return false }
+        // Never discard the current session first when replacing an expired grant.
+        let attributes = [kSecValueData as String: data]
+        let status = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
         var addQuery = baseQuery
         addQuery[kSecValueData as String] = data
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(addQuery as CFDictionary, nil)
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
     }
 }
 
@@ -89,6 +108,11 @@ final class LibraryStore: @unchecked Sendable {
     private var entries: [String: LibraryEntry] = [:]
     private var loadedFromDisk = false
     private var pendingPersist: DispatchWorkItem?
+    private var revision: UInt64 = 0
+    private var savedRevision: UInt64 = 0
+    #if os(macOS)
+    private var nextProgressWrite = DispatchTime.now()
+    #endif
     private var removedBeforeLoad = Set<String>()
     private var historyClearedBeforeLoad = false
 
@@ -117,6 +141,11 @@ final class LibraryStore: @unchecked Sendable {
                 let diskEntries = Self.readFromDisk(url: self.fileURL)
                 let merged: [String: LibraryEntry] = self.lock.withLock {
                     if self.loadedFromDisk { return self.entries }
+                    if self.entries.isEmpty && self.removedBeforeLoad.isEmpty && !self.historyClearedBeforeLoad {
+                        self.entries = diskEntries
+                        self.loadedFromDisk = true
+                        return diskEntries
+                    }
                     var result: [String: LibraryEntry] = [:]
                     result.reserveCapacity(diskEntries.count + self.entries.count)
                     for (k, entry) in diskEntries {
@@ -141,6 +170,7 @@ final class LibraryStore: @unchecked Sendable {
                     self.loadedFromDisk = true
                     return result
                 }
+                if self.lock.withLock({ self.revision != self.savedRevision }) { self.schedulePersist() }
                 continuation.resume(returning: merged)
             }
         }
@@ -161,7 +191,7 @@ final class LibraryStore: @unchecked Sendable {
             putLocked(next)
             return next
         }
-        if updated != nil { schedulePersist() }
+        if updated != nil { schedulePersist(progressOnly: true) }
         return updated
     }
 
@@ -207,6 +237,7 @@ final class LibraryStore: @unchecked Sendable {
                 }
             }
             entries = kept
+            revision &+= 1
             return kept
         }
         schedulePersist(immediate: true)
@@ -218,7 +249,16 @@ final class LibraryStore: @unchecked Sendable {
         schedulePersist(immediate: true)
     }
 
+    #if os(macOS)
+    func flushBeforeTermination() {
+        guard lock.withLock({ loadedFromDisk && revision != savedRevision }) else { return }
+        flushNow()
+        ioQueue.sync {}
+    }
+    #endif
+
     private func putLocked(_ entry: LibraryEntry) {
+        revision &+= 1
         if !entry.favorite && entry.page == 0 {
             if !loadedFromDisk { removedBeforeLoad.insert(entry.gallery.key) }
             entries.removeValue(forKey: entry.gallery.key)
@@ -228,22 +268,38 @@ final class LibraryStore: @unchecked Sendable {
         }
     }
 
-    private func schedulePersist(immediate: Bool = false) {
+    private func schedulePersist(immediate: Bool = false, progressOnly: Bool = false) {
         ioQueue.async { [weak self] in
             guard let self else { return }
+            #if os(macOS)
+            // A pending snapshot includes later page turns. Never postpone a favorite change or an explicit flush.
+            if progressOnly && self.pendingPersist != nil { return }
+            #endif
             self.pendingPersist?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
-                let copy = self.lock.withLock { self.entries }
-                if let data = try? JSONEncoder().encode(copy) {
-                    try? data.write(to: self.fileURL, options: .atomic)
+                self.pendingPersist = nil
+                // Snapshot under the lock, encode on the serial I/O queue. A failed write stays dirty.
+                let snapshot = self.lock.withLock { () -> (UInt64, [String: LibraryEntry])? in
+                    guard self.loadedFromDisk, self.savedRevision != self.revision else { return nil }
+                    return (self.revision, self.entries)
                 }
+                guard let (version, copy) = snapshot, let data = try? JSONEncoder().encode(copy),
+                      (try? data.write(to: self.fileURL, options: .atomic)) != nil else { return }
+                self.lock.withLock { self.savedRevision = version }
+                #if os(macOS)
+                self.nextProgressWrite = .now() + 4
+                #endif
             }
             self.pendingPersist = work
             if immediate {
                 work.perform()
             } else {
-                self.ioQueue.asyncAfter(deadline: .now() + 0.4, execute: work)
+                var deadline = DispatchTime.now() + 0.4
+                #if os(macOS)
+                if progressOnly { deadline = max(deadline, self.nextProgressWrite) }
+                #endif
+                self.ioQueue.asyncAfter(deadline: deadline, execute: work)
             }
         }
     }
