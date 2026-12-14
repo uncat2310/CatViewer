@@ -1,87 +1,82 @@
 <div align="center">
-  <img src="docs/images/icon.png" width="88" height="88" alt="CatViewer">
+  <img src="docs/images/icon.png" width="72" height="72" alt="">
   <h1>CatViewer</h1>
-  <p>E-Hentai / ExHentai 画廊阅读器，支持 macOS、Windows、Android 和 iOS / iPadOS。</p>
-  <p><a href="#下载与安装">下载与安装</a> · <a href="#阅读与书库">阅读与书库</a> · <a href="#从源码构建">从源码构建</a> · <a href="#english">English</a></p>
+  <p>E-Hentai / ExHentai 画廊阅读器。搜画廊、收藏、离线下载，下次打开时接着读。</p>
+  <p><a href="#界面预览">界面预览</a> · <a href="#阅读与书库">快速上手</a> · <a href="#从源码构建">开发指南</a> · <a href="#english">English</a></p>
 </div>
-
-![CatViewer 在 macOS 上以浅色网格展示本地收藏](docs/images/macos-library.png)
 
 ## 下载与安装
 
-[v3.0.0](https://github.com/uncat2310/CatViewer/releases/tag/v3.0.0) 同时提供四个平台的安装包。请按设备选择下载。
+**[v3.0.0][release]** · 按设备点击下方链接即可下载。GitHub 的 `Code → Download ZIP` 和 `Source code` 是源码，安装时用不到。
 
-| 平台 | 安装包 | 系统要求与安装方式 |
-| --- | --- | --- |
-| **macOS** | [v3.0.0 · 通用 DMG](https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-macOS-Universal.dmg) | macOS 15+，支持 Apple 芯片与 Intel。打开磁盘映像，将 CatViewer 拖入「应用程序」。 |
-| **Windows** | [v3.0.0 · 便携 EXE](https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-Desktop_3.0.0_x64_portable.exe) | Windows 10 / 11 x64，需 WebView2。下载后直接运行。 |
-| **Android** | [v3.0.0 · APK](https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-Android_3.0.0.apk) | Android 8.0+。在手机或平板上打开 APK 安装。 |
-| **iPhone / iPad** | [v3.0.0 · 通用 IPA](https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-iOS_3.0.0.ipa) | iOS / iPadOS 17+。IPA 未签名，需自行签名安装。 |
-
-Mac 安装包使用本地签名，未经 Apple 公证。首次打开前请核对 [发布页的 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v3.0.0)。从 2.1.24 或更早版本升级时，需退出旧版并手动替换一次。2.1.25 起，确认安装后应用会自动更新并重启。详见 [Mac 安装指引](macos/README.md)。
-
-## 阅读与书库
-
-搜索标题、标签或粘贴画廊链接，打开详情后就能从首页、上次读到的位置或指定预览页开始阅读。单页、左右双页和连续滚动适合不同的画幅与阅读方向。
-
-![Mac 深色阅读窗口，左侧为双页画面，右侧为缩略图，底部为进度条](docs/images/macos-reader.png)
-
-**本地收藏** 和阅读历史保存在当前设备。**云端收藏** 使用站点账号，可按收藏夹查找和整理。表站和里站的访问权限由站点分别决定。离线下载适合断网阅读，也可将已下载的画廊导出为 CBZ 或 ZIP。
-
-| 客户端 | 常用操作 |
+| 下载安装包 | 系统要求与安装方法 |
 | --- | --- |
-| [macOS](macos/README.md) | 按 `⌘O` 打开图片、文件夹、CBZ 或 ZIP。单击画廊查看详情，双击阅读。`⌘2` 显示缩略图，`⌘G` 跳页。 |
-| Windows | `Ctrl+K` 聚焦搜索，`Ctrl+B` 切换侧栏。在阅读器中按 `F` 全屏，`H` 隐藏控制栏，`Esc` 返回。 |
-| [Android](android/README.md) | 点按左右边缘或使用音量键翻页。下载可在后台继续，也可以限制为仅 Wi-Fi 下载。 |
-| [iOS / iPadOS](ios/README.md) | iPhone 通过底部标签切换分区，iPad 支持侧栏、分屏和外接键盘。双指缩放，双击还原或放大。 |
+| **[下载 Mac 版][mac]** · DMG | macOS 15+，Apple 芯片和 Intel 通用。打开 DMG，拖到「应用程序」，推出磁盘后启动。[首次打开](macos/README.md#安装和更新) |
+| **[下载 Windows 版][win]** · EXE | Windows 10 / 11 x64。将便携版保存到固定文件夹，双击运行。需要 [WebView2](docs/windows.md#安装和更新)。 |
+| **[下载 Android 版][android]** · APK | Android 8.0+ 手机和平板。下载后在设备上打开 APK，按系统提示安装。[安装说明](android/README.md#安装和更新) |
+| **[下载 iPhone / iPad 版][ios]** · IPA | iOS / iPadOS 17+。手机和平板通用，**需自行签名**。[安装说明](ios/README.md#安装和更新) |
+
+Mac 版采用本地签名，未经 Apple 公证。可在[发布页][release]核对文件的 SHA-256，或查看[历史版本](https://github.com/uncat2310/CatViewer/releases)。
+
+## 界面预览
+
+以下为 macOS 客户端的示例画册。其他平台使用各自的系统控件。
+
+**书库** · 按封面找画册，或从侧栏进入阅读历史、收藏和下载。Mac 上单击封面看详情，双击直接阅读。
+
+![macOS 浅色书库，左侧为导航栏，右侧为本地收藏的封面网格](docs/images/macos-library.png)
+
+**阅读器** · 可选单页、双页和连续滚动。看跨页画面时可以切换左右阅读方向，也可以直接点缩略图跳页。
+
+![macOS 深色阅读窗口，双页画面旁显示缩略图，底部可拖动阅读进度](docs/images/macos-reader.png)
 
 <details>
-<summary>查看 Mac 列表模式与阅读设置</summary>
+<summary>展开查看列表模式和阅读设置</summary>
 
-![列表中的画廊、分类、页数和阅读进度](docs/images/macos-list.png)
+![列表模式下的画廊分类、页数和阅读进度](docs/images/macos-list.png)
 
 <img src="docs/images/macos-settings.png" width="480" alt="阅读设置中的翻页效果、画质、预读与下载选项">
 
 </details>
 
-页面截图均来自 macOS 客户端，使用示例画册演示。其他平台沿用各自的系统控件和布局。
+## 阅读与书库
+
+- **找画廊**　输入标题、标签或粘贴画廊链接。打开详情后，可以从首页或某一张预览图开始阅读。
+- **接着读**　在「阅读历史」找回上次的位置。本地收藏和历史保存在当前设备。云端收藏使用站点账号，表站和里站的访问权限由站点分别决定。
+- **离线读**　下载完成后，从「下载」打开。需要把画册带到其他阅读器时，可导出 CBZ 或 ZIP。
+- **读本地文件**　Mac 上按 `⌘O` 打开图片、文件夹、CBZ 或 ZIP，也能直接拖进书库。
+
+[Mac 快捷键和登录](macos/README.md#使用) · [Windows 快捷键](docs/windows.md#快捷键) · [Android 翻页和下载](android/README.md#阅读和下载) · [iPad 分屏与键盘](ios/README.md#阅读和下载)
 
 ## 从源码构建
 
-| 平台 | 代码与工具 | 构建说明 |
+四个客户端在同一仓库独立构建。Mac 和 iOS 共用 Swift 核心，Windows 和 Android 各自实现网络、存储与阅读逻辑。
+
+| 平台 | 从哪里读代码 | 构建与测试 |
 | --- | --- | --- |
-| macOS | [SwiftUI 与 AppKit](macos/) | [构建、测试与生成 DMG](macos/README.md#构建和测试) |
-| Windows | [TypeScript 与 Vite](src/) · [Tauri 2 与 Rust](src-tauri/) | 在仓库根目录执行下方命令 |
-| Android | [Kotlin 与 Jetpack Compose](android/) | [Android 开发说明](android/README.md) |
-| iOS / iPadOS | [SwiftUI 与 UIKit](ios/) | [iPhone 与 iPad 开发说明](ios/README.md) |
+| macOS | [SwiftUI 窗口与命令](macos/Sources/CatViewerApp.swift) → [应用状态](macos/Sources/MacModel.swift) → [阅读器](macos/Sources/Reader.swift) | [Xcode · 通用 DMG](macos/README.md#构建和测试) |
+| Windows | [TypeScript 界面](src/main.ts) → [Tauri 调用](src/api.ts) → [Rust 命令](src-tauri/src/main.rs) | [Vite + Cargo · EXE](docs/windows.md#构建和测试) |
+| Android | [Compose 入口](android/app/src/main/java/org/ehviewer/mobile/MainActivity.kt) → [ReaderViewModel](android/app/src/main/java/org/ehviewer/mobile/ReaderViewModel.kt) → [GalleryRepository](android/app/src/main/java/org/ehviewer/mobile/GalleryRepository.kt) | [Gradle · APK](android/README.md#构建和测试) |
+| iOS / iPadOS | [SwiftUI 导航](ios/CatViewer/App/RootView.swift) → [应用状态](ios/CatViewer/App/AppState.swift) → [阅读器](ios/CatViewer/Features/Reader/ReaderView.swift) | [Xcode · iPhone 和 iPad](ios/README.md#构建和测试) |
 
-Mac 工程直接引用 `ios/CatViewer/` 下的通用模型、解析、网络、缓存和阅读代码。请保留两个目录的相对位置。
+**Apple 平台共享代码**位于 [ios/CatViewer/Core](ios/CatViewer/Core/)。排查请求可从 [NetworkClient](ios/CatViewer/Core/NetworkClient.swift) 和 [GalleryRepository](ios/CatViewer/Core/GalleryRepository.swift) 入手，排查书库落盘可看 [Stores](ios/CatViewer/Core/Stores.swift)。Mac 工程按相对路径引用这些文件，请同时保留 `macos/` 和 `ios/`。
 
-<details>
-<summary>Windows 构建与测试命令</summary>
-
-准备 Node.js 20+、Rust Stable MSVC 工具链、Visual Studio C++ 构建工具和 WebView2。
-
-```powershell
-npm ci
-npm run build
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
-cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol
-```
-
-生成的程序位于 `src-tauri/target/release/catviewer-desktop.exe`。
-
-</details>
-
-[macOS 2.1.24 性能与验证记录](docs/macos-2.1.24.md) · [2.1.16 跨平台测试](docs/performance-2.1.16.md) · [全部版本](https://github.com/uncat2310/CatViewer/releases)
+历史测试记录 · [Mac 书库与保存耗时](docs/macos-2.1.24.md) · [Windows、Android 和 iOS 性能对照](docs/performance-2.1.16.md)
 
 ## English
 
-CatViewer is an E-Hentai and ExHentai gallery reader for [macOS](macos/README.md), [Windows](src-tauri/), [Android](android/README.md), and [iPhone and iPad](ios/README.md). Search galleries, organize favorites, resume reading, and export offline downloads to CBZ or ZIP. The Mac app also opens local images, folders and archives in separate reading windows.
+CatViewer is an E-Hentai / ExHentai gallery reader with local history, favorites, offline downloads and CBZ/ZIP export. The [screenshots](#界面预览) show the Mac app with sample artwork.
 
-Use the [platform download table](#下载与安装) to get the correct build. Releases ship independently. The universal Mac app is locally signed and has not been notarized by Apple. The iPhone and iPad package requires signing before installation. All screenshots show the Mac app with sample artwork.
+**Download v3.0.0** · [Mac DMG][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
+
+The universal Mac build requires macOS 15 or later. It is locally signed and has not been notarized by Apple. Windows 10/11 requires WebView2. Android requires 8.0 or later. The iOS/iPadOS 17+ package is unsigned and requires signing before installation. [Release notes and SHA-256 checksums][release]
 
 ## License
 
 [GNU GPL-3.0-only](https://www.gnu.org/licenses/gpl-3.0.html)
+
+[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.0.0
+[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-macOS-Universal.dmg
+[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-Desktop_3.0.0_x64_portable.exe
+[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-Android_3.0.0.apk
+[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-iOS_3.0.0.ipa
