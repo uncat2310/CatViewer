@@ -395,8 +395,8 @@
 			INFOPLIST_FILE = Info.plist;
 			CODE_SIGN_ENTITLEMENTS = CatViewer.entitlements;
 			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
-			MARKETING_VERSION = 2.1.25;
-			CURRENT_PROJECT_VERSION = 20125;
+			MARKETING_VERSION = 2.1.26;
+			CURRENT_PROJECT_VERSION = 20126;
 			};
 		};
 		00000000000000000000002F = {
@@ -409,8 +409,8 @@
 			INFOPLIST_FILE = Info.plist;
 			CODE_SIGN_ENTITLEMENTS = CatViewer.entitlements;
 			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
-			MARKETING_VERSION = 2.1.25;
-			CURRENT_PROJECT_VERSION = 20125;
+			MARKETING_VERSION = 2.1.26;
+			CURRENT_PROJECT_VERSION = 20126;
 			};
 		};
 		000000000000000000000030 = {

@@ -1,6 +1,10 @@
 import Foundation
 import Security
 
+#if os(macOS)
+import Synchronization
+#endif
+
 // MARK: - Keychain Session Store
 
 final class KeychainSessionStore: @unchecked Sendable {
@@ -79,7 +83,7 @@ final class PreferencesStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let data = defaults.data(forKey: key),
-              var decoded = try? JSONDecoder().decode(Preferences.self, from: data)
+            var decoded = try? JSONDecoder().decode(Preferences.self, from: data)
         else {
             return Preferences()
         }
@@ -101,6 +105,57 @@ final class PreferencesStore: @unchecked Sendable {
 
 // MARK: - Library Store
 
+#if os(macOS)
+/// Cache JSON objects on the serial I/O queue. Each save still produces a complete library.json.
+private struct LibraryJSON {
+    private var buckets = [Data]()
+    private static let count = UInt64.bitWidth
+
+    static func bucket(for key: String) -> Int {
+        key.hashValue & (count - 1)
+    }
+
+    mutating func encode(_ entries: [String: LibraryEntry], changed: UInt64) throws -> Data {
+        guard entries.count >= 512 else {
+            buckets.removeAll()
+            return try JSONEncoder().encode(entries)
+        }
+
+        let dirty = buckets.isEmpty ? UInt64.max : changed
+        var groups = Array(repeating: [String: LibraryEntry](), count: Self.count)
+        for (key, entry) in entries {
+            let index = Self.bucket(for: key)
+            if dirty & (1 << index) != 0 { groups[index][key] = entry }
+        }
+        if buckets.isEmpty { buckets = Array(repeating: Data(), count: Self.count) }
+        // A cold save can encode multiple independent groups in parallel.
+        let jobs = groups.enumerated().filter { dirty & (1 << $0.offset) != 0 }
+        let results = Mutex(Array(repeating: Result<Data, Error>.success(Data()), count: jobs.count))
+        DispatchQueue.concurrentPerform(iterations: jobs.count) { i in
+            let group = jobs[i].element
+            guard !group.isEmpty else { return }
+            let result = Result { try JSONEncoder().encode(group) }
+            results.withLock { $0[i] = result }
+        }
+        try results.withLock { values in
+            for i in jobs.indices { buckets[jobs[i].offset] = try values[i].get() }
+        }
+
+        // Join nonempty objects without their outer braces. JSONEncoder handles all keys and values.
+        let size = buckets.reduce(0) { $0 + $1.count }
+        var data = Data(capacity: size + 2)
+        data.append(UInt8(ascii: "{"))
+        for bucket in buckets where !bucket.isEmpty {
+            if data.count > 1 { data.append(UInt8(ascii: ",")) }
+            data.append(bucket.dropFirst().dropLast())
+        }
+        data.append(UInt8(ascii: "}"))
+        if size > 4 * 1024 * 1024 { buckets.removeAll() }
+        return data
+    }
+}
+#endif
+
 final class LibraryStore: @unchecked Sendable {
     private let fileURL: URL
     private let lock = NSLock()
@@ -111,13 +166,17 @@ final class LibraryStore: @unchecked Sendable {
     private var revision: UInt64 = 0
     private var savedRevision: UInt64 = 0
     #if os(macOS)
+    private var changedBuckets: UInt64 = .max
+    private var json = LibraryJSON()
     private var nextProgressWrite = DispatchTime.now()
     #endif
     private var removedBeforeLoad = Set<String>()
     private var historyClearedBeforeLoad = false
 
     init(directory: URL? = nil) {
-        let base = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base =
+            directory
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("CatViewer", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         self.fileURL = base.appendingPathComponent("library.json")
@@ -237,6 +296,9 @@ final class LibraryStore: @unchecked Sendable {
                 }
             }
             entries = kept
+            #if os(macOS)
+            changedBuckets = .max
+            #endif
             revision &+= 1
             return kept
         }
@@ -259,6 +321,9 @@ final class LibraryStore: @unchecked Sendable {
 
     private func putLocked(_ entry: LibraryEntry) {
         revision &+= 1
+        #if os(macOS)
+        changedBuckets |= 1 << LibraryJSON.bucket(for: entry.gallery.key)
+        #endif
         if !entry.favorite && entry.page == 0 {
             if !loadedFromDisk { removedBeforeLoad.insert(entry.gallery.key) }
             entries.removeValue(forKey: entry.gallery.key)
@@ -279,17 +344,7 @@ final class LibraryStore: @unchecked Sendable {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.pendingPersist = nil
-                // Snapshot under the lock, encode on the serial I/O queue. A failed write stays dirty.
-                let snapshot = self.lock.withLock { () -> (UInt64, [String: LibraryEntry])? in
-                    guard self.loadedFromDisk, self.savedRevision != self.revision else { return nil }
-                    return (self.revision, self.entries)
-                }
-                guard let (version, copy) = snapshot, let data = try? JSONEncoder().encode(copy),
-                      (try? data.write(to: self.fileURL, options: .atomic)) != nil else { return }
-                self.lock.withLock { self.savedRevision = version }
-                #if os(macOS)
-                self.nextProgressWrite = .now() + 4
-                #endif
+                self.persistSnapshot()
             }
             self.pendingPersist = work
             if immediate {
@@ -304,9 +359,42 @@ final class LibraryStore: @unchecked Sendable {
         }
     }
 
+    // Capture the dirty set and entries together. Later edits belong to the next snapshot.
+    private func persistSnapshot() {
+        #if os(macOS)
+        var changed: UInt64 = 0
+        #endif
+        let snapshot = lock.withLock { () -> (UInt64, [String: LibraryEntry])? in
+            guard loadedFromDisk, savedRevision != revision else { return nil }
+            #if os(macOS)
+            changed = changedBuckets
+            changedBuckets = 0
+            #endif
+            return (revision, entries)
+        }
+        guard let (version, copy) = snapshot else { return }
+        do {
+            #if os(macOS)
+            let data = try json.encode(copy, changed: changed)
+            #else
+            let data = try JSONEncoder().encode(copy)
+            #endif
+            try data.write(to: fileURL, options: .atomic)
+            lock.withLock { savedRevision = version }
+            #if os(macOS)
+            nextProgressWrite = .now() + 4
+            #endif
+        } catch {
+            #if os(macOS)
+            // Leave the revision dirty and rebuild all buckets on retry.
+            json = LibraryJSON()
+            #endif
+        }
+    }
+
     private static func readFromDisk(url: URL) -> [String: LibraryEntry] {
         guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([String: LibraryEntry].self, from: data)
+            let decoded = try? JSONDecoder().decode([String: LibraryEntry].self, from: data)
         else { return [:] }
         return decoded
     }
@@ -321,7 +409,9 @@ final class DownloadStore: @unchecked Sendable {
     private var records: [String: DownloadRecord] = [:]
 
     init(directory: URL? = nil) {
-        let base = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base =
+            directory
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("CatViewer", isDirectory: true)
         self.offlineRoot = base.appendingPathComponent("offline", isDirectory: true)
         try? FileManager.default.createDirectory(at: offlineRoot, withIntermediateDirectories: true)
@@ -363,11 +453,11 @@ final class DownloadStore: @unchecked Sendable {
         for name in items {
             // Canonical %05d names, excluding alternate spellings like +0001 or 000001.
             guard name.hasSuffix(".image"), name.utf8.count >= 11,
-                  name.utf8.count == 11 || !name.hasPrefix("0"),
-                  !name.hasPrefix("+"), let page = Int(name.dropLast(6)),
-                  page > 0, page <= record.gallery.pages,
-                  fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
-                  info.st_mode & S_IFMT == S_IFREG, info.st_size > 0
+                name.utf8.count == 11 || !name.hasPrefix("0"),
+                !name.hasPrefix("+"), let page = Int(name.dropLast(6)),
+                page > 0, page <= record.gallery.pages,
+                fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                info.st_mode & S_IFMT == S_IFREG, info.st_size > 0
             else { continue }
             visit(page)
         }
@@ -414,7 +504,7 @@ final class DownloadStore: @unchecked Sendable {
 
     private static func readFromDisk(url: URL) -> [String: DownloadRecord] {
         guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([String: DownloadRecord].self, from: data)
+            let decoded = try? JSONDecoder().decode([String: DownloadRecord].self, from: data)
         else { return [:] }
         return decoded
     }

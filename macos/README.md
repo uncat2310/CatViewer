@@ -1,10 +1,10 @@
-# CatViewer for macOS · 2.1.25
+# CatViewer for macOS · 2.1.26
 
 独立的 SwiftUI + AppKit 应用，最低支持 macOS 15。通过 Xcode 工程直接引用同仓 iOS 端的模型、协议解析、缓存、预读、书库和 ZIP 写入器。Xcode 通过 Swift Package Manager 解析 Sparkle 2.11.0。应用使用独立标识符 `org.ehviewer.macos` 和 macOS 沙盒。
 
 ## 安装和更新
 
-[下载 macOS 通用安装包](https://github.com/uncat2310/CatViewer/releases/download/v2.1.25/CatViewer-macOS-Universal.dmg)。打开 DMG，把 CatViewer 拖到「应用程序」，推出磁盘后从「应用程序」启动。从 2.1.24 或更早版本升级时，先按 ⌘Q 退出旧版，再手动替换一次。
+[下载 macOS 通用安装包](https://github.com/uncat2310/CatViewer/releases/download/v2.1.26/CatViewer-macOS-Universal.dmg)。打开 DMG，把 CatViewer 拖到「应用程序」，推出磁盘后从「应用程序」启动。从 2.1.24 或更早版本升级时，先按 ⌘Q 退出旧版，再手动替换一次。
 
 从 2.1.25 开始，在「设置 → 通用」中开启「启动时检查更新」，或从 CatViewer 菜单选择「检查更新」。看到新版本后，先完成手头的操作，再点「安装更新」。应用会下载并验证安装包，退出、原位替换并重新启动。选择「稍后提醒我」可以继续阅读。
 

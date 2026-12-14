@@ -377,6 +377,97 @@ final class MacTests: XCTestCase {
         XCTAssertEqual(restored[gallery.key]?.favorite, true)
     }
 
+    private func seedLibrary(count: Int = 640) throws -> [String: LibraryEntry] {
+        var entries = [String: LibraryEntry]()
+        for id in 1...count {
+            let book = Gallery(
+                url: "https://e-hentai.org/g/\(id)/abcdef1212/", title: "书 \(id) \"\\\n{},📚", pages: 100)
+            entries[book.key] = LibraryEntry(gallery: book, page: 1, timestamp: 123, favorite: id <= 600)
+        }
+        try JSONEncoder().encode(entries).write(to: directory.appendingPathComponent("library.json"), options: .atomic)
+        return entries
+    }
+
+    func testLargeLibraryEveryFlushIsACompleteSnapshot() async throws {
+        var expected = try seedLibrary()
+        let store = LibraryStore(directory: directory)
+        _ = await store.loadAsync()
+        let file = directory.appendingPathComponent("library.json")
+        func verify() throws {
+            store.flushBeforeTermination()
+            let disk = try JSONDecoder().decode([String: LibraryEntry].self, from: Data(contentsOf: file))
+            XCTAssertEqual(disk, expected)
+        }
+        for page in 2...5 {
+            expected[gallery.key] = try XCTUnwrap(store.recordProgress(gallery: gallery, page: page))
+            try verify()
+        }
+        let other = try XCTUnwrap(expected.values.first { !$0.favorite }).gallery
+        _ = store.removeProgress(gallery: other)
+        expected[other.key] = nil
+        expected[gallery.key] = store.toggleFavorite(gallery: gallery)
+        try verify()
+        expected = store.clearHistory()
+        XCTAssertEqual(expected.count, 599)
+        try verify()
+        expected[other.key] = store.toggleFavorite(gallery: other)
+        try verify()
+        let reopened = await LibraryStore(directory: directory).loadAsync()
+        XCTAssertEqual(reopened, expected)
+    }
+
+    func testLargeLibraryRetriesFailedFlushWithNewChanges() async throws {
+        var expected = try seedLibrary()
+        let store = LibraryStore(directory: directory)
+        _ = await store.loadAsync()
+        expected[gallery.key] = store.recordProgress(gallery: gallery, page: 2)
+        store.flushBeforeTermination()
+        let file = directory.appendingPathComponent("library.json")
+        let backup = directory.appendingPathComponent("before.json")
+        try FileManager.default.moveItem(at: file, to: backup)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        try Data([1]).write(to: file.appendingPathComponent("block"))
+        expected[gallery.key] = store.recordProgress(gallery: gallery, page: 3)
+        store.flushBeforeTermination()
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: backup, to: file)
+        let other = try XCTUnwrap(expected.values.first { !$0.favorite }).gallery
+        expected[other.key] = store.toggleFavorite(gallery: other)
+        store.flushBeforeTermination()
+        let reopened = await LibraryStore(directory: directory).loadAsync()
+        XCTAssertEqual(reopened, expected)
+    }
+
+    func testLibraryCacheDoesNotSurviveCrossingSizeThreshold() async throws {
+        var expected = try seedLibrary(count: 512)
+        let store = LibraryStore(directory: directory)
+        _ = await store.loadAsync()
+        expected[gallery.key] = store.recordProgress(gallery: gallery, page: 3)
+        store.flushBeforeTermination()
+        _ = store.toggleFavorite(gallery: gallery)
+        _ = store.removeProgress(gallery: gallery)
+        expected[gallery.key] = nil
+        store.flushBeforeTermination()
+        let added = Gallery(url: "https://e-hentai.org/g/888/abcdef1212/", title: "Added")
+        expected[added.key] = store.toggleFavorite(gallery: added)
+        store.flushBeforeTermination()
+        let reopened = await LibraryStore(directory: directory).loadAsync()
+        XCTAssertEqual(reopened, expected)
+    }
+
+    func testLargeLibraryKeepsEditsDuringAsyncFlush() async throws {
+        var expected = try seedLibrary()
+        let store = LibraryStore(directory: directory)
+        _ = await store.loadAsync()
+        for (index, entry) in Array(expected.values).enumerated() {
+            expected[entry.id] = store.recordProgress(gallery: entry.gallery, page: 2 + index % 90)
+            if index.isMultiple(of: 50) { store.flushNow() }
+        }
+        store.flushBeforeTermination()
+        let reopened = await LibraryStore(directory: directory).loadAsync()
+        XCTAssertEqual(reopened, expected)
+    }
+
     func testCachedDownloadIsIndependentOfCacheReplacement() async throws {
         let store = DownloadStore(directory: directory)
         let repo = GalleryRepository(network: NetworkClient(), downloads: store, imageCache: ImageCache())
