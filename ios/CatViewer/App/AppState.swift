@@ -20,8 +20,11 @@ struct BrowseState: Equatable {
     }
 
     func switching(to next: CatalogRequest) -> BrowseState {
-        BrowseState(request: next, scrollResetToken: scrollResetToken,
-                    outgoing: next.channel == .cloud ? nil : visibleResult.value)
+        let canRetain = next.channel != .cloud && next.query == request.query && next.exclude == request.exclude
+        return BrowseState(
+            request: next, scrollResetToken: scrollResetToken,
+            outgoing: canRetain ? visibleResult.value : nil
+        )
     }
 
     /// Keep page offsets and the scroll token when loading or restoring the previous results.

@@ -34,8 +34,7 @@ struct GalleryGridView: View {
                     SkeletonGalleryCard(compact: compact)
                 }
             } else {
-                // Keep stable gallery IDs without copying the entire continuous feed on layout changes.
-                ForEach(galleries.indices.lazy.map { ($0, galleries[$0]) }, id: \.1.id) { index, item in
+                ForEach(IndexedGalleries(items: galleries), id: \.item.id) { index, item in
                     GalleryTile(
                         gallery: item.forRanking(on: rankingSite),
                         compact: compact,
@@ -48,7 +47,18 @@ struct GalleryGridView: View {
             }
         }
         .scrollTargetLayout(isEnabled: trackVisibility)
+        // A list and a grid cannot share cached lazy rows across layout changes.
+        .id(compact)
     }
+}
+
+// Store the actual gallery array in the collection. A lazy map over an unchanged
+// index range can keep old rows when a search returns the same number of items.
+private struct IndexedGalleries: RandomAccessCollection {
+    let items: [Gallery]
+    var startIndex: Int { items.startIndex }
+    var endIndex: Int { items.endIndex }
+    subscript(index: Int) -> (index: Int, item: Gallery) { (index, items[index]) }
 }
 
 // Only observe the scroll view. Binding its scroll position back to the page
@@ -309,6 +319,8 @@ private struct GalleryTagStrip: View {
 }
 
 private struct CompactGalleryRow: View {
+    // Keep the metadata baseline even when the server omits the tag strip.
+    @ScaledMetric(relativeTo: .subheadline) private var minimumContentHeight: CGFloat = 119
     let gallery: Gallery
     let savedPage: Int
     let isOffline: Bool
@@ -358,9 +370,10 @@ private struct CompactGalleryRow: View {
                 }
                 .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: 100, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: max(100, minimumContentHeight), alignment: .leading)
         }
         .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .catCard()
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

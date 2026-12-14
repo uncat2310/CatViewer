@@ -243,6 +243,7 @@ struct SavedSearch: Hashable, Codable {
     }
 }
 
+#if os(macOS)
 struct SavedSearchButton: View {
     @State private var showing = false
     let current: SavedSearch
@@ -311,27 +312,106 @@ struct SavedSearchPanel: View {
             }
         }
         .padding()
-        #if os(macOS)
-            .frame(width: 350, height: saved.isEmpty ? nil : min(408, 92 + CGFloat(saved.count) * 54))
-        #else
-            .frame(idealWidth: 350, maxHeight: .infinity, alignment: .topLeading)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        #endif
+        .frame(width: 350, height: saved.isEmpty ? nil : min(408, 92 + CGFloat(saved.count) * 54))
     }
 
-    private var rowHeight: CGFloat {
-        #if os(macOS)
-            30
-        #else
-            44
-        #endif
+    private let rowHeight: CGFloat = 30
+
+    private func store(_ next: [SavedSearch]) {
+        if let encoded = try? JSONEncoder().encode(next) { data = encoded }
+    }
+}
+
+#else
+extension SavedSearch: Identifiable {
+    var id: Self { self }
+}
+
+struct SavedSearchPanel: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("catalog.savedSearches.v1") private var data = Data()
+    @State private var query: String
+    @FocusState private var editing: Bool
+    let exclude: Int
+    let apply: (SavedSearch) -> Void
+
+    init(current: SavedSearch, apply: @escaping (SavedSearch) -> Void) {
+        _query = State(initialValue: current.query)
+        exclude = current.exclude
+        self.apply = apply
+    }
+
+    var body: some View {
+        let saved = SavedSearch.read(data)
+        let item = SavedSearch(query, exclude)
+        let exists = saved.contains(item)
+        let canSave = item.valid && !exists && galleryAddress(item.query) == nil
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        TextField("输入关键词或标签", text: $query)
+                            .focused($editing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit {
+                                if canSave { store([item] + saved) }
+                            }
+                        Button(exists ? "已保存" : "保存") {
+                            editing = false
+                            store([item] + saved)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(!canSave)
+                    }
+                } footer: {
+                    if exclude != 0 {
+                        Text("同时保存分类筛选 · \(SavedSearch("", exclude).title)")
+                    } else if saved.isEmpty {
+                        Text("可以直接添加关键词，点已保存的条目即可搜索。")
+                    }
+                }
+                if !saved.isEmpty {
+                    Section("已保存的搜索") {
+                        ForEach(saved) { savedItem in
+                            Button {
+                                dismiss()
+                                apply(savedItem)
+                            } label: {
+                                Label(savedItem.title, systemImage: "magnifyingglass")
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.leading)
+                            }
+                        }
+                        .onDelete { offsets in
+                            var next = saved
+                            next.remove(atOffsets: offsets)
+                            store(next)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("常用搜索")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭", systemImage: "xmark") { dismiss() }
+                }
+                if !saved.isEmpty {
+                    ToolbarItem(placement: .primaryAction) { EditButton() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func store(_ next: [SavedSearch]) {
         if let encoded = try? JSONEncoder().encode(next) { data = encoded }
     }
 }
+#endif
 
 struct TagSettingsLink: View {
     var body: some View {

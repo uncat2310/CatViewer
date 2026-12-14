@@ -279,6 +279,7 @@ struct CatalogContentView<ExtraErrorActions: View>: View {
             ) { gallery in
                 appState.openDetail(gallery)
             }
+            .id(result.value?.url)
 
             if let catalog = result.value, !catalog.galleries.isEmpty {
                 if showFooterError, let error = result.error {
@@ -362,12 +363,15 @@ struct CachedCoverView: View {
     var allowRetryButton: Bool = false
 
     @State private var image: UIImage?
+    @State private var loadedURL: String?
     @State private var failed = false
     @State private var reloadToken = 0
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let displayImage = image ?? appState.imageCache.cachedCover(urlString: urlString, maxPixelSize: maxPixelSize)
+        let displayImage =
+            (loadedURL == urlString ? image : nil)
+            ?? appState.imageCache.cachedCover(urlString: urlString, maxPixelSize: maxPixelSize)
         // Decoding a cover must never change the size of an existing grid row.
         CatTheme.surfaceTertiary.overlay {
             if let displayImage {
@@ -405,6 +409,11 @@ struct CachedCoverView: View {
         .contentShape(Rectangle())
         .allowsHitTesting(allowRetryButton && failed)
         .task(id: "\(urlString)#\(reloadToken)") {
+            if loadedURL != urlString {
+                loadedURL = urlString
+                image = nil
+                failed = false
+            }
             guard !urlString.isEmpty else {
                 image = nil
                 failed = false

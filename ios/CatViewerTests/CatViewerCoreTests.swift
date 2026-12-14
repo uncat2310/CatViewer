@@ -139,6 +139,28 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(failed.scrollResetToken, live.scrollResetToken)
     }
 
+    func testNewSearchDropsPreviousResultsAndCursor() throws {
+        let request = CatalogRequest(site: .public, query: "landscape")
+        let cursor = request.url().appendingQueryItem(name: "next", value: "320")
+        let page = Catalog(
+            galleries: [Gallery(url: "https://e-hentai.org/g/320/0123456789/", title: "First")],
+            url: cursor, first: nil, previous: nil, next: nil, last: nil, folders: [], resultCount: ""
+        )
+        let previous = BrowseState(request: request).showing(page, page: 2)
+        let saved = SavedSearch("  天空 & 海  ", 2)
+        let next = CatalogRequest(site: .public, query: saved.query, exclude: saved.exclude)
+        let pending = previous.switching(to: next).replacingResult(LoadState(busy: true))
+        XCTAssertNil(pending.visibleResult.value)
+        XCTAssertTrue(pending.pages.isEmpty)
+        XCTAssertEqual(pending.activeVisiblePage, 1)
+        XCTAssertEqual(pending.request.url().queryValue(for: "f_search"), "天空 & 海")
+        XCTAssertEqual(pending.request.url().queryValue(for: "f_cats"), "2")
+        XCTAssertNil(pending.request.url().queryValue(for: "next"))
+        XCTAssertNil(previous.switching(to: CatalogRequest(site: .public, query: "mountain")).outgoing)
+        XCTAssertNil(previous.switching(to: CatalogRequest(site: .public, query: "landscape", exclude: 2)).outgoing)
+        XCTAssertNil(previous.switching(to: CatalogRequest(site: .public)).outgoing)
+    }
+
     func testCloudSortAndCursor() throws {
         var request = CatalogRequest(site: .public, channel: .cloud, query: "art", folder: 2)
         XCTAssertEqual(request.url().query, "f_search=art&favcat=2&inline_set=fs_f")
