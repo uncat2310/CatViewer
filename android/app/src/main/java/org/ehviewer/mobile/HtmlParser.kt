@@ -27,9 +27,12 @@ object HtmlParser {
     }
 
     private val pageCount = Regex("""([\d,]+)\s+pages?\b""", RegexOption.IGNORE_CASE)
-    private val cssImage = Regex("""url\(\s*['"]?([^'")]+)['"]?\)""")
-    private val dimensions = Regex("""(width|height):\s*(\d+)px""")
-    private val coordinates = Regex("""\)\s*(-?\d+)px\s+(-?\d+)px""")
+    private val cssImage = Regex("""url\(\s*['"]?([^'")]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
+    private val dimensions = Regex("""(?:^|;)\s*(width|height)\s*:\s*(\d{1,6})px\b""", RegexOption.IGNORE_CASE)
+    private val coordinates = Regex(
+        """(?:\)|background-position\s*:)\s*(?:no-repeat\s+)?(-?\d{1,6}px|-?0)\s+(-?\d{1,6}px|-?0)(?=[\s;/!]|$)""",
+        RegexOption.IGNORE_CASE
+    )
     private val retry = Regex("""\bnl\(['"]([^'"]+)['"]\)""")
     private val showKey = Regex("""\bshowkey\s*=\s*['"]([0-9a-zA-Z_-]+)['"]""")
     private val ratingPos = Regex("""(-?\d+)px\s+(-?\d+)px""")
@@ -333,21 +336,25 @@ object HtmlParser {
             val parts = link.pathSegments
             if (parts.size < 3 || parts[0] != "s" || parts[2].substringBefore('-') != gid) return@mapNotNull null
             val page = parts[2].substringAfter('-').toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
-            val style = a.selectFirst("[style*=url]")?.attr("style")?.takeIf { "url(" in it }
-                ?: a.attr("style").takeIf { "url(" in it }
-                ?: a.parent()?.attr("style")?.takeIf { "url(" in it }
+            val style = a.selectFirst("[style*=url]")?.attr("style")?.takeIf { it.contains("url(", ignoreCase = true) }
+                ?: a.attr("style").takeIf { it.contains("url(", ignoreCase = true) }
+                ?: a.parent()?.attr("style")?.takeIf { it.contains("url(", ignoreCase = true) }
                 ?: ""
             val image = cssImage.find(style)?.groupValues?.get(1)?.let { safeImage(base, it) }
                 ?: a.selectFirst("img")?.let { imageUrl(base, it) }.orEmpty()
             var width: Int? = null
             var height: Int? = null
             for (m in dimensions.findAll(style)) {
-                if (m.groupValues[1] == "width") width = m.groupValues[2].toInt()
+                if (m.groupValues[1].equals("width", ignoreCase = true)) width = m.groupValues[2].toInt()
                 else height = m.groupValues[2].toInt()
             }
             val xy = coordinates.find(style)
-            val sprite = if (xy != null && width != null && height != null) {
-                Sprite(-xy.groupValues[1].toInt(), -xy.groupValues[2].toInt(), width, height)
+            val x = xy?.groupValues?.get(1)?.lowercase()?.removeSuffix("px")?.toInt()
+            val y = xy?.groupValues?.get(2)?.lowercase()?.removeSuffix("px")?.toInt()
+            val sprite = if (x != null && y != null && x <= 0 && y <= 0 &&
+                width != null && height != null && width > 0 && height > 0
+            ) {
+                Sprite(-x, -y, width, height)
             } else null
             page to Preview(page, link, image, sprite)
         }.toMap()

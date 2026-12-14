@@ -118,6 +118,12 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     val startDownload = rememberDownloadStarter(vm)
 
     val previews = remember(latest?.previews) { latest?.previews?.values.orEmpty().sortedBy(Preview::page) }
+    val previewAspect = remember(previews) {
+        val ratios = previews.mapNotNull { it.sprite }
+            .filter { it.width > 0 && it.height > 0 }
+            .map { it.width.toFloat() / it.height }.sorted()
+        ratios.getOrNull(ratios.size / 2)?.coerceIn(0.56f, 1.8f) ?: 0.72f
+    }
     val previewsBySheet = remember(previews) {
         previews.filter { it.sprite != null && it.image.isNotBlank() }.groupBy(Preview::image)
     }
@@ -543,28 +549,37 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                     image = resolved
                     thumbFailed = resolved == null
                 }
-                Cover(
-                    model = image,
-                    radius = 10.dp,
-                    showPlaceholderIcon = !thumbFailed,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.74f)
-                        .clickable(onClickLabel = "阅读第 ${preview.page} 页") { vm.openReader(gallery, preview.page) }
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clickable(onClickLabel = "阅读第 ${preview.page} 页") { vm.openReader(gallery, preview.page) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (thumbFailed) {
-                        IconButton(
-                            onClick = { attempt++ },
-                            modifier = Modifier.align(Alignment.Center).size(48.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.Refresh,
-                                contentDescription = "重试加载第 ${preview.page} 页预览",
-                                tint = colors.onSurfaceVariant
-                            )
+                    Cover(
+                        model = image,
+                        radius = 6.dp,
+                        fitPage = true,
+                        showPlaceholderIcon = !thumbFailed,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(previewAspect)
+                    ) {
+                        if (thumbFailed) {
+                            IconButton(
+                                onClick = { attempt++ },
+                                modifier = Modifier.align(Alignment.Center).size(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Refresh,
+                                    contentDescription = "重试加载第 ${preview.page} 页预览",
+                                    tint = colors.onSurfaceVariant
+                                )
+                            }
                         }
                     }
-                    CoverBadge("${preview.page}", outerPadding = 5.dp, compact = true)
+                    Text(
+                        preview.page.toString(),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = colors.onSurfaceVariant
+                    )
                 }
             }
 

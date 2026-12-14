@@ -228,7 +228,9 @@ actor GalleryRepository {
             guard let data = try? Data(contentsOf: file),
                   let snap = try? JSONDecoder().decode(CatalogSnapshot.self, from: data)
             else { return nil }
-            let fresh = isSnapshotFresh(savedAt: snap.savedAt, metaMinutes: metaMinutes)
+            // Disk snapshots can predate changes to hidden tags or language exclusions.
+            let checkProfile = session.connected && url.path == "/" && url.query == nil
+            let fresh = !checkProfile && isSnapshotFresh(savedAt: snap.savedAt, metaMinutes: metaMinutes)
             return (snap.catalog, fresh)
         }.value
     }

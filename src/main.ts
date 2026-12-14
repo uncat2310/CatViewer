@@ -28,7 +28,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.1';
+const APP_VERSION = '3.1.2';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -1529,8 +1529,12 @@ function rowTags(item: Gallery): string {
   return `<span class="row-tags">${chips.join('')}${tags.length > 6 ? `<span>+${tags.length - 6}</span>` : ''}</span>`;
 }
 
+function layoutActionLabel() {
+  return listMode ? '切换为封面网格' : '切换为详细列表';
+}
+
 function layoutButton() {
-  const label = listMode ? '切换到网格视图' : '切换到列表视图';
+  const label = layoutActionLabel();
   return `<button type="button" class="icon-btn" data-action="toggle-layout" aria-label="${label}" title="${label}">${icon(listMode ? 'grid' : 'list', 16)}</button>`;
 }
 
@@ -1557,8 +1561,9 @@ function toggleGalleryLayout(button: HTMLElement) {
     grid?.querySelectorAll('.row-tags').forEach(row => row.remove());
   }
   grid?.classList.toggle('gallery-list', listMode);
-  button.outerHTML = layoutButton();
-  document.querySelector<HTMLElement>('[data-action="toggle-layout"]')?.focus({ preventScroll: true });
+  button.title = layoutActionLabel();
+  button.setAttribute('aria-label', button.title);
+  button.innerHTML = icon(listMode ? 'grid' : 'list', 16);
   if (anchor && scroller) scroller.scrollTop += anchor.getBoundingClientRect().top - top - offset;
   updateLiveVisiblePageFromScroll();
   renderFloatingPager();
@@ -2086,19 +2091,18 @@ function renderDetailView(): string {
         : `<button type="button" class="btn" data-action="start-download">${icon('download', 15)}<span>继续下载 (${dl.completed}/${dl.total})</span></button>`;
 
   const renderPreview = (item: PreviewItem, idx: number) => {
-    let media = `<span class="preview-index">#${item.page}</span>`;
+    let media = icon('book', 22);
     if (item.thumb_url) {
       const tUrl = thumbSrc(item.thumb_url, g.url);
       if (item.sprite_x !== null && item.sprite_y !== null && item.width && item.height) {
         const scale = Math.min(100 / item.width, 144 / item.height, 1);
-        const transformCss = scale < 1 ? `;transform:scale(${scale.toFixed(4)});flex:none` : '';
-        media = `<div class="preview-sprite" style="width:${item.width}px;height:${item.height}px;background-image:url('${esc(tUrl)}');background-position:${item.sprite_x}px ${item.sprite_y}px${transformCss}"></div>`;
+        media = `<span class="preview-sprite" style="width:${item.width}px;height:${item.height}px;background-image:url('${esc(tUrl)}');background-position:${item.sprite_x}px ${item.sprite_y}px;--preview-scale:${scale}"></span>`;
       } else {
         const loadAttr = idx < 20 ? 'loading="eager"' : 'loading="lazy"';
         media = `<img src="${esc(tUrl)}" alt="第 ${item.page} 页" ${loadAttr} decoding="async" />`;
       }
     }
-    return `<button type="button" class="preview-tile" data-read-page="${item.page}">
+    return `<button type="button" class="preview-tile" aria-label="阅读第 ${item.page} 页" data-read-page="${item.page}">
       <span class="preview-box">${media}</span>
       <span class="preview-index">${item.page}</span>
     </button>`;

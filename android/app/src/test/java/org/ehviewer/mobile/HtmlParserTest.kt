@@ -115,6 +115,20 @@ class HtmlParserTest {
         assertFalse(data.previews.containsKey(2))
     }
 
+    @Test fun previewOffsetsAcceptUnitlessZeroAndSeparateBackgroundPosition() {
+        val data = HtmlParser.detail(gallery, """
+            <h1 id="gn">Sample</h1><div id="gdt">
+            <a href="/s/a0b1c2d3e4/1234-1"><div style="width:200px;height:114px;background:url(https://ehgt.org/m/x.jpg) -400px 0 no-repeat"></div></a>
+            <a href="/s/a0b1c2d3e4/1234-2" style="max-width:80px; width : 100px; HEIGHT:140px;background-image:url(https://ehgt.org/m/x.jpg);background-position: 0 -140px"></a>
+            <a href="/s/a0b1c2d3e4/1234-3"><img src="https://ehgt.org/m/y.jpg"></a>
+            </div>
+        """.trimIndent()).previews
+        assertEquals(Sprite(400, 0, 200, 114), data.getValue(1).sprite)
+        assertEquals(Sprite(0, 140, 100, 140), data.getValue(2).sprite)
+        assertNull(data.getValue(3).sprite)
+        assertEquals("https://ehgt.org/m/y.jpg", data.getValue(3).image)
+    }
+
     @Test fun imagePageExtractsOriginalAndNodeRetry() {
         val image = HtmlParser.image(gallery, """
             <img id="img" src="https://cache.hath.network/h/stream.jpg">

@@ -888,23 +888,20 @@ type SpriteStyle = (Option<String>, Option<i32>, Option<i32>, Option<u32>, Optio
 
 fn parse_sprite_style(base: &Url, style: &str) -> SpriteStyle {
     let url = style_image(base, style);
-    let (sx, sy) = re!(r"url\([^)]+\)\s+(-?\d+)(?:px)?\s+(-?\d+)(?:px)?")
+    let (sx, sy) = re!(r"(?i)(?:\)|background-position\s*:)\s*(?:no-repeat\s+)?(-?\d{1,6}px|-?0)\s+(-?\d{1,6}px|-?0)(?:[\s;/!]|$)")
         .captures(style)
-        .map(|c| {
-            (
-                c.get(1).and_then(|m| m.as_str().parse::<i32>().ok()),
-                c.get(2).and_then(|m| m.as_str().parse::<i32>().ok()),
-            )
+        .and_then(|c| {
+            let offset = |i| c.get(i)?.as_str().trim_end_matches(['p', 'x', 'P', 'X']).parse::<i32>().ok();
+            Some((offset(1)?, offset(2)?))
         })
-        .unwrap_or((None, None));
-    let w = re!(r"width\s*:\s*(\d+)px")
+        .filter(|&(x, y)| x <= 0 && y <= 0)
+        .unzip();
+    let w = re!(r"(?i)(?:^|;)\s*width\s*:\s*(\d{1,6})px\b")
         .captures(style)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<u32>().ok());
-    let h = re!(r"height\s*:\s*(\d+)px")
+        .and_then(|c| c[1].parse::<u32>().ok());
+    let h = re!(r"(?i)(?:^|;)\s*height\s*:\s*(\d{1,6})px\b")
         .captures(style)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<u32>().ok());
+        .and_then(|c| c[1].parse::<u32>().ok());
 
     (url, sx, sy, w, h)
 }
@@ -921,22 +918,18 @@ pub fn parse_previews(root: ElementRef, base: &Url) -> BTreeMap<usize, PreviewIt
             continue;
         };
 
-        // Prefer the embedded sprite, then a standalone image, then legacy parent styles.
-        let (thumb_url, sprite_x, sprite_y, width, height) = if let Some(style) = a
-            .select(sel!("div[style*='url(']"))
-            .next()
-            .and_then(|div| div.attr("style"))
-        {
-            parse_sprite_style(base, style)
-        } else if let Some(img) = a.select(sel!("img")).next() {
-            (image_element(base, img), None, None, None, None)
-        } else {
-            a.parent()
-                .and_then(ElementRef::wrap)
-                .and_then(|parent| parent.attr("style"))
-                .filter(|style| style.contains("url("))
-                .map(|style| parse_sprite_style(base, style))
-                .unwrap_or_default()
+        // Legacy pages put a spacer image inside an anchor whose parent holds the actual sheet.
+        let sheet = a.select(sel!("[style*='url(']")).next()
+            .and_then(|el| el.attr("style"))
+            .or_else(|| a.attr("style").filter(|s| s.contains("url(")))
+            .or_else(|| a.parent().and_then(ElementRef::wrap)?.attr("style"))
+            .map(|style| parse_sprite_style(base, style))
+            .unwrap_or_default();
+        let (thumb_url, sprite_x, sprite_y, width, height) = match sheet {
+            (Some(_), Some(_), Some(_), Some(_), Some(_)) => sheet,
+            _ => a.select(sel!("img")).find_map(|img| image_element(base, img))
+                .map(|src| (Some(src), None, None, None, None))
+                .unwrap_or(sheet),
         };
 
         map.insert(

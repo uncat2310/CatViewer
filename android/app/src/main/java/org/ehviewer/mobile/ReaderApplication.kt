@@ -132,7 +132,10 @@ class ReaderApplication : Application(), ImageLoaderFactory {
         val initialSite = preferences.state.value.site
         val initialRequest = CatalogRequest(initialSite, Channel.Latest)
         startupSnapshot = initialRequest to appScope.async(Dispatchers.IO) {
-            runCatching { repository.catalogSnapshot(initialRequest.url()) }.getOrNull()
+            // An account's language exclusions and hidden tags can change while the app is closed.
+            runCatching { repository.catalogSnapshot(initialRequest.url()) }.getOrNull()?.let { snapshot ->
+                if (sessions.fastScopeKey() == "guest") snapshot else snapshot.copy(fresh = false)
+            }
         }
         appScope.launch(Dispatchers.IO) {
             network.prewarm(initialSite)

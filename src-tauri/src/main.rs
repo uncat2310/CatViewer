@@ -197,17 +197,28 @@ async fn fetch_and_parse_catalog(
     bypass: bool,
 ) -> Result<Catalog, String> {
     let cache_key = cache.metadata_key(base.as_str());
-    if !bypass
-        && let Some(hit) = cache.get_cached_catalog(&cache_key).await
-    {
-        return Ok(hit);
+    // Recheck account filters on first opening the home feed after a restart.
+    let check_profile = !bypass && base.path() == "/" && base.query().is_none() && network.session().is_logged_in();
+    if !bypass {
+        let cached = if check_profile {
+            cache.memory_catalog(&cache_key)
+        } else {
+            cache.get_cached_catalog(&cache_key).await
+        };
+        if let Some(hit) = cached {
+            return Ok(hit);
+        }
     }
     let (cell, _inflight_guard) = cache.acquire_catalog_cell(&cache_key, bypass);
     let net = network.clone();
     let cache_c = cache.clone();
     let key_c = cache_key;
     cell.get_or_init(|| async move {
-        let document = net.html(base.clone()).await?;
+        let document = match net.html(base.clone()).await {
+            Ok(document) => document,
+            Err(err) if check_profile => return cache_c.get_cached_catalog(&key_c).await.ok_or(err),
+            Err(err) => return Err(err),
+        };
         let cat = tokio::task::spawn_blocking(move || gallery::parse_catalog(&base, &document))
             .await
             .map_err(|e| format!("解析画廊列表异常：{e}"))??;

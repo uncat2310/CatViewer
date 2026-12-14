@@ -635,10 +635,13 @@ struct CatalogView: View {
         }
         if place != .downloads && place != .files && (hasItems || selected != nil) {
             ToolbarItem {
-                Picker("显示方式", selection: $listMode) {
-                    Label("封面", systemImage: "square.grid.2x2").tag(false)
-                    Label("列表", systemImage: "list.bullet").tag(true)
-                }.pickerStyle(.segmented)
+                Button(
+                    listMode ? "切换为封面网格" : "切换为详细列表",
+                    systemImage: listMode ? "square.grid.2x2" : "list.bullet"
+                ) {
+                    listMode.toggle()
+                }
+                .help(listMode ? "切换为封面网格" : "切换为详细列表")
             }
         }
         if selected != nil || ((place != .downloads && place != .files) && hasItems) {
@@ -1117,6 +1120,7 @@ struct CatalogView: View {
                     value = path.0
                     visited = path.1
                 } else {
+                    var revalidate = false
                     if !forced, !renewed,
                         let hit = await model.repository.catalogSnapshot(
                             url: token.url, session: session, metaMinutes: minutes
@@ -1125,12 +1129,13 @@ struct CatalogView: View {
                         guard !Task.isCancelled, token == key, session.member == model.session.member else { return }
                         pages.show(hit.catalog, page: targetPage, site: request.site)
                         page = targetPage
-                        if hit.fresh && place != .feed(.cloud) && place != .feed(.watched) { return }
+                        revalidate = !hit.fresh
+                        if !revalidate && place != .feed(.cloud) && place != .feed(.watched) { return }
                     }
                     value = try await model.repository.catalog(
                         url: token.url, session: session,
                         metaMinutes: minutes,
-                        fresh: forced || renewed || place == .feed(.cloud)
+                        fresh: forced || renewed || revalidate || place == .feed(.cloud)
                             || (place == .feed(.watched) && targetPage == 1))
                 }
                 guard !Task.isCancelled, token == key, session.member == model.session.member else { return }

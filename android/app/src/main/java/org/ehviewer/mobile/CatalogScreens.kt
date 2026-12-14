@@ -78,7 +78,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.LastPage
 import androidx.compose.material.icons.automirrored.outlined.NavigateBefore
 import androidx.compose.material.icons.automirrored.outlined.NavigateNext
-import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -200,6 +200,7 @@ fun BrowseScreen(
 ) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val state by vm.browse.collectAsStateWithLifecycle()
+    val session by vm.session.collectAsStateWithLifecycle()
     val entries by vm.library.collectAsStateWithLifecycle()
     val go by vm.latestResume.collectAsStateWithLifecycle()
     val jumpHistory by vm.jumpHistory.collectAsStateWithLifecycle()
@@ -338,16 +339,23 @@ fun BrowseScreen(
                 onOpen = { if (state.outgoing == null) vm.showDetail(it) },
                 footer = {
                     full("browse-footer") {
-                        CatalogFooter(state, vm, false, prefs.continuousScroll)
-                        if (state.result.error != null &&
-                            (state.request.site == Site.Private || state.request.channel == Channel.Watched)
-                        ) {
+                        val needsLogin = state.request.channel == Channel.Watched && !session.connected
+                        if (needsLogin && state.result.error != null) {
+                            StatePanel(
+                                "登录后查看关注列表",
+                                "在「我的标签」中勾选关注（Watched），这里就会显示匹配的画廊。",
+                                "前往登录账号", { vm.navigate(Section.Settings) }
+                            )
+                        } else {
+                            CatalogFooter(state, vm, false, prefs.continuousScroll)
+                        }
+                        if (!needsLogin && state.result.error != null && state.request.site == Site.Private) {
                             OutlinedButton(
                                 onClick = { vm.navigate(Section.Settings) },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Text(if (state.request.channel == Channel.Watched) "前往登录账号" else "检查里站会话与代理")
+                                Text("检查里站会话与代理")
                             }
                         }
                     }
@@ -1247,7 +1255,7 @@ private fun CompactGalleryCard(
         ) {
             Cover(gallery.cover, Modifier.size(76.dp, 104.dp), radius = 10.dp, compact = true) {
                 if (gallery.pages > 0) {
-                    CoverBadge("${gallery.pages}P", outerPadding = 4.dp, compact = true)
+                    CoverBadge("${gallery.pages} 页", outerPadding = 4.dp, compact = true)
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1275,8 +1283,9 @@ private fun CompactGalleryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    RatingInline(gallery.rating, iconSize = 14.dp, textColor = colors.onSurface)
+                    RatingInline(gallery.rating, iconSize = 14.dp, textColor = colors.onSurfaceVariant)
                     if (gallery.posted.isNotBlank()) {
+                        Spacer(Modifier.weight(1f))
                         Text(
                             gallery.posted.take(16),
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -1397,6 +1406,7 @@ private fun GalleryCell(
         Text(
             gallery.title,
             style = MaterialTheme.typography.titleSmall,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp)
@@ -1492,9 +1502,11 @@ private fun CompactResumePill(entry: Entry, open: () -> Unit) {
 
 @Composable
 private fun CatalogLayoutButton(vm: ReaderViewModel, compact: Boolean) {
-    GlyphButton(
-        icon = if (compact) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
-        label = if (compact) "切换为封面网格" else "切换为详细列表",
+    CircleActionButton(
+        icon = if (compact) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.FormatListBulleted,
+        iconSize = 22.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentDescription = if (compact) "切换为封面网格" else "切换为详细列表",
         onClick = { vm.app.preferences.update { it.copy(compactCatalog = !it.compactCatalog) } }
     )
 }

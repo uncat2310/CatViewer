@@ -12,6 +12,7 @@ struct GalleryDetailView: View {
 
     @State private var detailState: LoadState<GalleryDetail> = LoadState(busy: true)
     @State private var overviewPage: Int = 0
+    @State private var detailRevision = 0
     @State private var commentsExpanded: Bool = false
     @State private var showCloudSheet: Bool = false
     @State private var confirmedFavorite: Bool?
@@ -72,9 +73,11 @@ struct GalleryDetailView: View {
 
                 if let detail = latest {
                     if !detail.tags.isEmpty {
-                        tagsSection(detail.tags.map {
-                            $0.fillingMissingColors(from: seed.catalogTags, palette: appState.tagPalette.values(for: appState.session))
-                        })
+                        tagsSection(
+                            detail.tags.map {
+                                $0.fillingMissingColors(
+                                    from: seed.catalogTags, palette: appState.tagPalette.values(for: appState.session))
+                            })
                     }
                     if !detail.comments.isEmpty {
                         commentsSection(detail.comments)
@@ -333,7 +336,9 @@ struct GalleryDetailView: View {
                     .font(.caption2.weight(active ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(!enabled ? CatTheme.inkSecondary.opacity(0.35) : (active ? CatTheme.accent : CatTheme.inkSecondary))
+            .foregroundStyle(
+                !enabled ? CatTheme.inkSecondary.opacity(0.35) : (active ? CatTheme.accent : CatTheme.inkSecondary)
+            )
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
@@ -436,6 +441,9 @@ struct GalleryDetailView: View {
 
     private func previewsSection(_ map: [Int: GalleryPreview]) -> some View {
         let sorted = map.values.sorted { $0.page < $1.page }
+        let ratios = sorted.compactMap(\.sprite).filter { $0.width > 0 && $0.height > 0 }
+            .map { CGFloat($0.width) / CGFloat($0.height) }.sorted()
+        let aspect = ratios.isEmpty ? 0.72 : min(1.8, max(0.56, ratios[ratios.count / 2]))
         let firstPage = sorted.first?.page ?? 1
         let lastPage = sorted.last?.page ?? 1
 
@@ -451,8 +459,8 @@ struct GalleryDetailView: View {
             }
 
             LazyVGrid(columns: previewColumns, spacing: 10) {
-                ForEach(sorted) { preview in
-                    PreviewTileView(preview: preview) {
+                ForEach(sorted, id: \.self) { preview in
+                    PreviewTileView(preview: preview, aspect: aspect) {
                         appState.openReader(gallery: gallery, page: preview.page)
                     }
                 }
@@ -488,7 +496,9 @@ struct GalleryDetailView: View {
     // MARK: - Detail Loading & Background Reading Warmup
 
     private func loadDetail(overview: Int, forceFresh: Bool) async {
-        overviewPage = overview
+        detailRevision += 1
+        let revision = detailRevision
+        detailState = LoadState(value: detailState.value, busy: true)
         var shownCached: GalleryDetail?
         if !forceFresh {
             if let cached = await appState.repository.cachedDetail(
@@ -497,7 +507,8 @@ struct GalleryDetailView: View {
                 session: appState.session,
                 metaMinutes: appState.preferences.metaMinutes
             ) {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, revision == detailRevision else { return }
+                overviewPage = overview
                 var displayed = cached.detail
                 displayed.gallery = cached.detail.gallery.withTags(from: seed)
                 shownCached = displayed
@@ -507,7 +518,7 @@ struct GalleryDetailView: View {
                 if cached.fresh { return }
             }
         }
-        detailState = LoadState(value: shownCached ?? detailState.value, busy: true)
+        guard !Task.isCancelled, revision == detailRevision else { return }
         do {
             var freshDetail = try await appState.repository.detail(
                 gallery: seed,
@@ -516,7 +527,8 @@ struct GalleryDetailView: View {
                 metaMinutes: appState.preferences.metaMinutes,
                 fresh: forceFresh || shownCached != nil
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, revision == detailRevision else { return }
+            overviewPage = overview
             if forceFresh { confirmedFavorite = nil }
             freshDetail.gallery = freshDetail.gallery.withTags(from: seed)
             detailState = LoadState(value: freshDetail)
@@ -525,7 +537,7 @@ struct GalleryDetailView: View {
             }
             handleAutoOpenArchive(freshDetail)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, revision == detailRevision else { return }
             if let fallback = shownCached {
                 detailState = LoadState(value: fallback)
             } else {
@@ -587,6 +599,7 @@ struct GalleryDetailView: View {
 private struct PreviewTileView: View {
     @Environment(AppState.self) private var appState
     let preview: GalleryPreview
+    let aspect: CGFloat
     let onTap: () -> Void
 
     @State private var image: UIImage?
@@ -603,29 +616,21 @@ private struct PreviewTileView: View {
                 onTap()
             }
         } label: {
-            ZStack(alignment: .bottomTrailing) {
-                CatTheme.surfaceTertiary
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                        .clipped()
-                } else if failed {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(CatTheme.inkSecondary)
-                } else {
-                    Image(systemName: "photo")
-                        .font(.callout)
-                        .foregroundStyle(CatTheme.inkSecondary.opacity(0.4))
-                }
-                CoverOverlayBadge(text: "\(preview.page)", compact: true)
-                    .padding(5)
+            VStack(spacing: 4) {
+                shape.fill(CatTheme.surfaceTertiary)
+                    .aspectRatio(aspect, contentMode: .fit)
+                    .overlay {
+                        if let image {
+                            Image(uiImage: image).resizable().scaledToFit().clipShape(shape)
+                        } else {
+                            Image(systemName: failed ? "arrow.clockwise" : "photo")
+                                .font(.callout)
+                                .foregroundStyle(CatTheme.inkSecondary)
+                        }
+                    }
+                Text("\(preview.page)").font(.caption).monospacedDigit()
+                    .foregroundStyle(CatTheme.inkSecondary)
             }
-            .aspectRatio(0.74, contentMode: .fit)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(CatTheme.hairline, lineWidth: 0.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

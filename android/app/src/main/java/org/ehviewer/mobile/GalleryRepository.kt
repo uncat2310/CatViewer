@@ -182,7 +182,13 @@ class GalleryRepository(
         snapFile = File(snapshots, "${digest("detail|$scopeKey|$url")}.json"),
         htmlFile = File(metadata, "${digest("$scopeKey|$url")}.html"),
         field = "detail",
-        fromJson = Detail::fromJson,
+        fromJson = { data ->
+            Detail.fromJson(data)?.takeUnless { detail ->
+                // Old parsers saved a whole sprite sheet as the thumbnail for several pages.
+                val seen = hashSetOf<String>()
+                detail.previews.values.any { it.image.isNotBlank() && it.sprite == null && !seen.add(it.image) }
+            }
+        },
         fromHtml = { HtmlParser.detail(url, it) },
         toJson = Detail::toJson
     )

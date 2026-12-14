@@ -446,6 +446,11 @@ impl ImageCacheEngine {
         }
     }
 
+    pub fn memory_catalog(&self, key: &str) -> Option<Catalog> {
+        let ttl = self.meta_ttl();
+        self.catalog_cache.lock().ok()?.get(key, ttl)
+    }
+
     pub async fn get_cached_catalog(&self, key: &str) -> Option<Catalog> {
         self.get_cached_meta(&self.catalog_cache, "c", key).await
     }

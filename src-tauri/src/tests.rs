@@ -249,6 +249,25 @@ fn parses_catalog_and_detail_with_grouped_tags() {
 }
 
 #[test]
+fn previews_preserve_sheet_offsets_and_standalone_images() {
+    let base = Url::parse("https://e-hentai.org/g/1001/abcdef1234/").unwrap();
+    let doc = scraper::Html::parse_document(r#"<div id="gdt">
+        <a href="/s/aa11bb22/1001-1" style="width:200px;height:114px;background:url(https://ehgt.org/x.jpg) -400px 0 no-repeat"></a>
+        <div style="max-width:80px;width : 100px; HEIGHT:140px;background-image:url(https://ehgt.org/x.jpg);background-position: 0 -140px">
+          <a href="/s/aa11bb22/1001-2"><img src="https://ehgt.org/blank.gif"></a>
+        </div>
+        <a href="/s/aa11bb22/1001-3"><img src="https://ehgt.org/y.jpg"></a>
+    </div>"#);
+    let p = crate::gallery::parse_previews(doc.root_element(), &base);
+    assert_eq!((p[&1].sprite_x, p[&1].sprite_y), (Some(-400), Some(0)));
+    assert_eq!((p[&2].sprite_x, p[&2].sprite_y), (Some(0), Some(-140)));
+    assert_eq!((p[&2].width, p[&2].height), (Some(100), Some(140)));
+    assert_eq!(p[&2].thumb_url.as_deref(), Some("https://ehgt.org/x.jpg"));
+    assert_eq!(p[&3].thumb_url.as_deref(), Some("https://ehgt.org/y.jpg"));
+    assert_eq!(p[&3].sprite_x, None);
+}
+
+#[test]
 fn parses_pages_without_concatenating_posted_time() {
     let base = Url::parse("https://exhentai.org/").unwrap();
     // Thumbnail & Extended layout where posted timestamp and page count sit in adjacent divs

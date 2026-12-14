@@ -1390,32 +1390,6 @@ body:has(.floating-pager-wrap) .status-toast {
   .row-tags > span:nth-child(n+3) { display: none; }
 }
 
-.cover-pill { bottom: 4px; }
-.gallery-list .cover-offline-badge { top: 4px; }
-.gallery-list .card-info { gap: 7px; }
-.gallery-list .card-title { font-size: 14px; -webkit-line-clamp: 2; }
-.gallery-list .card-sub { gap: 7px; font-size: 12px; }
-.gallery-list .row-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  max-height: 49px;
-  overflow: hidden;
-}
-.row-tags > span {
-  padding: 0 8px;
-  max-width: 100%;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 22px;
-  border-radius: 6px;
-  color: var(--secondary);
-  background: var(--grouped);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .cover-pill {
   position: absolute;
   bottom: 8px;
@@ -1455,6 +1429,7 @@ body:has(.floating-pager-wrap) .status-toast {
 .cover-progress-fill { height: 100%; background: var(--accent-fill); }
 
 .card-info { display: grid; gap: 4px; padding: 0 2px; min-width: 0; }
+.gallery-grid:not(.gallery-list) .card-title { min-height: 2.76em; }
 .card-title {
   font-size: 13px;
   line-height: 1.38;
@@ -1895,7 +1870,8 @@ body:has(.floating-pager-wrap) .status-toast {
 }
 .detail-section-head h2 { font-size: 15.5px; font-weight: 600; letter-spacing: -0.015em; }
 
-.gallery-comments { padding-top: 8px; overflow-wrap: anywhere; }
+.gallery-comments + .detail-section { margin-top: 12px; }
+.gallery-comments { margin-top: 20px; padding-top: 8px; overflow-wrap: anywhere; }
 .gallery-comments summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
 .gallery-comments summary:hover { color: var(--accent); }
 .gallery-comments article { padding: 12px 0; border-top: 1px solid var(--sep); }
@@ -1934,6 +1910,9 @@ body:has(.floating-pager-wrap) .status-toast {
   gap: 6px;
 }
 .preview-box {
+  position: relative;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  color: var(--secondary);
   width: 100px;
   height: 144px;
   border-radius: 8px;
@@ -1952,7 +1931,15 @@ body:has(.floating-pager-wrap) .status-toast {
   opacity: 0;
   transition: opacity 180ms ease-out;
 }
-.preview-sprite { background-repeat: no-repeat; }
+/* Keep the source crop in sheet pixels, outside grid sizing. Center before scaling. */
+.preview-sprite {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) scale(var(--preview-scale));
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
 .preview-index { font-size: 11.5px; color: var(--secondary); font-variant-numeric: tabular-nums; }
 
 /* ---------- Grouped Inset Settings (1px border only, zero nested cards!) ---------- */

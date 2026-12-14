@@ -246,6 +246,7 @@ fun Cover(
     description: String? = null,
     showPlaceholderIcon: Boolean = true,
     compact: Boolean = false,
+    fitPage: Boolean = false,
     overlay: @Composable BoxScope.() -> Unit = {}
 ) {
     val shape = RoundedCornerShape(radius)
@@ -268,14 +269,14 @@ fun Cover(
             val context = LocalContext.current
             var attempt by remember(model) { mutableIntStateOf(0) }
             var failed by remember(model, attempt) { mutableStateOf(false) }
-            val request = remember(model, attempt, compact, context) {
+            val request = remember(model, attempt, compact, context, fitPage) {
                 when (model) {
                     is ImageRequest -> model
-                    is String -> coverImageRequest(context, model, compact)
+                    is String -> if (!fitPage) coverImageRequest(context, model, compact) else model
                     else -> ImageRequest.Builder(context)
                         .data(model)
                         .precision(Precision.INEXACT)
-                        .scale(Scale.FILL)
+                        .scale(if (fitPage) Scale.FIT else Scale.FILL)
                         .allowRgb565(true)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
@@ -288,7 +289,7 @@ fun Cover(
                     model = request,
                     contentDescription = description,
                     modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (fitPage) ContentScale.Fit else ContentScale.Crop,
                     onError = { failed = true }
                 )
             }
