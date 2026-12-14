@@ -7,16 +7,16 @@
 
 ## 下载与安装
 
-**[v3.0.0][release]** · 按设备点击下方链接即可下载。GitHub 的 `Code → Download ZIP` 和 `Source code` 是源码，安装时用不到。
+选择设备直接下载。GitHub 的 `Download ZIP` 和 `Source code` 是源码，无需下载。
 
-| 下载安装包 | 系统要求与安装方法 |
+| 点击下载 v3.0.0 | 系统要求与安装方法 |
 | --- | --- |
-| **[下载 Mac 版][mac]** · DMG | macOS 15+，Apple 芯片和 Intel 通用。打开 DMG，拖到「应用程序」，推出磁盘后启动。[首次打开](macos/README.md#安装和更新) |
-| **[下载 Windows 版][win]** · EXE | Windows 10 / 11 x64。将便携版保存到固定文件夹，双击运行。需要 [WebView2](docs/windows.md#安装和更新)。 |
-| **[下载 Android 版][android]** · APK | Android 8.0+ 手机和平板。下载后在设备上打开 APK，按系统提示安装。[安装说明](android/README.md#安装和更新) |
-| **[下载 iPhone / iPad 版][ios]** · IPA | iOS / iPadOS 17+。手机和平板通用，**需自行签名**。[安装说明](ios/README.md#安装和更新) |
+| **[Mac · DMG][mac]** | macOS 15+，Apple 芯片和 Intel 通用。拖入「应用程序」，推出磁盘后启动。[首次打开](macos/README.md#安装和更新) |
+| **[Windows · EXE][win]** | Windows 10 / 11 x64。双击运行便携版，需要 [WebView2](docs/windows.md#安装和更新)。 |
+| **[Android · APK][android]** | Android 8.0+。在手机或平板上打开 APK。[安装说明](android/README.md#安装和更新) |
+| **[iPhone / iPad · IPA][ios]** | iOS / iPadOS 17+。手机和平板通用，**需自行签名**。[安装说明](ios/README.md#安装和更新) |
 
-Mac 版采用本地签名，未经 Apple 公证。可在[发布页][release]核对文件的 SHA-256，或查看[历史版本](https://github.com/uncat2310/CatViewer/releases)。
+Mac 版采用本地签名，未经 Apple 公证。可在 [v3.0.0 发布页][release]核对文件的 SHA-256，或查看[历史版本](https://github.com/uncat2310/CatViewer/releases)。
 
 ## 界面预览
 
