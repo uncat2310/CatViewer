@@ -106,6 +106,40 @@ actor NetworkClient {
         return nil
     }
 
+    // A forum login alone can open favorites, but gallery filters and Watched require sk.
+    // Share a single in-flight lookup for this session. Do not overwrite stored login state.
+    private var profile: (scope: String, id: UUID, task: Task<String, Error>)?
+
+    private func withProfile(_ auth: Session) async throws -> Session {
+        guard auth.connected, auth.accessKey.isEmpty else { return auth }
+        if profile?.scope != auth.cacheKey {
+            let task = Task<String, Error> {
+                let home = URL(string: "https://e-hentai.org/home.php")!
+                let (_, response) = try await requestData(start: home, auth: auth)
+                guard response.url == home,
+                      let raw = response.value(forHTTPHeaderField: "Set-Cookie"),
+                      let key = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": raw], for: home).first(where: {
+                          $0.name == "sk" && $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) == Site.public.host &&
+                          ($0.expiresDate ?? .distantFuture) > Date()
+                      })?.value,
+                      key.range(of: #"^[a-zA-Z0-9_-]{1,256}$"#, options: .regularExpression) != nil
+                else { throw CatError("未能载入账号设置，请检查网络或重新登录。") }
+                return key
+            }
+            profile = (auth.cacheKey, UUID(), task)
+        }
+        guard let active = profile else { throw CancellationError() }
+        var result = auth
+        do {
+            result.accessKey = try await active.task.value
+        } catch {
+            if profile?.id == active.id { profile = nil }
+            throw error
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
     func fetchHTML(
         _ url: URL,
         form: [(String, String)]? = nil,
@@ -121,9 +155,12 @@ actor NetworkClient {
             }.joined(separator: "&")
             return Data(encoded.utf8)
         }
+        let personalized = form == nil && url.isCatSite &&
+            (["/", "/watched", "/popular", "/toplist.php"].contains(url.path) || url.path.hasPrefix("/g/"))
+        let effective = personalized ? try await withProfile(auth) : auth
         let (data, _) = try await requestData(
             start: url,
-            auth: auth,
+            auth: effective,
             postBody: body,
             contentType: body != nil ? "application/x-www-form-urlencoded; charset=utf-8" : nil
         )

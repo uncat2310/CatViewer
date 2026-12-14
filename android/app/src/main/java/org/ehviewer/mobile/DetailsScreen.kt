@@ -101,7 +101,13 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val counts by vm.counts.collectAsStateWithLifecycle()
     val latest = state.detail.value
-    val gallery = latest?.gallery ?: state.seed
+    val gallery = remember(latest, state.seed) {
+        latest?.let { detail ->
+            val keys = detail.tags.flatMap { (ns, values) -> values.map { TagTools.key(ns, it) } }
+            detail.gallery.copy(tagKeys = keys.ifEmpty { state.seed.tagKeys })
+                .withPalette(state.seed.tagColors + detail.tagColors)
+        } ?: state.seed
+    }
     val entry = library[gallery.key]
     val favorite = entry?.favorite == true
     val savingFavorite by vm.savingFavorite.collectAsStateWithLifecycle()
@@ -424,7 +430,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                             ) {
                                                 values.forEach { tag ->
                                                     val key = TagTools.key(namespace, tag)
-                                                    val paint = latest.tagColors[key]?.let { Color(it or (0xFF shl 24)) }
+                                                    val paint = gallery.tagColors[key]?.let { Color(it or (0xFF shl 24)) }
                                                     Surface(
                                                         onClick = {
                                                             vm.searchFromDetail(if (namespace.isBlank()) tag else "$namespace:\"$tag$\"")

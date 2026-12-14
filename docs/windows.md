@@ -1,14 +1,14 @@
 # CatViewer for Windows
 
-**[下载 v3.1.0 便携版 EXE](https://github.com/uncat2310/CatViewer/releases/download/v3.1.0/CatViewer-Desktop_3.1.0_x64_portable.exe)** · [查看界面](../README.md#界面预览) · [全部平台](../README.md#下载与安装)
+**[下载 v3.1.1 便携版 EXE](https://github.com/uncat2310/CatViewer/releases/download/v3.1.1/CatViewer-Desktop_3.1.1_x64_portable.exe)** · [查看界面](../README.md#界面预览) · [全部平台](../README.md#下载与安装)
 
 ## 安装和更新
 
-1. 在 Windows 10 或 11 的 x64 电脑上下载 `CatViewer-Desktop_3.1.0_x64_portable.exe`。
+1. 在 Windows 10 或 11 的 x64 电脑上下载 `CatViewer-Desktop_3.1.1_x64_portable.exe`。
 2. 将文件放到自己有写入权限的固定文件夹，双击运行。若系统缺少 WebView2，请安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 3. 在「设置 → 软件更新」中选择「检查更新」。有新版时，点击「立即更新并重启」。手动升级时请先退出旧版，替换原文件，并检查快捷方式是否仍指向新版。
 
-[发布说明与 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.0)
+[发布说明与 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.1)
 
 ## 快捷键
 
@@ -19,7 +19,7 @@
 | `Ctrl+,` | 打开设置 |
 | `←` / `→` | 按阅读方向翻页 |
 | `Home` / `End` | 跳到首页或末页 |
-| `F` / `H` | 切换全屏或隐藏阅读控件 |
+| `F` / `H` | 切换全屏或隐藏阅读控件。右下角页码始终可点击，输入目标页后按回车跳转。 |
 | `Esc` | 退出全屏，再按一次离开阅读器 |
 
 ## 构建和测试

@@ -59,14 +59,26 @@ enum HTMLParser {
 
             var language = ""
             var highlights: [UInt32] = []
+            var colors: [CatalogTag] = []
+            var ordinary: [CatalogTag] = []
             let nodes = item.all { $0.hasClass("gt") || $0.hasClass("gtl") || $0.hasClass("gtw") }
             for node in nodes {
-                if highlights.count < 4, let rgb = TagTools.color(node.attr("style")), !highlights.contains(rgb) {
+                let rgb = TagTools.color(node.attr("style"))
+                if let rgb, highlights.count < 4, !highlights.contains(rgb) {
                     highlights.append(rgb)
                 }
-                guard language.isEmpty else { continue }
+                let needsTag = rgb != nil || ordinary.count < 6
+                guard language.isEmpty || needsTag else { continue }
                 let t = node.attr("title")
                 let candidate = t.isEmpty ? node.text : t
+                if needsTag, let tag = CatalogTag(candidate, color: rgb) {
+                    if rgb != nil {
+                        if !colors.contains(where: { $0.key == tag.key }) { colors.append(tag) }
+                    } else if !ordinary.contains(where: { $0.key == tag.key }) {
+                        ordinary.append(tag)
+                    }
+                }
+                guard language.isEmpty else { continue }
                 if candidate.hasPrefix("language:") && candidate != "language:translated" && candidate != "language:rewrite" {
                     language = String(candidate.dropFirst("language:".count))
                 }
@@ -90,6 +102,8 @@ enum HTMLParser {
             )
             if !highlights.isEmpty { gallery.highlights = highlights }
             if seenKeys.insert(gallery.key).inserted {
+                let others = ordinary.filter { plain in !colors.contains { $0.key == plain.key } }
+                if !colors.isEmpty || !others.isEmpty { gallery.catalogTags = colors + others }
                 galleries.append(gallery)
             }
         }
@@ -300,7 +314,7 @@ enum HTMLParser {
         let ratingRaw = (doc.byId("rating_label")?.text ?? "").replacingOccurrences(of: "Average: ", with: "")
         let rating = Double(ratingRaw) != nil ? ratingRaw : ""
 
-        let gallery = Gallery(
+        var gallery = Gallery(
             link: address,
             title: title,
             cover: cover,
@@ -311,6 +325,10 @@ enum HTMLParser {
             posted: info["Posted"] ?? ""
         )
 
+        let parsedTags = tagGroups.flatMap { group in
+            group.tags.compactMap { CatalogTag("\(group.namespace):\($0)", color: group.colors[$0]) }
+        }
+        if !parsedTags.isEmpty { gallery.catalogTags = parsedTags }
         let favoriteLabel = doc.byId("favoritelink")?.text ?? ""
         return GalleryDetail(
             gallery: gallery,

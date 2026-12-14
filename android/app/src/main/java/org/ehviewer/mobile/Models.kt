@@ -136,7 +136,9 @@ data class Gallery(
     val rating: String = "",
     val posted: String = "",
     val id: String = fastGalleryHostAndId(url).second,
-    val highlights: List<Int> = emptyList()
+    val highlights: List<Int> = emptyList(),
+    val tagKeys: List<String> = emptyList(),
+    val tagColors: Map<String, Int> = emptyMap()
 ) {
     // The ranking feed is public, but the detail and all its actions belong to the selected site.
     fun forRanking(site: Site?): Gallery {
@@ -168,15 +170,33 @@ data class Gallery(
         else -> language
     }
 
+    fun withPalette(palette: Map<String, Int>): Gallery {
+        val keys = tagKeys.ifEmpty {
+            if (language.isBlank()) emptyList() else listOf(TagTools.key("language", language))
+        }
+        val colors = buildMap { keys.forEach { key -> palette[key]?.let { put(key, it) } } }
+        return copy(tagKeys = keys, tagColors = colors, highlights = colors.values.distinct().take(4))
+    }
+
     fun toJson() = JSONObject().put("url", url).put("title", title).put("cover", cover)
         .put("category", category).put("pages", pages).put("language", language)
         .put("rating", rating).put("posted", posted)
+        .apply {
+            if (tagKeys.isNotEmpty()) put("tagKeys", JSONArray(tagKeys))
+            if (tagColors.isNotEmpty()) put("tagColors", JSONObject(tagColors))
+            if (highlights.isNotEmpty()) put("highlights", JSONArray(highlights))
+        }
 
     companion object {
         fun fromJson(data: JSONObject) = Gallery(
             data.getString("url"), data.getString("title"), data.optString("cover"),
             data.optString("category"), data.optInt("pages"), data.optString("language"),
-            data.optString("rating"), data.optString("posted")
+            data.optString("rating"), data.optString("posted"),
+            highlights = data.optJSONArray("highlights")?.let { a -> List(minOf(a.length(), 4)) { a.optInt(it) } }.orEmpty(),
+            tagKeys = data.optJSONArray("tagKeys")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty(),
+            tagColors = data.optJSONObject("tagColors")?.let { obj ->
+                obj.keys().asSequence().associateWith { obj.optInt(it) }
+            }.orEmpty()
         )
     }
 }
@@ -364,6 +384,7 @@ data class Detail(
                 isCloudFavorite = data.optBoolean("isCloudFavorite"),
                 ratingCount = data.optString("ratingCount"),
                 tags = parsedTags,
+                tagColors = gallery.tagColors,
                 previews = parsedPreviews,
                 comments = parsedComments,
                 archive = data.optString("archive").takeIf(String::isNotBlank)?.toHttpUrlOrNull()

@@ -1,4 +1,4 @@
-import { readSearches, validSearch, tagPaint, type SavedSearch } from './savedSearch';
+import { readSearches, validSearch, tagColor, tagPaint, localTags, taggedGallery, type SavedSearch } from './savedSearch';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, pageSrc, thumbSrc } from './api';
@@ -28,7 +28,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.0';
+const APP_VERSION = '3.1.1';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -65,6 +65,7 @@ const LIBRARY_ITEMS: Array<{ id: Section; label: string; icon: string }> = [
 // Unified 1.7px SF-Symbol-inspired vector icon set
 const ICONS: Record<string, string> = {
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
+  list: '<path d="M8 5h13M8 12h13M8 19h13"/><circle cx="3" cy="5" r="1"/><circle cx="3" cy="12" r="1"/><circle cx="3" cy="19" r="1"/>',
   grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
   flame: '<path d="M12 2.5c.6 4-3 6-3 9.7a5 5 0 0 0 10 0c0-3.1-1.9-5.3-3.1-6.8-.2 1.7-1.4 2.9-2.5 3.1.2-1.9-.1-4.3-1.4-6Z"/>',
   eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/>',
@@ -184,6 +185,9 @@ function tabKey(site: Site, sec: Section): string {
 let section: Section = 'front';
 let view: View = 'front';
 let sidebarCollapsed = false;
+const layoutKey = 'catviewer.gallery.layout';
+let listMode = false;
+try { listMode = localStorage.getItem(layoutKey) === 'list'; } catch { /* storage unavailable */ }
 let winMaximized = false;
 
 let settings: AppSettings = {
@@ -308,7 +312,7 @@ let modalReturnFocusSelector: string | null = null;
 let osTheme: 'light' | 'dark' = window.matchMedia('(prefers-color-scheme: dark)').matches
   ? 'dark'
   : 'light';
-let lastViewKey = '';
+let spreadRevision = 0;
 let pendingProgress: { gallery: Gallery; page: number; total: number } | null = null;
 let progressSaveTimer: number | null = null;
 let hoverPrefetchTimer: number | null = null;
@@ -316,6 +320,11 @@ let skeletonTimer: number | null = null;
 const prefetchedDetailUrls = new Set<string>();
 
 function clearSkeletonTimer() {
+  const outgoing = document.querySelector<HTMLElement>('#content-inner .gallery-grid[inert]');
+  if (outgoing) {
+    outgoing.inert = false;
+    outgoing.removeAttribute('aria-busy');
+  }
   if (skeletonTimer !== null) {
     window.clearTimeout(skeletonTimer);
     skeletonTimer = null;
@@ -654,10 +663,20 @@ async function runWithDeferredSkeleton(
 ) {
   clearSkeletonTimer();
   errorText = '';
+  const outgoing = document.querySelector<HTMLElement>('#content-inner .gallery-grid:has(.gallery-card)');
+  if (outgoing) {
+    outgoing.inert = true;
+    syncSiteUiInPlace();
+    syncSegmented('data-ranking-period', rankingPeriod);
+  }
   skeletonTimer = window.setTimeout(() => {
     if (seq === requestSeq && !isReaderActive()) {
-      loading = true;
-      renderShell(false, false);
+      if (outgoing?.isConnected) {
+        outgoing.setAttribute('aria-busy', 'true');
+      } else {
+        loading = true;
+        renderShell(false, false);
+      }
     }
   }, 140);
   try {
@@ -708,7 +727,7 @@ async function loadCatalog(
     seq,
     async () => {
       const [data] = await Promise.all([
-        api.catalog({ ...catalogFilters(section, settings.site), cursor: nextCursor, forceRefresh }),
+        api.catalog({ ...catalogFilters(section, settings.site), cursor: nextCursor, forceRefresh: forceRefresh || (section === 'watched' && !nextCursor) }),
         initialIndexes,
       ]);
       if (seq !== requestSeq) return;
@@ -1038,7 +1057,8 @@ async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
     async () => {
       const data = await api.detail(url, overviewPage, forceRefresh);
       if (seq !== requestSeq) return;
-      detail = data;
+      const seed = isFeedSection(section) && catalog && galleryByUrl(catalog.galleries).get(data.gallery.url);
+      detail = { ...data, gallery: taggedGallery(data.gallery, data.tag_groups, seed || undefined, activeTagPalette()) };
     },
     (msg) => (detail ? `加载画廊预览失败：${msg}` : null),
     overviewPage === 0,
@@ -1486,6 +1506,64 @@ function hideFilterPopoverIfOpen() {
 }
 
 // ---------- View Renderers ----------
+function coverTags(item: Gallery): string {
+  if (!item.highlights?.length) return '';
+  const labels = item.list_tags?.filter(t => t.color != null).map(t => t.label + ' · ' + t.key).join('\n');
+  const dots = item.highlights.slice(0, 4).map(rgb => {
+    const paint = tagPaint(rgb);
+    return paint ? `<span class="tag-marker" style="background:${paint.background}"></span>` : '';
+  }).join('');
+  const title = esc(labels || '账号标签配色');
+  return dots ? `<span class="cover-tags" title="${title}" role="img" aria-label="${title}">${dots}</span>` : '';
+}
+
+function rowTags(item: Gallery): string {
+  const tags = item.list_tags?.length ? item.list_tags
+    : item.tags?.map(key => ({ key, label: key.slice(key.indexOf(':') + 1), color: null }));
+  if (!tags?.length) return '';
+  const chips = tags.slice(0, 6).map(tag => {
+    const paint = tagPaint(tag.color);
+    const style = paint ? ` style="background:${paint.background};color:${paint.foreground}"` : '';
+    return `<span${style} title="${esc(tag.key)}">${esc(tag.label)}</span>`;
+  });
+  return `<span class="row-tags">${chips.join('')}${tags.length > 6 ? `<span>+${tags.length - 6}</span>` : ''}</span>`;
+}
+
+function layoutButton() {
+  const label = listMode ? '切换到网格视图' : '切换到列表视图';
+  return `<button type="button" class="icon-btn" data-action="toggle-layout" aria-label="${label}" title="${label}">${icon(listMode ? 'grid' : 'list', 16)}</button>`;
+}
+
+function toggleGalleryLayout(button: HTMLElement) {
+  const scroller = document.querySelector<HTMLElement>('#content-scroller');
+  const grid = scroller?.querySelector<HTMLElement>('.gallery-grid');
+  const top = scroller?.getBoundingClientRect().top ?? 0;
+  const cards = grid?.children;
+  const anchor = cards?.length ? cards[lastVisibleBoundary(cards.length,
+    i => i === 0 || cards[i - 1].getBoundingClientRect().bottom <= top)] : null;
+  const offset = anchor ? Math.max(0, anchor.getBoundingClientRect().top - top) : 0;
+  listMode = !listMode;
+  try { localStorage.setItem(layoutKey, listMode ? 'list' : 'grid'); } catch { /* session only */ }
+  if (grid && listMode) {
+    const index = isFeedView(view) && catalog ? galleryByUrl(catalog.galleries) : null;
+    grid.querySelectorAll<HTMLElement>('.gallery-card[data-open]').forEach(card => {
+      const url = card.dataset.open!;
+      const item = index ? index.get(url) : entries.get(url)?.gallery;
+      if (!item) return;
+      const display = index ? item : localTags(item, activeTagPalette());
+      card.querySelector('.card-info')?.insertAdjacentHTML('beforeend', rowTags(display));
+    });
+  } else {
+    grid?.querySelectorAll('.row-tags').forEach(row => row.remove());
+  }
+  grid?.classList.toggle('gallery-list', listMode);
+  button.outerHTML = layoutButton();
+  document.querySelector<HTMLElement>('[data-action="toggle-layout"]')?.focus({ preventScroll: true });
+  if (anchor && scroller) scroller.scrollTop += anchor.getBoundingClientRect().top - top - offset;
+  updateLiveVisiblePageFromScroll();
+  renderFloatingPager();
+}
+
 function renderCardItemsHtml(
   items: Gallery[],
   eagerCount = 16,
@@ -1503,6 +1581,7 @@ function renderCardItemsHtml(
           : 0;
       const cardBtn = `<button type="button" class="gallery-card" data-open="${esc(item.url)}">
         <span class="cover-plate">
+          ${coverTags(item)}
           ${imgUrl ? `<img src="${esc(imgUrl)}" alt="" ${loadAttr} decoding="async" />` : icon('book', 26)}
           ${dl && dl.status === 'completed' ? `<span class="cover-offline-badge">已离线</span>` : ''}
           ${item.pages ? `<span class="cover-pill">${item.pages} 页</span>` : ''}
@@ -1511,13 +1590,17 @@ function renderCardItemsHtml(
         <span class="card-info">
           <span class="card-title" title="${esc(item.title)}">${esc(item.title)}</span>
           <span class="card-sub">
-            ${item.highlights?.length ? item.highlights.map(rgb => {
-              const paint = tagPaint(rgb);
-              return paint ? `<span class="tag-marker" style="background:${paint.background}"></span>` : '';
-            }).join('') : `<span class="card-cat-dot" style="background:${catColor(item.category)}"></span>`}
+            <span class="card-cat-dot" style="background:${catColor(item.category)}"></span>
             <span>${esc(catLabel(item.category))}${item.language ? ` · ${esc(item.language)}` : ''}</span>
             ${item.rating > 0 ? `<span class="card-rating">${icon('star', 11)}<span>${item.rating.toFixed(1)}</span></span>` : ''}
           </span>
+          ${listMode ? rowTags(item) : ''}
+        </span>
+        <span class="row-stats">
+          <span><span class="card-cat-dot" style="background:${catColor(item.category)}"></span>${esc(catLabel(item.category))}</span>
+          <span>${item.pages ? item.pages + ' 页' : '—'}</span>
+          <span>${entry?.page ? '第 ' + entry.page + ' 页' : '未读'}</span>
+          <span>${item.rating > 0 ? icon('star', 11) + item.rating.toFixed(1) : '—'}</span>
         </span>
       </button>`;
       if (!removableMode) return cardBtn;
@@ -1539,7 +1622,7 @@ function renderCards(
   eagerCount = 16,
   removableMode: false | 'history' | 'cloud-fav' = false,
 ): string {
-  return `<div class="gallery-grid">${renderCardItemsHtml(items, eagerCount, removableMode)}</div>`;
+  return `<div class="gallery-grid${listMode ? ' gallery-list' : ''}">${renderCardItemsHtml(items, eagerCount, removableMode)}</div>`;
 }
 
 const READER_MODE_OPTIONS: ReadonlyArray<readonly [AppSettings['reader_mode'], string]> = [
@@ -1987,6 +2070,7 @@ function renderDetailView(): string {
 
   const d = detail;
   const g = d.gallery;
+  const catalogColors = g.list_tags;
   const entry = entries.get(g.url);
   const dl = downloads.get(g.gid);
   const resumePage = entry && entry.page > 0 && entry.page <= d.total ? entry.page : 1;
@@ -2065,7 +2149,7 @@ function renderDetailView(): string {
               ${group.tags
                 .map((tag) => {
                   const full = group.namespace ? `${group.namespace}:"${tag}$"` : `"${tag}$"`;
-                  const paint = tagPaint(group.colors?.[tag]);
+                  const paint = tagPaint(tagColor(group, tag, catalogColors));
                   const style = paint ? ` style="background:${paint.background};color:${paint.foreground}"` : '';
                   const name = group.translations && Object.hasOwn(group.translations, tag) ? group.translations[tag] : tag;
                   return `<button type="button" class="tag-chip"${style} title="${esc(tag)}" data-search-tag="${esc(full)}">${esc(name)}</button>`;
@@ -2120,8 +2204,46 @@ function renderLocalPagination(kind: 'favorites' | 'history', page: number, tota
   });
 }
 
+let paletteMember = '';
+let paletteTime = 0;
+let paletteColors: Record<string, number> = {};
+let paletteRequest = 0;
+
+function activeTagPalette() {
+  return session.logged_in && session.member_id === paletteMember ? paletteColors : {};
+}
+
+function refreshLibraryPalette() {
+  if (!session.logged_in) return;
+  const member = session.member_id;
+  if (member === paletteMember && Date.now() - paletteTime < 120_000) return;
+  if (member !== paletteMember) paletteColors = {};
+  paletteMember = member;
+  paletteTime = Date.now();
+  const request = ++paletteRequest;
+  void api.accountTagPalette().then(colors => {
+    if (request !== paletteRequest || !session.logged_in || session.member_id !== member) return;
+    paletteColors = colors;
+    if (view === 'history' || view === 'favorites') {
+      document.querySelectorAll<HTMLElement>('.gallery-card[data-open]').forEach(card => {
+        const entry = entries.get(card.dataset.open!);
+        if (!entry) return;
+        const g = localTags(entry.gallery, colors);
+        card.querySelector('.cover-tags')?.remove();
+        card.querySelector('.cover-plate')?.insertAdjacentHTML('afterbegin', coverTags(g));
+        card.querySelector('.row-tags')?.remove();
+        if (listMode) card.querySelector('.card-info')?.insertAdjacentHTML('beforeend', rowTags(g));
+      });
+    } else if (view === 'detail' && detail && !isFeedSection(section)) {
+      detail.gallery = taggedGallery(detail.gallery, detail.tag_groups, undefined, colors);
+      renderShell(false, false);
+    }
+  }).catch(() => { if (request === paletteRequest) paletteTime = 0; });
+}
+
 function renderLocalCollection(kind: 'favorites' | 'history'): string {
   const list = entries.list(kind);
+  if (list.length) refreshLibraryPalette();
 
   const totalPages = Math.max(1, Math.ceil(list.length / LOCAL_PAGE_SIZE));
   let page = kind === 'favorites' ? localFavPage : localHistoryPage;
@@ -2154,7 +2276,7 @@ function renderLocalCollection(kind: 'favorites' | 'history'): string {
       <button type="button" class="btn prominent" data-nav="front">浏览首页画廊</button>
     </div>`;
   }
-  return `${stripHtml}${renderCards(pageSlice.map((e) => e.gallery), 16, kind === 'history' ? 'history' : false)}${renderLocalPagination(kind, page, totalPages)}`;
+  return `${stripHtml}${renderCards(pageSlice.map((e) => localTags(e.gallery, activeTagPalette())), 16, kind === 'history' ? 'history' : false)}${renderLocalPagination(kind, page, totalPages)}`;
 }
 
 const DL_STATUS_MAP: Record<string, string> = {
@@ -3319,6 +3441,7 @@ function renderShell(restoreScroll = false, animate = false) {
             ${query ? `<button type="button" class="search-clear" data-action="clear-search" aria-label="清除搜索">${icon('close', 11)}</button>` : ''}
           </label>
         </form>
+        ${isFeed || view === 'favorites' || view === 'history' ? layoutButton() : ''}
         ${isFeed && view !== 'cloud_favorites' ? `<button type="button" id="saved-search-trigger" class="icon-btn" popovertarget="saved-search-popover" aria-label="常用搜索" title="常用搜索">${icon('bookmark', 16)}</button>` : ''}
         ${
           canFilterCats
@@ -3360,16 +3483,9 @@ function renderShell(restoreScroll = false, animate = false) {
 
   const inner = document.querySelector<HTMLDivElement>('#content-inner');
   if (inner) {
-    const viewKey = `${view}:${section}:${detailUrl}:${cursor ?? ''}:${currentPage}:${section === 'cloud_favorites' ? (cloudFavCat ?? 'all') : ''}`;
-    const shouldAnimate = animate || viewKey !== lastViewKey;
-    lastViewKey = viewKey;
     inner.innerHTML = pageHtml;
-    if (shouldAnimate && !loading) {
-      inner.classList.remove('view-enter');
-      void inner.offsetWidth;
-      inner.classList.add('view-enter');
-    } else {
-      inner.classList.remove('view-enter');
+    for (const img of inner.querySelectorAll<HTMLImageElement>('img')) {
+      if (img.complete && img.naturalWidth) img.classList.add('img-ready');
     }
   }
 
@@ -3543,14 +3659,14 @@ function mountReaderDom() {
 
     <div class="reader-stage" id="reader-stage"></div>
 
+    <span id="reader-counter-slot" class="glass-capsule">
+      <button type="button" class="reader-counter-btn" id="reader-counter" data-action="reader-open-jump" title="点击输入页码跳转">${readerPage} / ${d.total}</button>
+    </span>
     <div class="reader-hud-bottom">
       <div class="glass-capsule reader-bottom-capsule" title="方向键 / 滚轮翻页 · Home/End 首尾页 · H 隐藏栏 · R 换源 · F 全屏">
         <button type="button" class="reader-hud-btn" id="reader-prev-btn" data-action="reader-prev" aria-label="上一页">${icon('left', 16)}</button>
         <div class="reader-scrubber">
           <input id="reader-slider" class="reader-slider" type="range" min="1" max="${d.total}" value="${readerPage}" style="--pct:${pct}" aria-label="阅读进度" aria-valuetext="第 ${readerPage} 页，共 ${d.total} 页" />
-          <span id="reader-counter-slot">
-            <button type="button" class="reader-counter-btn" id="reader-counter" data-action="reader-open-jump" title="点击输入页码跳转">${readerPage} / ${d.total}</button>
-          </span>
           <span class="reader-cache-pill" title="已预加载页数">
             <span class="reader-cache-dot${readerCachedCount >= d.total ? ' ready' : ''}" id="reader-cache-dot"></span>
             <span id="reader-cache-text">${readerCachedCount}/${d.total}</span>
@@ -3741,6 +3857,7 @@ function updateReaderStage() {
   if (!stage) return;
 
   stopWebtoonTrackers();
+  const revision = ++spreadRevision;
 
   const mode = settings.reader_mode;
   const fit = settings.fit_mode;
@@ -3860,16 +3977,34 @@ function updateReaderStage() {
     return;
   }
 
-  stage.innerHTML = '';
-  stage.scrollTop = 0;
-  stage.scrollLeft = 0;
   const spread = document.createElement('div');
   spread.className = 'reader-spread';
   const pagesToShow = readerSpreadPages(readerPage, d.total, mode);
   for (const p of pagesToShow) {
     spread.appendChild(makeReaderImageNode(d.gallery.url, p, d.total));
   }
-  stage.appendChild(spread);
+  const commit = () => {
+    if (revision !== spreadRevision || !stage.isConnected) return;
+    stage.replaceChildren(spread);
+    stage.scrollTo(0, 0);
+    for (const img of spread.querySelectorAll('img')) {
+      if (img.complete && img.naturalWidth) {
+        img.style.opacity = '1';
+        img.previousElementSibling?.remove();
+        pageReloadNonces.delete(Number(img.parentElement?.dataset.page));
+      }
+    }
+  };
+  if (stage.querySelector('.reader-spread img')) {
+    // Keep the last spread while the next one decodes. Slow and failed loads still show retry UI.
+    const deadline = window.setTimeout(commit, 220);
+    void Promise.allSettled(Array.from(spread.querySelectorAll('img'), img => img.decode())).then(() => {
+      window.clearTimeout(deadline);
+      if (!spread.isConnected) commit();
+    });
+  } else {
+    commit();
+  }
   predecodeUpcoming(d.gallery.url, readerSpreadStart(readerPage, d.total, mode), d.total);
 }
 
@@ -3979,6 +4114,7 @@ function navigateToSection(nextSec: Section) {
   if (isFeedSection(nextSec)) {
     if (restoreTabState(settings.site, nextSec)) {
       renderShell(true, false);
+      if (nextSec === 'watched') void loadCatalog(null, true, 1);
       return;
     }
     resetFeedState(nextSec, true);
@@ -4027,6 +4163,10 @@ function resetSessionDerivedState(opts: { clearBrowserSync?: boolean; loggedOut?
   cloudFavSlotsCache = null;
   imageQuota = null;
   imageQuotaError = '';
+  ++requestSeq;
+  clearSkeletonTimer();
+  catalog = null;
+  detail = null;
   tabStates.clear();
 }
 
@@ -4469,7 +4609,17 @@ app.addEventListener('click', async (event) => {
       return;
     }
     saveTabState();
-    await persistSettingPatch({ site: nextSite });
+    const save = persistSettingPatch({ site: nextSite });
+    syncSiteUiInPlace();
+    await save;
+    if (settings.site !== nextSite) return;
+    if (view === 'top' && catalog && !loading && !appendingCatalog && !errorText) {
+      // A tab snapshot must keep its own URLs. Ranking data itself is shared across sites.
+      savedScroll = document.querySelector('#content-scroller')?.scrollTop ?? 0;
+      catalog = routeRankings({ ...catalog, galleries: catalog.galleries.map(g => ({ ...g })) }, section, nextSite);
+      renderShell(true, false);
+      return;
+    }
     if (isFeedSection(section)) {
       if (restoreTabState(nextSite, section)) {
         ++requestSeq;
@@ -4519,6 +4669,9 @@ app.addEventListener('click', async (event) => {
     case 'win-close':
       await flushReadProgress();
       void getCurrentWindow().close();
+      break;
+    case 'toggle-layout':
+      toggleGalleryLayout(button);
       break;
     case 'toggle-sidebar':
       toggleSidebarInPlace();

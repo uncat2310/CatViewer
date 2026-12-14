@@ -9,7 +9,7 @@
 
 选择设备直接下载。GitHub 的 `Download ZIP` 和 `Source code` 是源码，无需下载。
 
-| 点击下载 v3.1.0 | 系统要求与安装方法 |
+| 点击下载 v3.1.1 | 系统要求与安装方法 |
 | --- | --- |
 | **[Mac · DMG][mac]** | macOS 15+，Apple 芯片和 Intel 通用。拖入「应用程序」。[首次打开](macos/README.md#安装和更新) |
 | **[Windows · EXE][win]** | Windows 10 / 11 x64。双击运行便携版，需要 [WebView2](docs/windows.md#安装和更新)。 |
@@ -43,7 +43,10 @@ Mac 版未经 Apple 公证。 [文件校验与发布说明][release] · [历史�
 
 - **找画廊**　输入标题、标签或粘贴画廊链接。打开详情后，可以从首页或某一张预览图开始阅读。
 - **看标签**　详情页显示中文译名，点击按原标签搜索。Mac 上单击封面，展开右侧详情中的「标签」。
-- **设置标签颜色**　在「设置 → 账号 → 标签配色」打开 [My Tags](https://e-hentai.org/mytags)，用与客户端相同的账号启用标签组、添加标签并保存颜色。刷新画廊后，网页返回的标记会显示为列表色点和详情标签底色。颜色仅作提示，不会自动屏蔽画廊。
+- **设置标签颜色**　在「设置 → 账号 → 标签配色」打开 [My Tags](https://e-hentai.org/mytags)，用与客户端相同的账号启用标签组、添加标签并保存颜色。刷新画廊后，封面左上角的圆点表示命中配色。列表优先显示带底色的标签名。分类旁的小圆点表示画廊类别。
+- **关注或隐藏**　在 My Tags 勾选 Watched 可以关注语言、画师等标签。勾选 Hidden 可以过滤匹配项。仅设置颜色不会自动关注或屏蔽。保存后回到客户端刷新，确认两边使用同一账号和站点。登录信息缺少站点配置时，客户端会向表站补取设置 Cookie。
+- **跳到指定页**　在阅读器里点页码，输入目标页。隐藏控制栏后，右下角仍会显示可点击的页码。
+- **切换布局**　点浏览页工具栏上的列表或网格按钮。安卓手机的按钮在右上角、分类筛选旁，书库与浏览共用这个偏好。
 - **常用搜索**　输入关键词，按需应用筛选，再点浏览工具栏的书签图标保存。下次点同一个图标即可调用或删除。搜索条件保存在当前设备，调用时沿用当前站点。
 - **接着读**　在「阅读历史」找回上次的位置。本地收藏和历史保存在当前设备。云端收藏使用站点账号，表站和里站的访问权限由站点分别决定。
 - **离线读**　下载完成后，从「下载」打开。需要把画册带到其他阅读器时，可导出 CBZ 或 ZIP。
@@ -74,7 +77,7 @@ Mac 版未经 Apple 公证。 [文件校验与发布说明][release] · [历史�
 
 CatViewer is an E-Hentai / ExHentai gallery reader with local history, favorites, offline downloads and CBZ/ZIP export. The [screenshots](#界面预览) show the Mac app with sample artwork.
 
-**Download v3.1.0** · [Mac DMG][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
+**Download v3.1.1** · [Mac DMG][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
 
 The universal Mac build requires macOS 15 or later. It is locally signed and has not been notarized by Apple. Windows 10/11 requires WebView2. Android requires 8.0 or later. The iOS/iPadOS 17+ package is unsigned and requires signing before installation. [Release notes and SHA-256 checksums][release]
 
@@ -84,8 +87,8 @@ Code · [GNU GPL-3.0-only](https://www.gnu.org/licenses/gpl-3.0.html)
 
 Tag data · [EhTagTranslation/Database](https://github.com/EhTagTranslation/Database) under [CC BY-NC-SA 3.0 CN](https://creativecommons.org/licenses/by-nc-sa/3.0/cn/)
 
-[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.0
-[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.0/CatViewer-macOS-Universal.dmg
-[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.0/CatViewer-Desktop_3.1.0_x64_portable.exe
-[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.0/CatViewer-Android_3.1.0.apk
-[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.0/CatViewer-iOS_3.1.0.ipa
+[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.1
+[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.1/CatViewer-macOS-Universal.dmg
+[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.1/CatViewer-Desktop_3.1.1_x64_portable.exe
+[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.1/CatViewer-Android_3.1.1.apk
+[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.1/CatViewer-iOS_3.1.1.ipa

@@ -2,6 +2,8 @@ package org.ehviewer.mobile
 
 import android.os.SystemClock
 import android.webkit.CookieManager
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -150,8 +152,34 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         return covers
     }
 
-    suspend fun html(url: HttpUrl, form: FormBody? = null, session: Session = sessions.value): String =
-        response(url, session, form, allowImages = false) { it.body?.string().orEmpty() }
+    private val profileLock = Mutex()
+    private var profile: Pair<String, String>? = null
+
+    // Forum cookies can authenticate favorites while leaving gallery preferences inactive.
+    // Keep only one account-scoped settings cookie in memory. Never write it back over a new login.
+    private suspend fun withProfile(auth: Session): Session {
+        if (!auth.connected || auth.accessKey.isNotEmpty()) return auth
+        return profileLock.withLock {
+            profile?.takeIf { it.first == auth.cacheKey }?.let { return@withLock auth.copy(accessKey = it.second) }
+            val home = "https://e-hentai.org/home.php".toHttpUrl()
+            val key = response(home, auth, allowImages = false) { reply ->
+                Cookie.parseAll(reply.request.url, reply.headers).firstOrNull {
+                    reply.request.url == home && it.name == "sk" && it.domain == home.host &&
+                        it.expiresAt > System.currentTimeMillis() && validProfileKey(it.value)
+                }?.value
+            } ?: throw ReaderFailure("未能载入账号设置，请检查网络或重新登录。")
+            if (sessions.value == auth) profile = auth.cacheKey to key
+            auth.copy(accessKey = key)
+        }
+    }
+
+    suspend fun html(url: HttpUrl, form: FormBody? = null, session: Session = sessions.value): String {
+        val path = url.encodedPath
+        val personalized = form == null && url.isSite() &&
+            (path == "/" || path == "/watched" || path == "/popular" || path == "/toplist.php" || path.startsWith("/g/"))
+        val auth = if (personalized) withProfile(session) else session
+        return response(url, auth, form, allowImages = false) { it.body?.string().orEmpty() }
+    }
 
     suspend fun showPage(pageUrl: HttpUrl, gallery: Gallery, number: Int, key: String, session: Session): ImagePage {
         val endpoint = if (pageUrl.host == Site.Private.host) PRIVATE_API_URL else PUBLIC_API_URL

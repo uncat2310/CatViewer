@@ -119,7 +119,7 @@ final class UpdateCheck: NSObject, SPUUpdaterDelegate {
 }
 
 struct GeneralSettings: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @AppStorage("listMode") private var listMode = false
     @State private var reset = false
 

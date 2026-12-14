@@ -12,6 +12,7 @@ export interface Gallery {
   language: string;
   tags: string[];
   highlights?: number[];
+  list_tags?: { key: string; label: string; color: number | null }[];
 }
 
 export interface CloudFavFolder {

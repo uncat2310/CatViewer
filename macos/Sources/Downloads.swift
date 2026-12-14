@@ -521,7 +521,7 @@ extension DownloadRecord: DownloadListEntry {}
 extension ArchiveJob: DownloadListEntry {}
 
 struct DownloadsView: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @Environment(\.openWindow) private var open
     @State private var pending: DownloadRecord?
     @State private var removingArchive: ArchiveJob?
@@ -589,7 +589,7 @@ struct DownloadsView: View {
         } message: { item in
             Text("将停止「\(item.gallery.title)」的\(item.kind)下载，并删除本机归档文件和记录。")
         }
-        .sheet(item: $selectingArchive) { ArchiveSheet(gallery: $0, archiveURL: nil) }
+        .sheet(item: $selectingArchive) { ArchiveSheet(model: model, gallery: $0, archiveURL: nil) }
     }
 
     private func galleryRow(_ record: DownloadRecord) -> some View {
@@ -602,7 +602,7 @@ struct DownloadsView: View {
         let status = done ? "已完成" : (busy ? "下载中" : (issue == nil ? "已暂停" : "未完成"))
         let rate = formatTransferRate(queue.rates[g.key] ?? 0)
         return HStack(spacing: 12) {
-            Cover(gallery: g, pixels: 160, localOnly: true).frame(width: 52, height: 70)
+            Cover(model: model, gallery: g, pixels: 160, localOnly: true).frame(width: 52, height: 70)
                 .id(count > 0)
             VStack(alignment: .leading, spacing: 5) {
                 Text(g.title).font(.headline).lineLimit(2).help(g.title)
@@ -751,7 +751,7 @@ private struct ArchiveStatus: View {
 }
 
 struct ArchiveSheet: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @Environment(\.dismiss) private var dismiss
     let gallery: Gallery
     let archiveURL: URL?

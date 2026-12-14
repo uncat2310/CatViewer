@@ -56,11 +56,10 @@ struct ReaderSettingsSheet: View {
                     Text(prefs.quality.subtitle)
                 }
 
-                Section("操控与显示") {
-                    if prefs.mode != .scroll {
+                if prefs.mode != .scroll {
+                    Section("操控") {
                         Toggle("轻点左右边缘翻页", isOn: appState.preferenceBinding(\.tapZoneFlip))
                     }
-                    Toggle("隐藏控制栏时显示页码", isOn: appState.preferenceBinding(\.showReaderStatus))
                 }
 
                 Section("当前页操作（第 \(currentPage) 页）") {

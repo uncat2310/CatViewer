@@ -9,6 +9,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HtmlParserTest {
+    @Test fun paletteRestoresOldHistoryWithoutColoringOtherNamespaces() {
+        val html = """<input id="tagset_enable" checked><div id="usertag_1">
+            <div id="tagpreview_1" title="language:japanese" style="background:radial-gradient(#a58be6,#856bc6)"></div>
+            <input id="tagcolor_1" value="#A58BE6"></div>"""
+        val palette = HtmlParser.accountPalette(html)
+        val old = Gallery("https://e-hentai.org/g/123/123456789a/", "Example", language = "Japanese")
+        assertEquals(listOf(0xa58be6), old.withPalette(palette).highlights)
+        assertTrue(old.copy(tagKeys = listOf("artist:japanese")).withPalette(palette).highlights.isEmpty())
+        assertTrue(HtmlParser.accountPalette(html.replace("checked", "")).isEmpty())
+        assertTrue(old.withPalette(palette).withPalette(emptyMap()).highlights.isEmpty())
+    }
+
     @Test fun savedSearchPreservesExactQueryAndCategories() {
         val item = SavedSearch("language:\"japanese$\" artist:one", 2)
         assertEquals(item, SavedSearch.decode(item.encoded))

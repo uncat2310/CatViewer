@@ -396,7 +396,7 @@ fun ReaderScreen(
 
         // Interactive ambient page badge when HUD is hidden (tapping opens page jump dialog)
         AnimatedVisibility(
-            visible = !controls && total > 1,
+            visible = !controls,
             enter = fadeIn(tween(animMs)),
             exit = fadeOut(tween(animMs)),
             modifier = Modifier

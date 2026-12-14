@@ -72,7 +72,9 @@ struct GalleryDetailView: View {
 
                 if let detail = latest {
                     if !detail.tags.isEmpty {
-                        tagsSection(detail.tags)
+                        tagsSection(detail.tags.map {
+                            $0.fillingMissingColors(from: seed.catalogTags, palette: appState.tagPalette.values(for: appState.session))
+                        })
                     }
                     if !detail.comments.isEmpty {
                         commentsSection(detail.comments)
@@ -496,8 +498,10 @@ struct GalleryDetailView: View {
                 metaMinutes: appState.preferences.metaMinutes
             ) {
                 guard !Task.isCancelled else { return }
-                shownCached = cached.detail
-                detailState = LoadState(value: cached.detail, busy: !cached.fresh)
+                var displayed = cached.detail
+                displayed.gallery = cached.detail.gallery.withTags(from: seed)
+                shownCached = displayed
+                detailState = LoadState(value: displayed, busy: !cached.fresh)
                 if overview == 0 { warmReadingStart(cached.detail.gallery) }
                 handleAutoOpenArchive(cached.detail)
                 if cached.fresh { return }
@@ -505,7 +509,7 @@ struct GalleryDetailView: View {
         }
         detailState = LoadState(value: shownCached ?? detailState.value, busy: true)
         do {
-            let freshDetail = try await appState.repository.detail(
+            var freshDetail = try await appState.repository.detail(
                 gallery: seed,
                 overview: overview,
                 session: appState.session,
@@ -514,6 +518,7 @@ struct GalleryDetailView: View {
             )
             guard !Task.isCancelled else { return }
             if forceFresh { confirmedFavorite = nil }
+            freshDetail.gallery = freshDetail.gallery.withTags(from: seed)
             detailState = LoadState(value: freshDetail)
             if overview == 0 && shownCached == nil {
                 warmReadingStart(freshDetail.gallery)

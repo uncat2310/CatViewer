@@ -11,6 +11,13 @@ pub const PUBLIC: &str = "e-hentai.org";
 pub const PRIVATE: &str = "exhentai.org";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CatalogTag {
+    pub key: String,
+    pub label: String,
+    pub color: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Gallery {
     pub url: String,
     pub gid: u64,
@@ -26,6 +33,8 @@ pub struct Gallery {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub highlights: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub list_tags: Vec<CatalogTag>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -335,6 +344,28 @@ fn tag_color(element: ElementRef) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
+pub fn account_palette(html: &str) -> Result<BTreeMap<String, u32>, String> {
+    let doc = Html::parse_document(html);
+    let enabled = doc.select(sel!("#tagset_enable")).next().ok_or("无法读取标签配色")?;
+    let mut colors = BTreeMap::new();
+    if enabled.attr("checked").is_none() {
+        return Ok(colors);
+    }
+    let default = doc.select(sel!("#tagcolor")).next().and_then(|el| el.attr("value"));
+    for row in doc.select(sel!("div[id^='usertag_']")) {
+        let Some(tag) = row.select(sel!("[id^='tagpreview_']")).next() else { continue };
+        let Some(key) = tag.attr("title").filter(|key| key.contains(':')) else { continue };
+        let color = row.select(sel!("input[id^='tagcolor_']")).next()
+            .and_then(|el| el.attr("value")).filter(|s| !s.is_empty()).or(default)
+            .and_then(|s| s.strip_prefix('#')).filter(|s| s.len() == 6)
+            .and_then(|s| u32::from_str_radix(s, 16).ok()).or_else(|| tag_color(tag));
+        if let Some(rgb) = color {
+            colors.insert(key.trim().replace('_', " ").to_lowercase(), rgb);
+        }
+    }
+    Ok(colors)
+}
+
 fn translated_tag(namespace: &str, tag: &str) -> Option<String> {
     static NAMES: LazyLock<std::collections::HashMap<String, String>> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../shared/tags/TagTranslations.json"))
@@ -513,16 +544,33 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
         let mut tags = Vec::new();
         let mut language = String::new();
         let mut highlights = Vec::new();
+        let mut list_tags = Vec::<CatalogTag>::new();
         for tag_el in card.select(sel!(".gt, .gtl, .gtw")) {
-            if highlights.len() < 4 && let Some(rgb) = tag_color(tag_el)
-                && !highlights.contains(&rgb)
-            {
-                highlights.push(rgb);
-            }
             let full = tag_el
                 .attr("title")
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|| clean_text(tag_el));
+            let color = tag_color(tag_el);
+            if let Some(rgb) = color && highlights.len() < 4 && !highlights.contains(&rgb) {
+                highlights.push(rgb);
+            }
+            if (color.is_some() || tags.len() < 12)
+                && let Some((ns, name)) = full.split_once(':')
+            {
+                let (ns, name) = (ns.trim(), name.trim());
+                let key = format!("{ns}:{}", name.replace('_', " ")).to_lowercase();
+                if !ns.is_empty() && !name.is_empty() {
+                    if let Some(existing) = list_tags.iter_mut().find(|t| t.key == key) {
+                        existing.color = existing.color.or(color);
+                    } else {
+                        list_tags.push(CatalogTag {
+                            key,
+                            label: translated_tag(ns, name).unwrap_or_else(|| name.to_string()),
+                            color,
+                        });
+                    }
+                }
+            }
             if full.is_empty() {
                 continue;
             }
@@ -533,11 +581,9 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             if tags.len() < 12 {
                 tags.push(full);
             }
-            if tags.len() == 12 && !language.is_empty() && highlights.len() == 4 {
-                break;
-            }
         }
 
+        list_tags.sort_by_key(|tag| tag.color.is_none());
         galleries.push(Gallery {
             token: token.to_owned(),
             url: url.into(),
@@ -552,6 +598,7 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             language,
             tags,
             highlights,
+            list_tags,
         });
     }
 
@@ -1087,6 +1134,7 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
             language,
             tags: flat_tags,
             highlights: Vec::new(),
+            list_tags: Vec::new(),
         },
         original_title: text(root, sel!("#gj")),
         file_size,

@@ -206,7 +206,6 @@ struct Preferences: Codable, Equatable, Sendable {
     var compactCatalog: Bool = false
     var continuousScroll: Bool = true
     var tapZoneFlip: Bool = true
-    var showReaderStatus: Bool = true
     var autoCheckUpdates: Bool = true
     var lastShelf: Shelf = .cloud
 
@@ -230,7 +229,6 @@ struct Preferences: Codable, Equatable, Sendable {
         compactCatalog = try c.decodeIfPresent(Bool.self, forKey: .compactCatalog) ?? d.compactCatalog
         continuousScroll = try c.decodeIfPresent(Bool.self, forKey: .continuousScroll) ?? d.continuousScroll
         tapZoneFlip = try c.decodeIfPresent(Bool.self, forKey: .tapZoneFlip) ?? d.tapZoneFlip
-        showReaderStatus = try c.decodeIfPresent(Bool.self, forKey: .showReaderStatus) ?? d.showReaderStatus
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? d.autoCheckUpdates
         lastShelf = try c.decodeIfPresent(Shelf.self, forKey: .lastShelf) ?? d.lastShelf
     }
@@ -314,6 +312,7 @@ struct Gallery: Codable, Hashable, Identifiable, Sendable {
     let rating: String
     let posted: String
     var highlights: [UInt32]?
+    var catalogTags: [CatalogTag]?
     let gid: String
     let key: String
 
@@ -379,10 +378,13 @@ struct Gallery: Codable, Hashable, Identifiable, Sendable {
         else { return self }
         parts.host = site.host
         guard let target = parts.url else { return self }
-        return Gallery(
+        var result = Gallery(
             url: target.absoluteString, title: title, cover: cover, category: category,
             pages: pages, language: language, rating: rating, posted: posted
         )
+        result.highlights = highlights
+        result.catalogTags = catalogTags
+        return result
     }
 
 }
@@ -412,6 +414,23 @@ struct FavoriteFolder: Codable, Hashable, Identifiable, Sendable {
     let slot: Int
     let label: String
     var id: Int { slot }
+}
+
+struct CatalogTag: Codable, Hashable, Sendable {
+    let key: String
+    let label: String
+    var color: UInt32?
+
+    init?(_ raw: String, color: UInt32?, label: String? = nil) {
+        let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let namespace = String(parts[0]).trimmingCharacters(in: .whitespaces)
+        let name = String(parts[1]).trimmingCharacters(in: .whitespaces)
+        guard !namespace.isEmpty, !name.isEmpty else { return nil }
+        self.key = TagTools.key(namespace + ":" + name)
+        self.label = label ?? TagTools.translation(namespace, name) ?? name
+        self.color = color
+    }
 }
 
 struct Catalog: Codable, Hashable, Sendable {
@@ -540,7 +559,7 @@ struct TagGroup: Hashable, Identifiable, Sendable {
 }
 
 struct GalleryDetail: Hashable, Sendable {
-    let gallery: Gallery
+    var gallery: Gallery
     let originalTitle: String
     let uploader: String
     let size: String
@@ -649,10 +668,14 @@ struct LoadState<T: Equatable>: Equatable {
 // MARK: - Session Model
 
 struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
-    var member: String = "" { didSet { cacheKey = sha256Hex("\(member)|\(hash)|\(pass)") } }
-    var hash: String = "" { didSet { cacheKey = sha256Hex("\(member)|\(hash)|\(pass)") } }
-    var pass: String = "" { didSet { cacheKey = sha256Hex("\(member)|\(hash)|\(pass)") } }
-    var accessKey: String = ""
+    var member: String = "" { didSet { updateScope() } }
+    var hash: String = "" { didSet { updateScope() } }
+    var pass: String = "" { didSet { updateScope() } }
+    var accessKey: String = "" { didSet { updateScope() } }
+
+    private mutating func updateScope() {
+        cacheKey = sha256Hex("\(member)|\(hash)|\(pass)|\(accessKey)")
+    }
     private(set) var cacheKey: String
 
     private enum CodingKeys: String, CodingKey { case member, hash, pass, accessKey }
@@ -662,7 +685,7 @@ struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
         self.hash = hash
         self.pass = pass
         self.accessKey = accessKey
-        self.cacheKey = sha256Hex("\(member)|\(hash)|\(pass)")
+        self.cacheKey = sha256Hex("\(member)|\(hash)|\(pass)|\(accessKey)")
     }
 
     init(from decoder: Decoder) throws {

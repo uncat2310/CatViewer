@@ -87,15 +87,8 @@ struct BrowseView: View {
                         }
                     }
 
-                    // Subtle Busy Bar when refreshing existing content
-                    if browse.result.busy && browse.result.value != nil {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(.vertical, 2)
-                    }
-
                     CatalogContentView(
-                        result: browse.result,
+                        result: browse.visibleResult,
                         appendingMore: browse.appendingMore,
                         appendError: browse.appendError,
                         nextLoadingPage: browse.nextLoadingPage,
@@ -115,11 +108,18 @@ struct BrowseView: View {
                             .buttonStyle(.bordered)
                         }
                     }
+                    .allowsHitTesting(browse.outgoing == nil)
+                    .accessibilityHidden(browse.outgoing != nil)
                 }
                 .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
                 .padding(.vertical, 10)
             }
             .background(CatTheme.canvas)
+            .overlay(alignment: .topTrailing) {
+                if browse.result.busy && browse.visibleResult.value != nil {
+                    ProgressView().controlSize(.small).padding(8).allowsHitTesting(false)
+                }
+            }
             .onCatalogVisibilityChange(scrolledPastTop: $scrolledPastTop) { index in
                 appState.updateVisiblePage(isCloud: false, itemIndex: index)
             }

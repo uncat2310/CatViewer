@@ -9,6 +9,23 @@ import org.jsoup.parser.Parser
 import org.jsoup.select.QueryParser
 
 object HtmlParser {
+    internal fun accountPalette(html: String): Map<String, Int> {
+        val doc = Jsoup.parse(html)
+        val enabled = requireNotNull(doc.getElementById("tagset_enable"))
+        if (!enabled.hasAttr("checked")) return emptyMap()
+        val fallback = doc.getElementById("tagcolor")?.attr("value").orEmpty()
+        return buildMap {
+            for (row in doc.select("div[id^=usertag_]")) {
+                val tag = row.selectFirst("[id^=tagpreview_]") ?: continue
+                val key = tag.attr("title").trim().replace('_', ' ').lowercase()
+                if (':' !in key) continue
+                val raw = row.selectFirst("input[id^=tagcolor_]")?.attr("value").orEmpty().ifEmpty { fallback }
+                val color = TagTools.color("background:$raw") ?: TagTools.color(tag.attr("style"))
+                if (color != null) put(key, color)
+            }
+        }
+    }
+
     private val pageCount = Regex("""([\d,]+)\s+pages?\b""", RegexOption.IGNORE_CASE)
     private val cssImage = Regex("""url\(\s*['"]?([^'")]+)['"]?\)""")
     private val dimensions = Regex("""(width|height):\s*(\d+)px""")
@@ -56,6 +73,11 @@ object HtmlParser {
             val title = item.selectFirst(titles)?.text().orEmpty().ifBlank { anchor.first.text() }
             if (title.isBlank()) return@mapNotNull null
             val nodes = item.select(tags)
+            val keyed = nodes.mapNotNull { tag ->
+                val key = tag.attr("title").ifBlank(tag::text).trim().lowercase().replace('_', ' ')
+                if (':' in key) key to TagTools.color(tag.attr("style")) else null
+            }
+            val colors = keyed.mapNotNull { (key, rgb) -> rgb?.let { key to it } }.toMap()
             val language = nodes.firstNotNullOfOrNull { tag ->
                 tag.attr("title").ifBlank(tag::text)
                     .takeIf { it.startsWith("language:") && it !in ignoredLanguageTags }
@@ -67,7 +89,9 @@ object HtmlParser {
                 category = item.selectFirst(categories)?.text().orEmpty(),
                 pages = pages(item.text()),
                 language = language,
-                highlights = nodes.mapNotNull { TagTools.color(it.attr("style")) }.distinct().take(4),
+                highlights = colors.values.distinct().take(4),
+                tagKeys = keyed.map { it.first }.distinct(),
+                tagColors = colors,
                 rating = rating(item.selectFirst(ratings)?.attr("style").orEmpty()),
                 posted = item.selectFirst(posted)?.text().orEmpty(),
                 id = anchor.second.pathSegments[1]
@@ -161,7 +185,10 @@ object HtmlParser {
                 language = info["Language"].orEmpty().substringBefore(" TR"),
                 rating = doc.selectedText("#rating_label").removePrefix("Average: ").takeIf { it.toFloatOrNull() != null }.orEmpty(),
                 posted = info["Posted"].orEmpty(),
-                id = gid
+                id = gid,
+                tagKeys = tags.flatMap { (ns, values) -> values.map { TagTools.key(ns, it) } },
+                tagColors = tagColors,
+                highlights = tagColors.values.distinct().take(4)
             ),
             originalTitle = doc.selectedText("#gj"),
             uploader = doc.selectedText("#gdn a"),

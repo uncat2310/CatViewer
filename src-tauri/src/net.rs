@@ -32,6 +32,7 @@ fn origin_for(is_private: bool) -> &'static str {
 pub struct Network {
     config: Arc<ConfigStore>,
     client: RwLock<Client>,
+    profile: tokio::sync::Mutex<Option<(String, String, String)>>,
 }
 
 impl Network {
@@ -49,6 +50,7 @@ impl Network {
         Ok(Self {
             config,
             client: RwLock::new(client),
+            profile: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -119,6 +121,34 @@ impl Network {
             return Ok(resp);
         }
         Err(too_many_redirects_msg.into())
+    }
+
+    // A login may authenticate favorites but still lack the site's settings cookie.
+    // Coalesce concurrent lookups and keep the issued key out of the settings file.
+    pub(crate) async fn with_profile(&self, auth: &mut SessionData) -> Result<(), String> {
+        if !auth.is_logged_in() || !auth.sk.is_empty() {
+            return Ok(());
+        }
+        let mut cached = self.profile.lock().await;
+        if let Some((member, hash, key)) = cached.as_ref()
+            && member == &auth.ipb_member_id && hash == &auth.ipb_pass_hash
+        {
+            auth.sk.clone_from(key);
+            return Ok(());
+        }
+        let response = self.client().get("https://e-hentai.org/home.php")
+            .timeout(Duration::from_secs(12))
+            .header(header::COOKIE, auth.cookie_header_for(false, false))
+            .send().await.map_err(|_| "无法连接站点读取账号设置，请检查网络。")?;
+        let key = response.headers().get_all(header::SET_COOKIE).iter().find_map(|raw| {
+            let value = raw.to_str().ok()?.split(';').next()?.trim().strip_prefix("sk=")?;
+            (response.status().is_success() && (1..=256).contains(&value.len())
+                && value.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+                .then(|| value.to_owned())
+        }).ok_or("未能载入账号设置，请检查网络或重新登录。")?;
+        auth.sk.clone_from(&key);
+        *cached = Some((auth.ipb_member_id.clone(), auth.ipb_pass_hash.clone(), key));
+        Ok(())
     }
 
     pub async fn html(&self, url: Url) -> Result<String, String> {
@@ -464,7 +494,12 @@ impl Network {
         timeout: Duration,
     ) -> Result<Vec<u8>, String> {
         let limit = if is_image { IMAGE_LIMIT } else { HTML_LIMIT };
-        let session = self.session();
+        let mut session = self.session();
+        if !is_image && site_url(&url)
+            && (matches!(url.path(), "/" | "/watched" | "/popular" | "/toplist.php") || url.path().starts_with("/g/"))
+        {
+            self.with_profile(&mut session).await?;
+        }
 
         let mut response = self
             .send_with_redirects(

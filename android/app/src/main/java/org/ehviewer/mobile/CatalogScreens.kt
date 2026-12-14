@@ -129,6 +129,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -207,7 +211,7 @@ fun BrowseScreen(
     var bookmarks by rememberSaveable { mutableStateOf(false) }
     var filters by rememberSaveable { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
-    val backdrop = rememberPagerBackdrop(prefs.continuousScroll)
+    val backdrop = rememberPagerBackdrop(prefs.continuousScroll, gridState)
     val scope = rememberCoroutineScope()
     var headerHeightPx by remember { mutableFloatStateOf(with(density) { 148.dp.toPx() }) }
     // Keep scroll offset in a state holder read ONLY in graphicsLayer / drawBehind (0 recompositions at 120Hz).
@@ -317,7 +321,7 @@ fun BrowseScreen(
                 compact = prefs.compactCatalog,
                 topPad = 0.dp,
                 bottomPad = bottomPad,
-                loadingEmpty = state.result.value == null && state.result.busy,
+                loadingEmpty = state.visibleCatalog == null && state.result.busy,
                 pageFor = { entries[it.key]?.page ?: 0 },
                 headerCount = if (activeResume == null) 1 else 2,
                 top = {
@@ -330,8 +334,8 @@ fun BrowseScreen(
                         }
                     }
                 },
-                items = state.result.value?.galleries.orEmpty(),
-                onOpen = vm::showDetail,
+                items = state.visibleCatalog?.galleries.orEmpty(),
+                onOpen = { if (state.outgoing == null) vm.showDetail(it) },
                 footer = {
                     full("browse-footer") {
                         CatalogFooter(state, vm, false, prefs.continuousScroll)
@@ -460,10 +464,16 @@ fun BrowseScreen(
                         }
                     }
                 } else {
-                    Box(Modifier.fillMaxWidth().height(48.dp)) {
-                        Box(Modifier.align(Alignment.CenterStart)) { leading() }
-                        Box(Modifier.align(Alignment.Center)) { sites() }
-                        Box(Modifier.align(Alignment.CenterEnd)) { filterButton() }
+                    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        // Balance the two 48dp actions when space allows. Keep the site switch clear on narrow phones.
+                        BoxWithConstraints(Modifier.weight(1f)) {
+                            val inset = (maxWidth - 168.dp).coerceIn(48.dp, 96.dp)
+                            Box(Modifier.align(Alignment.CenterStart)) { leading() }
+                            Box(Modifier.align(Alignment.CenterEnd).fillMaxWidth().padding(start = inset),
+                                contentAlignment = Alignment.Center) { sites() }
+                        }
+                        CatalogLayoutButton(vm, prefs.compactCatalog)
+                        filterButton()
                     }
                     search(Modifier.fillMaxWidth())
                     SegmentedControl(
@@ -823,7 +833,7 @@ fun ShelfScreen(
 
     val localGrid = rememberLazyGridState()
     val cloudGrid = rememberLazyGridState()
-    val backdrop = rememberPagerBackdrop(prefs.continuousScroll && shelf == Shelf.Cloud)
+    val backdrop = rememberPagerBackdrop(prefs.continuousScroll && shelf == Shelf.Cloud, cloudGrid)
     val scope = rememberCoroutineScope()
     val latestResume by vm.latestResume.collectAsStateWithLifecycle()
     val cloudLivePage = rememberContinuousCatalogPage(
@@ -875,13 +885,15 @@ fun ShelfScreen(
             HorizontalDivider(thickness = 0.5.dp, color = LocalEhColors.current.hairline)
         }
         if (shelf != Shelf.Cloud) {
-            var filteredGalleries by remember { mutableStateOf<List<Gallery>>(emptyList()) }
-            LaunchedEffect(entries, shelf) {
+            val palette by vm.palette.collectAsStateWithLifecycle()
+            LaunchedEffect(session.cacheKey) { vm.refreshTagPalette(session) }
+            var filteredGalleries by remember(session.cacheKey) { mutableStateOf<List<Gallery>>(emptyList()) }
+            LaunchedEffect(entries, shelf, session.cacheKey, palette) {
                 filteredGalleries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     entries.values
                         .filter { entry -> if (shelf == Shelf.Local) entry.favorite else entry.page > 0 }
                         .sortedByDescending(Entry::timestamp)
-                        .map(Entry::gallery)
+                        .map { it.gallery.withPalette(palette) }
                 }
             }
             if (filteredGalleries.isEmpty()) {
@@ -1247,6 +1259,7 @@ private fun CompactGalleryCard(
                     Text(
                         gallery.title,
                         style = MaterialTheme.typography.titleMedium,
+                        minLines = 2,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -1256,6 +1269,7 @@ private fun CompactGalleryCard(
                     }
                 }
                 GalleryMetaPills(gallery)
+                CatalogTagStrip(gallery)
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1296,6 +1310,45 @@ private fun CompactGalleryCard(
 }
 
 @Composable
+private fun CatalogTagStrip(gallery: Gallery) {
+    val keys = remember(gallery.tagKeys, gallery.tagColors) {
+        gallery.tagKeys.sortedByDescending { it in gallery.tagColors }.take(3)
+    }
+    if (keys.isEmpty()) return
+    val context = LocalContext.current.applicationContext
+    val labels by produceState(emptyMap<String, String>(), keys) {
+        value = withContext(Dispatchers.IO) { TagTools.translations(context, keys) }
+    }
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for (key in keys) {
+            val paint = gallery.tagColors[key]?.let { Color(it or (0xFF shl 24)) }
+            Text(
+                text = labels[key] ?: key.substringAfter(':'),
+                modifier = Modifier.weight(1f, fill = false)
+                    .background(paint ?: colors.surfaceContainer, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                color = when {
+                    paint == null -> colors.onSurface
+                    paint.luminance() > 0.179f -> Color.Black
+                    else -> Color.White
+                },
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (gallery.tagKeys.size > keys.size) {
+            Text("+" + (gallery.tagKeys.size - keys.size), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
 private fun GalleryCell(
     gallery: Gallery,
     page: Int,
@@ -1310,20 +1363,28 @@ private fun GalleryCell(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Cover(gallery.cover, Modifier.fillMaxWidth().aspectRatio(0.73f), radius = 12.dp) {
-            if (page > 0 && gallery.pages > 0) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(colors.primary.copy(alpha = 0.92f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        "$page/${gallery.pages}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = colors.onPrimary
-                    )
+            Column(
+                Modifier.align(Alignment.TopStart).padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (gallery.highlights.isNotEmpty()) {
+                    Box(Modifier.background(colors.surface.copy(alpha = 0.88f), RoundedCornerShape(50)).padding(4.dp)) {
+                        GalleryHighlights(gallery)
+                    }
+                }
+                if (page > 0 && gallery.pages > 0) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(colors.primary.copy(alpha = 0.92f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            "$page/${gallery.pages}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.onPrimary
+                        )
+                    }
                 }
             }
             if (onRemove != null) {
@@ -1350,9 +1411,7 @@ private fun GalleryCell(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (gallery.highlights.isNotEmpty()) {
-                GalleryHighlights(gallery)
-            } else if (gallery.categoryLabel.isNotBlank()) {
+            if (gallery.categoryLabel.isNotBlank()) {
                 CategoryDot(categoryColor(gallery.category), 6.5.dp)
             }
             if (metaLeft.isNotBlank()) {
@@ -1431,7 +1490,6 @@ private fun CompactResumePill(entry: Entry, open: () -> Unit) {
     }
 }
 
-/** Slim 38dp Apple iOS-style rounded search pill (no bloated 56dp Material TextField box). */
 @Composable
 private fun CatalogLayoutButton(vm: ReaderViewModel, compact: Boolean) {
     GlyphButton(
@@ -1573,22 +1631,27 @@ internal fun loadedPageIndex(boundaries: List<PageBoundary>, page: Int, headerCo
     boundaries.firstOrNull { it.page == page }?.let { it.startIndex + headerCount }
 
 // Reuse the grid display list. Only the small clipped layer behind the controls is blurred.
-private class PagerBackdrop(val layer: GraphicsLayer) {
+private class PagerBackdrop(val layer: GraphicsLayer, val grid: LazyGridState) {
     var origin by mutableStateOf(Offset.Zero)
 }
 
 @Composable
-private fun rememberPagerBackdrop(enabled: Boolean): PagerBackdrop? {
+private fun rememberPagerBackdrop(enabled: Boolean, grid: LazyGridState): PagerBackdrop? {
     if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
     val layer = rememberGraphicsLayer()
-    return remember(layer) { PagerBackdrop(layer) }
+    return remember(layer, grid) { PagerBackdrop(layer, grid) }
 }
 
 private fun Modifier.recordForPager(backdrop: PagerBackdrop?): Modifier {
     if (backdrop == null) return this
     return onGloballyPositioned { backdrop.origin = it.positionInRoot() }.drawWithContent {
-        backdrop.layer.record { this@drawWithContent.drawContent() }
-        drawLayer(backdrop.layer)
+        // Draw directly during flings. The pager uses its opaque material until scrolling stops.
+        if (backdrop.grid.isScrollInProgress) {
+            drawContent()
+        } else {
+            backdrop.layer.record { this@drawWithContent.drawContent() }
+            drawLayer(backdrop.layer)
+        }
     }
 }
 
@@ -1624,15 +1687,16 @@ private fun FloatingPagePill(
                 .border(BorderStroke(1.dp, extra.cardBorder), CircleShape)
                 .onGloballyPositioned { origin = it.positionInRoot() }
         ) {
-            if (backdrop != null) {
+            val resting = backdrop?.takeUnless { it.grid.isScrollInProgress }
+            if (resting != null) {
                 Box(Modifier.matchParentSize().blur(16.dp).drawBehind {
-                    val delta = backdrop.origin - origin
-                    translate(delta.x, delta.y) { drawLayer(backdrop.layer) }
+                    val delta = resting.origin - origin
+                    translate(delta.x, delta.y) { drawLayer(resting.layer) }
                 })
             }
             CatalogPageMenu(state, page, vm, cloud, continuous = true, onJump = onJump) { expanded, open ->
                 Row(
-                    Modifier.background(extra.glassSurface.copy(alpha = if (backdrop != null) 0.89f else 0.97f)),
+                    Modifier.background(extra.glassSurface.copy(alpha = if (resting != null) 0.89f else 0.97f)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
@@ -1681,7 +1745,15 @@ private fun CatalogFooter(state: BrowseState, vm: ReaderViewModel, cloud: Boolea
         return
     }
     if (data.galleries.isEmpty() && state.result.error == null) {
-        StatePanel("没有匹配的画廊", "试试其他搜索词或筛选条件。")
+        if (state.result.busy) return
+        if (state.request.channel == Channel.Watched && state.request.query.isBlank() && state.request.exclude == 0) {
+            StatePanel(
+                "暂无关注结果", "在 My Tags 勾选 Watched 并保存，再刷新此页。只设置颜色不会自动关注。",
+                "刷新", { vm.updateCatalog(state.request, fresh = true) }
+            )
+        } else {
+            StatePanel("没有匹配的画廊", "试试其他搜索词或筛选条件。")
+        }
         return
     }
     val colors = MaterialTheme.colorScheme

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum TagTools {
-    // Load once on the detail parser's worker, not during application startup.
+    // Load lazily on a parser worker when a translated label is first needed.
     private static let translations: [String: String] = {
         guard let url = Bundle.main.url(forResource: "TagTranslations", withExtension: "json"),
             let data = try? Data(contentsOf: url)
@@ -9,9 +9,12 @@ enum TagTools {
         return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }()
 
+    static func key(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces).lowercased()
+    }
+
     static func translation(_ namespace: String, _ tag: String) -> String? {
-        let key = tag.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces)
-        return translations["\(namespace):\(key)".lowercased()]
+        translations["\(namespace.lowercased()):\(key(tag))"]
     }
 
     private static let paint = try! NSRegularExpression(
@@ -32,7 +35,116 @@ enum TagTools {
     }
 }
 
-private struct TagPaint {
+extension TagGroup {
+    func fillingMissingColors(from catalog: [CatalogTag]?, palette: [String: UInt32] = [:]) -> TagGroup {
+        guard catalog?.isEmpty == false || !palette.isEmpty else { return self }
+        var result = self
+        for tag in tags where colors[tag] == nil {
+            let key = TagTools.key("\(namespace):\(tag)")
+            result.colors[tag] = palette[key] ?? catalog?.first { $0.key == key }?.color
+        }
+        return result
+    }
+}
+
+extension Gallery {
+    /// Prefer detail metadata. A tag's identity is always its original namespace and name.
+    func withTags(from source: Gallery) -> Gallery {
+        guard source.key == key else { return self }
+        var copy = self
+        let seed = source.catalogTags ?? []
+        var tags = catalogTags ?? []
+        if tags.isEmpty {
+            tags = seed
+        } else if !seed.isEmpty {
+            let colors = Dictionary(
+                seed.compactMap { tag in tag.color.map { (tag.key, $0) } },
+                uniquingKeysWith: { first, _ in first })
+            for i in tags.indices where tags[i].color == nil { tags[i].color = colors[tags[i].key] }
+        }
+        copy.catalogTags = tags.isEmpty ? nil : tags
+        copy.highlights = copy.tagHighlights ?? source.highlights
+        return copy
+    }
+
+    private var tagHighlights: [UInt32]? {
+        var result: [UInt32] = []
+        for tag in catalogTags ?? [] {
+            if let color = tag.color, !result.contains(color) { result.append(color) }
+            if result.count == 4 { break }
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    func libraryDisplay(_ palette: [String: UInt32]) -> Gallery {
+        var result = self
+        var tags = catalogTags ?? []
+        // Old history rows only have language metadata. Avoid opening the translation database on the UI thread.
+        if tags.isEmpty, !languageLabel.isEmpty,
+            let tag = CatalogTag(
+                "language:" + language, color: nil, label: languageLabel == "中文" ? "汉语" : languageLabel)
+        {
+            tags.append(tag)
+        }
+        for i in tags.indices { tags[i].color = palette[tags[i].key] }
+        result.catalogTags = tags.filter { $0.color != nil } + tags.filter { $0.color == nil }
+        result.highlights = result.tagHighlights
+        return result
+    }
+}
+
+@Observable @MainActor
+final class AccountTagPalette {
+    private var owner = ""
+    private var colors: [String: UInt32] = [:]
+    private var checked = Date.distantPast
+    private(set) var revision = 0
+
+    func values(for session: Session) -> [String: UInt32] {
+        session.connected && owner == session.cacheKey ? colors : [:]
+    }
+
+    func load(session: Session, repository: GalleryRepository) async {
+        if owner != session.cacheKey {
+            owner = session.cacheKey
+            colors = [:]
+            revision += 1
+            checked = .distantPast
+        }
+        guard session.connected, Date().timeIntervalSince(checked) > 120 else { return }
+        checked = Date()
+        do {
+            let next = try await repository.tagPalette(session: session)
+            guard owner == session.cacheKey else { return }
+            if colors != next {
+                colors = next
+                revision += 1
+            }
+        } catch {
+            if owner == session.cacheKey { checked = .distantPast }
+        }
+    }
+
+    nonisolated static func parse(_ html: String) throws -> [String: UInt32] {
+        let doc = HTMLDocument.parse(html)
+        guard let enabled = doc.byId("tagset_enable") else { throw CatError("无法读取标签配色") }
+        guard enabled.hasAttr("checked") else { return [:] }
+        var result = [String: UInt32]()
+        let fallback = doc.byId("tagcolor")?.attr("value") ?? ""
+        for row in doc.all(where: { $0.id.hasPrefix("usertag_") }) {
+            guard let tag = row.first(where: { $0.id.hasPrefix("tagpreview_") }) else { continue }
+            let key = TagTools.key(tag.attr("title"))
+            guard key.contains(":") else { continue }
+            let value = row.first(where: { $0.id.hasPrefix("tagcolor_") })?.attr("value") ?? ""
+            result[key] =
+                TagTools.color("background:" + (value.isEmpty ? fallback : value))
+                ?? TagTools.color(tag.attr("style"))
+        }
+        return result
+    }
+}
+
+struct TagPaint {
     let background: Color
     let foreground: Color
 
@@ -53,7 +165,7 @@ struct GalleryHighlights: View {
     let gallery: Gallery
 
     var body: some View {
-        if let highlights = gallery.highlights {
+        if let highlights = gallery.highlights, !highlights.isEmpty {
             HStack(spacing: 3) {
                 ForEach(highlights, id: \.self) { rgb in
                     Circle().fill(TagPaint(rgb).background)
@@ -61,8 +173,14 @@ struct GalleryHighlights: View {
                         .frame(width: 11, height: 11)
                 }
             }
+            #if os(iOS)
+                .padding(4)
+                .background(.regularMaterial, in: Capsule())
+            #endif
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("已标记的标签")
+            .accessibilityValue(
+                (gallery.catalogTags ?? []).compactMap { $0.color == nil ? nil : $0.label }.joined(separator: "、"))
         }
     }
 }
@@ -81,7 +199,9 @@ struct TagLabel: View {
                     .background(paint.background, in: RoundedRectangle(cornerRadius: 8))
             } else {
                 #if os(macOS)
-                    Text(title)
+                    Text(title).foregroundStyle(.primary)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 #else
                     Text(title).foregroundStyle(CatTheme.inkPrimary)
                         .padding(.horizontal, 9).padding(.vertical, 5)

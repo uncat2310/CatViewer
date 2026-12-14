@@ -80,7 +80,7 @@ final class MacTests: XCTestCase {
     @MainActor
     func testSettingsSizeFollowsSelectedPane() async throws {
         let model = MacModel()
-        let host = NSHostingView(rootView: MacSettings().environment(model))
+        let host = NSHostingView(rootView: MacSettings(model: model))
         let window = NSWindow(
             contentRect: NSRect(x: -3000, y: 0, width: 480, height: 300),
             styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)

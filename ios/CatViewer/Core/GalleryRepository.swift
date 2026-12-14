@@ -829,6 +829,11 @@ actor GalleryRepository {
         }
     }
 
+    func tagPalette(session: Session) async throws -> [String: UInt32] {
+        let html = try await network.fetchHTML(URL(string: "https://e-hentai.org/mytags")!, session: session)
+        return try await offActor { try AccountTagPalette.parse(html) }
+    }
+
     func quota(session: Session) async throws -> ImageQuota {
         let html = try await network.fetchHTML(URL(string: "https://e-hentai.org/home.php")!, session: session)
         return try await offActor { try HTMLParser.parseImageQuota(html: html) }

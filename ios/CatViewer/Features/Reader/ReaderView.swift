@@ -83,7 +83,7 @@ struct ReaderView: View {
             .ignoresSafeArea()
 
             // Minimal Ambient Page Pill when HUD is hidden (stays inside safe area)
-            if !showControls && prefs.showReaderStatus {
+            if !showControls {
                 VStack {
                     Spacer()
                     HStack {
@@ -173,7 +173,7 @@ struct ReaderView: View {
                 if let p = Int(jumpText.trimmingCharacters(in: .whitespacesAndNewlines)) {
                     jump(to: p)
                 }
-            }
+            }.disabled(Int(jumpText.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0 < 1 || $0 > totalPages } ?? true)
         }
         .sheet(isPresented: $showSettings, onDismiss: {
             if let source = pendingShareSourceURL {

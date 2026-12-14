@@ -387,6 +387,12 @@ impl ImageCacheEngine {
         Duration::from_secs(self.config.get_settings().meta_cache_minutes.clamp(1, 120) * 60)
     }
 
+    pub fn metadata_key(&self, url: &str) -> String {
+        let session = self.config.get_session();
+        let scope = format!("{}|{}", session.ipb_member_id, session.sk);
+        format!("{url}|{:016x}", fnv1a64(scope.as_bytes()))
+    }
+
     fn meta_disk_path(&self, prefix: &str, key: &str) -> PathBuf {
         self.cache_meta_dir
             .join(format!("{prefix}_{:016x}.json", fnv1a64(key.as_bytes())))
@@ -516,16 +522,16 @@ impl ImageCacheEngine {
             let urls = std::iter::once(base.to_owned())
                 .chain((0u8..=9).map(|slot| format!("{base}?favcat={slot}")));
             for url in urls {
-                let _ = fs::remove_file(self.meta_disk_path("c", &url));
+                let _ = fs::remove_file(self.meta_disk_path("c", &self.metadata_key(&url)));
                 let sep = if url.contains('?') { '&' } else { '?' };
                 for order in ["fs_f", "fs_p"] {
                     let key = format!("{url}{sep}inline_set={order}");
-                    let _ = fs::remove_file(self.meta_disk_path("c", &key));
+                    let _ = fs::remove_file(self.meta_disk_path("c", &self.metadata_key(&key)));
                 }
             }
         }
         self.evict_meta_matching(&self.detail_cache, "d", |k| k.starts_with(gallery_url));
-        let _ = fs::remove_file(self.meta_disk_path("d", gallery_url));
+        let _ = fs::remove_file(self.meta_disk_path("d", &self.metadata_key(gallery_url)));
     }
 
     /// Registers parsed gallery detail previews & metadata into the runtime cache

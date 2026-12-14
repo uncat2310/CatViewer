@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.File
 
 internal fun isActiveDownload(state: WorkInfo.State?): Boolean =
@@ -54,8 +55,11 @@ data class BrowseState(
     val appending: Boolean = false,
     val appendError: String? = null,
     val scrollResetToken: Int = 0,
-    val pullRefreshing: Boolean = false
-)
+    val pullRefreshing: Boolean = false,
+    val outgoing: Catalog? = null
+) {
+    val visibleCatalog get() = result.value ?: outgoing
+}
 
 @Immutable
 data class DetailState(
@@ -154,6 +158,33 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
     val counts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val session = MutableStateFlow(app.sessions.value)
+    private var paletteOwner = ""
+    private var paletteChecked = 0L
+    internal val palette = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    internal suspend fun refreshTagPalette(current: Session) {
+        if (current.cacheKey != paletteOwner) {
+            paletteOwner = current.cacheKey
+            paletteChecked = 0L
+            palette.value = emptyMap()
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!current.connected || (paletteChecked > 0L && now - paletteChecked < 120_000L)) return
+        val colors = try {
+            withContext(Dispatchers.IO) {
+                HtmlParser.accountPalette(app.network.html("https://e-hentai.org/mytags".toHttpUrl(), session = current))
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        if (session.value.cacheKey == current.cacheKey) {
+            palette.value = colors
+            paletteChecked = now
+        }
+    }
+
     val accountBusy = MutableStateFlow(false)
     val accountError = MutableStateFlow<String?>(null)
     val quota = MutableStateFlow(Load<ImageQuota>())
@@ -270,7 +301,16 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         if (preferences.value.site == site) return
         _jumpHistory.value = emptyList()
         app.preferences.update { it.copy(site = site) }
-        updateCatalog(_browse.value.request.copy(site = site))
+        val current = _browse.value
+        val request = current.request.copy(site = site)
+        if (request.channel == Channel.Top && current.result.value != null &&
+            !current.result.busy && !current.appending && current.result.error == null
+        ) {
+            // Ranking rows are routed lazily in GalleryGrid. Preserve the loaded pages and scroll position.
+            _browse.value = current.copy(request = request)
+        } else {
+            updateCatalog(request)
+        }
         if (activeShelf() == Shelf.Cloud) updateCatalog(_cloud.value.request.copy(site = site))
         else _cloud.value = BrowseState(CatalogRequest(site, Channel.Cloud), scrollResetToken = _cloud.value.scrollResetToken + 1)
     }
@@ -391,7 +431,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             saved["exclude"] = request.exclude
         }
         val sameRequest = state.value.request == request
-        val cachedEntry = catalogMap[request]
+        val cachedEntry = catalogMap[request]?.takeUnless { request.channel == Channel.Watched }
         if (!fresh && cachedEntry != null) {
             val (savedAt, cached) = cachedEntry
             if (cached.result.value != null &&
@@ -409,7 +449,10 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 catalogMap.remove(request)
             }
         }
-        val base = if (sameRequest) state.value else BrowseState(request, scrollResetToken = state.value.scrollResetToken)
+        val base = if (sameRequest) state.value else BrowseState(
+            request, scrollResetToken = state.value.scrollResetToken,
+            outgoing = if (isCloud) null else state.value.visibleCatalog
+        )
         val retainedValue = if (sameRequest) state.value.result.value else null
         val fetchUrl = if (sameRequest) base.result.value?.url ?: request.url() else request.url()
         fetchCatalog(state, base, fetchUrl, base.index, fresh, retainedValue, fromPull, resetScroll = !sameRequest || fresh)
@@ -561,6 +604,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         val targetResetToken = if (resetScroll) baseToken + 1 else baseToken
         fun pageState(catalog: Catalog, busy: Boolean = false) = current.copy(
             result = Load(catalog, busy = busy),
+            outgoing = null,
             index = index,
             pages = when {
                 index <= 0 -> current.pages
@@ -577,7 +621,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             result = Load(retainedValue, busy = true),
             appending = false,
             appendError = null,
-            scrollResetToken = if (retainedValue == null) targetResetToken else baseToken,
+            scrollResetToken = if (retainedValue == null && current.outgoing == null) targetResetToken else baseToken,
             pullRefreshing = fromPull && retainedValue != null
         )
         val job = viewModelScope.launch {
@@ -587,10 +631,13 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 val snap = (if (useStartup) app.consumeStartupSnapshot(current.request) else null)
                     ?: readerResult { app.repository.catalogSnapshot(url) }.getOrNull()
                     ?: return false
+                // An empty watched snapshot must never mask a failed refresh or a new watch.
+                if (current.request.channel == Channel.Watched && snap.catalog.galleries.isEmpty()) return false
                 shownSnapshot = snap.catalog
                 prewarmCovers(snap.catalog.galleries)
-                val hydrated = pageState(snap.catalog, busy = !snap.fresh)
-                if (snap.fresh) {
+                val revalidate = !snap.fresh || current.request.channel == Channel.Watched
+                val hydrated = pageState(snap.catalog, busy = revalidate)
+                if (!revalidate) {
                     commitCatalog(state, hydrated)
                     scheduleNextCatalogPrefetch(cloud, snap.catalog.next)
                     return true
@@ -627,7 +674,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                         session.value = upgraded
                     }
                 }
-                app.repository.catalog(url, fresh || shownSnapshot != null)
+                val checkWatches = current.request.channel == Channel.Watched && index == 1
+                app.repository.catalog(url, fresh || checkWatches || shownSnapshot != null)
             }.fold(
                 { result ->
                     // Identical keys alone do not imply unchanged page counts, folders or titles.
@@ -642,9 +690,11 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                         state.value = pageState(snapCatalog)
                         message.value = "当前显示缓存内容，${error.userMessage()}"
                     } else {
-                        if (retainedValue != null) message.value = error.userMessage()
+                        val usable = retainedValue?.takeIf { it.galleries.isNotEmpty() }
+                        if (usable != null) message.value = error.userMessage()
                         state.value = current.copy(
-                            result = Load(retainedValue, error = if (retainedValue == null) error.userMessage() else null),
+                            outgoing = null,
+                            result = Load(usable, error = if (usable == null) error.userMessage() else null),
                             appending = false,
                             appendError = null,
                             scrollResetToken = if (retainedValue == null) targetResetToken else baseToken,
@@ -791,10 +841,20 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     fun setLogin(show: Boolean) { _login.value = show }
 
+    private fun resetAccountFeeds() {
+        cancelCatalogJobs(cloud = false)
+        cancelCatalogJobs(cloud = true)
+        catalogMap.clear()
+        _browse.value = BrowseState(_browse.value.request, scrollResetToken = _browse.value.scrollResetToken + 1)
+        _cloud.value = BrowseState(CatalogRequest(preferences.value.site, Channel.Cloud), scrollResetToken = _cloud.value.scrollResetToken + 1)
+        _jumpHistory.value = emptyList()
+    }
+
     fun importSession(raw: String) = accountAction(reload = true) {
         val incoming = Session.fromCookies(raw)
         val accepted = readerResult { app.network.probe(Site.Public, incoming) }
         withContext(Dispatchers.IO) { app.sessions.save(incoming) }
+        resetAccountFeeds()
         session.value = incoming
         setLogin(false)
         if (accepted.isSuccess) {
@@ -826,9 +886,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             app.sessions.save(Session())
             app.repository.clearCache()
         }
-        cancelCatalogJobs(cloud = true)
-        _cloud.value = BrowseState(CatalogRequest(preferences.value.site, Channel.Cloud), scrollResetToken = _cloud.value.scrollResetToken + 1)
-        _jumpHistory.value = emptyList()
+        resetAccountFeeds()
         session.value = Session()
         quota.value = Load()
         message.value = "已退出登录"

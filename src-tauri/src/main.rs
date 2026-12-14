@@ -196,7 +196,7 @@ async fn fetch_and_parse_catalog(
     base: Url,
     bypass: bool,
 ) -> Result<Catalog, String> {
-    let cache_key = base.as_str().to_string();
+    let cache_key = cache.metadata_key(base.as_str());
     if !bypass
         && let Some(hit) = cache.get_cached_catalog(&cache_key).await
     {
@@ -435,7 +435,7 @@ async fn load_detail_inner(
             .query_pairs_mut()
             .append_pair("p", &overview_page.to_string());
     }
-    let cache_key = fetch_url.as_str().to_string();
+    let cache_key = state.cache.metadata_key(fetch_url.as_str());
 
     let parsed = if !force_refresh
         && let Some(hit) = state.cache.get_cached_detail(&cache_key).await
@@ -536,6 +536,15 @@ async fn cached_pages(
     tokio::task::spawn_blocking(move || cache.cached_pages_list(gid, total))
         .await
         .map_err(|e| format!("查询缓存页数异常：{e}"))
+}
+
+#[tauri::command]
+async fn account_tag_palette(state: State<'_, AppState>) -> Result<std::collections::BTreeMap<String, u32>, String> {
+    if !state.config.get_session().is_logged_in() {
+        return Ok(Default::default());
+    }
+    let html = state.network.html(Url::parse("https://e-hentai.org/mytags").unwrap()).await?;
+    tokio::task::spawn_blocking(move || gallery::account_palette(&html)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1367,6 +1376,7 @@ fn main() {
             prefetch_pages,
             cached_pages,
             get_session,
+            account_tag_palette,
             open_external,
             start_browser_sync,
             stop_browser_sync,

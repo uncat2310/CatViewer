@@ -239,7 +239,7 @@ final class Reading {
 }
 
 struct ReaderHost: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     let book: Book
     @State private var reader: Reading?
     @State private var failure: String?
@@ -277,7 +277,7 @@ struct ReaderHost: View {
             }
         }
         .navigationTitle(book.title)
-        .sheet(isPresented: $webLogin) { WebLogin().environment(model) }
+        .sheet(isPresented: $webLogin) { WebLogin(model: model) }
         .task(id: "\(retry)-\(model.networkRevision)-\(model.sessionRevision)") {
             guard reader == nil else { return }
             failure = nil
@@ -344,7 +344,6 @@ private struct ReaderOptions: View {
                 }
                 Toggle("点按左右边缘翻页", isOn: $model.preferences.tapZoneFlip)
             }
-            Toggle("隐藏工具栏时显示页码", isOn: $model.preferences.showReaderStatus)
             if reader.online {
                 Divider()
                 Picker("在线画质", selection: $model.preferences.quality) {
@@ -481,7 +480,7 @@ struct ReaderView: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if !reader.controls && reader.model.preferences.showReaderStatus {
+                    if !reader.controls {
                         ReaderCounter(reader: reader, scrub: nil, compact: true)
                             .floatingReaderButton().padding(12)
                     }

@@ -92,6 +92,7 @@ export const api = {
   cachedPages: (url: string, total: number) =>
     invoke<number[]>('cached_pages', { url, total }),
 
+  accountTagPalette: () => invoke<Record<string, number>>('account_tag_palette'),
   getSession: () => invoke<SessionSummary>('get_session'),
 
   openExternal: (url: string) => invoke<void>('open_external', { url }),

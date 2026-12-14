@@ -5,21 +5,21 @@ enum SettingsPane: Hashable {
 }
 
 struct MacSettings: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
 
     var body: some View {
         @Bindable var model = model
         TabView(selection: $model.settingsPane) {
-            GeneralSettings()
+            GeneralSettings(model: model)
                 .tabItem { Label("通用", systemImage: "gearshape") }
                 .tag(SettingsPane.general)
-            ReadingSettings()
+            ReadingSettings(model: model)
                 .tabItem { Label("阅读", systemImage: "book") }
                 .tag(SettingsPane.reading)
-            AccountSettings()
+            AccountSettings(model: model)
                 .tabItem { Label("账号", systemImage: "person.crop.circle") }
                 .tag(SettingsPane.account)
-            NetworkSettings(proxy: model.preferences.proxy)
+            NetworkSettings(model: model, proxy: model.preferences.proxy)
                 .tabItem { Label("网络与缓存", systemImage: "network") }
                 .tag(SettingsPane.network)
         }
@@ -174,7 +174,7 @@ struct SettingsSwitch: View {
 }
 
 private struct ReadingSettings: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
 
     var body: some View {
         @Bindable var model = model
@@ -185,10 +185,6 @@ private struct ReadingSettings: View {
                 SettingsMenu("分页显示", selection: $model.preferences.fit, label: \.label).row
                 SettingsDivider()
                 SettingsMenu("翻页效果", selection: $model.preferences.pageTurn, label: \.label).row
-                SettingsDivider()
-                SettingsRow {
-                    SettingsSwitch(title: "隐藏工具栏时显示页码", enabled: $model.preferences.showReaderStatus)
-                }
                 SettingsDivider()
                 SettingsRow {
                     SettingsSwitch(title: "点按页面左右边缘翻页", enabled: $model.preferences.tapZoneFlip)
@@ -246,7 +242,7 @@ private struct NumberSetting: View {
 }
 
 private struct NetworkSettings: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @State var proxy: String
     @State private var status: String?
     @State private var statusIsError = false
@@ -354,7 +350,7 @@ private struct NetworkSettings: View {
 }
 
 struct AccountSettings: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @State private var busy = false
     @State private var confirm = false
     @State private var quota: ImageQuota?
@@ -455,8 +451,8 @@ struct AccountSettings: View {
             }
         }
         .task(id: visibleAccount) { await loadQuota() }
-        .sheet(isPresented: $webLogin) { WebLogin().environment(model) }
-        .sheet(isPresented: $cookieImport) { CookieImportSheet().environment(model) }
+        .sheet(isPresented: $webLogin) { WebLogin(model: model) }
+        .sheet(isPresented: $cookieImport) { CookieImportSheet(model: model) }
         .alert("重置图片配额？", isPresented: $confirmReset, presenting: quota) { quote in
             Button("取消", role: .cancel) {}
             Button("重置", role: .destructive) {

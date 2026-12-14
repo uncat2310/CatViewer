@@ -185,8 +185,9 @@ fn parses_catalog_and_detail_with_grouped_tags() {
             </td>
             <td class="gl3c glname">
               <a href="https://e-hentai.org/g/1001/abcdef1234/"><div class="glink">Sample Title</div></a>
+              <div class="gt" title="language:japanese">japanese</div>
               <div class="gtw" title="artist:example" style="color:#f1f1f1;border-color:#5f0000;background:radial-gradient(#5f0000,#7F0000) !important"></div>
-              <div class="gt" title="language:chinese">chinese</div>
+              <div class="gt" style="color:#f1f1f1;border-color:#149B79;background:radial-gradient(#149B79,#149B79) !important" title="language:chinese">chinese</div>
             </td>
             <td class="gl4c glhide"><div><a>AuthorA</a></div><div>32 pages</div></td>
           </tr>
@@ -203,9 +204,16 @@ fn parses_catalog_and_detail_with_grouped_tags() {
     let cat = parse_catalog(&base, html).unwrap();
     assert_eq!(cat.galleries.len(), 1);
     assert_eq!(cat.galleries[0].gid, 1001);
-    assert_eq!(cat.galleries[0].highlights, [0x7f0000]);
+    assert_eq!(cat.galleries[0].highlights, [0x7f0000, 0x149b79]);
+    let matches = &cat.galleries[0].list_tags;
+    assert_eq!(matches[0].key, "artist:example");
+    assert_eq!(matches[1].key, "language:chinese");
+    assert_eq!(matches[1].label, "汉语");
+    assert_eq!(matches[1].color, Some(0x149b79));
     assert_eq!(cat.galleries[0].pages, 32);
-    assert_eq!(cat.galleries[0].language, "chinese");
+    assert_eq!(matches[2].label, "日语");
+    assert_eq!(matches[2].color, None);
+    assert_eq!(cat.galleries[0].language, "japanese");
     assert!(cat.next.is_some());
     assert!(cat.previous.is_some());
     assert!(cat.last.as_deref() == Some("https://e-hentai.org/?prev=1"));
@@ -290,6 +298,7 @@ fn library_history_removal_preserves_favorites() {
         language: String::new(),
         tags: vec![],
         highlights: vec![],
+        list_tags: vec![],
     };
 
     let g1 = make_gallery(101);
@@ -1044,4 +1053,29 @@ fn sync_form_fields_override_only_matching_query_fields() {
     );
     assert_eq!(token, "abc");
     assert_eq!(cookie, "new=value");
+}
+
+#[test]
+fn history_palette_uses_configured_color_and_disabled_sets_stay_empty() {
+    let html = r##"<input id="tagset_enable" checked><div id="usertag_7">
+    <div id="tagpreview_7" title="language:japanese" style="background:radial-gradient(#A58BE6,#856BC6)"></div>
+    <input id="tagcolor_7" value="#A58BE6"></div>"##;
+    assert_eq!(crate::gallery::account_palette(html).unwrap()["language:japanese"], 0xa58be6);
+    assert!(crate::gallery::account_palette(&html.replace("checked", "")).unwrap().is_empty());
+    assert!(crate::gallery::account_palette("logged out").is_err());
+}
+
+#[tokio::test]
+async fn profile_lookup_preserves_imported_keys_and_skips_guests() {
+    let root = tempfile::tempdir().unwrap();
+    let store = crate::ConfigStore::open(root.path()).unwrap();
+    let network = crate::Network::new(std::sync::Arc::new(store)).unwrap();
+    let mut session = crate::config::SessionData::default();
+    network.with_profile(&mut session).await.unwrap();
+    assert!(session.sk.is_empty());
+    session.ipb_member_id = "7".into();
+    session.ipb_pass_hash = "fixtureOnly".into();
+    session.sk = "imported".into();
+    network.with_profile(&mut session).await.unwrap();
+    assert_eq!(session.sk, "imported");
 }

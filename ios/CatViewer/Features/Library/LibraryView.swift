@@ -140,6 +140,11 @@ struct LibraryView: View {
         }
         .onChange(of: shelf) { _, _ in visibleLocalCount = 60 }
         .onChange(of: localSearch) { _, _ in visibleLocalCount = 60 }
+        .task(id: appState.session.cacheKey + String(describing: shelf)) {
+            if shelf != .cloud {
+                await appState.tagPalette.load(session: appState.session, repository: appState.repository)
+            }
+        }
         .onAppear {
             if shelf == .cloud && appState.session.connected {
                 if cloudSearch.isEmpty { cloudSearch = cloud.request.query }
@@ -288,7 +293,8 @@ struct LibraryView: View {
         if totalRaw == 0 {
             ContentUnavailableView(emptyTitle, systemImage: emptyIcon, description: Text(emptyDesc))
         } else {
-            let sliced = Array(galleries.prefix(visibleLocalCount))
+            let colors = appState.tagPalette.values(for: appState.session)
+            let sliced = galleries.prefix(visibleLocalCount).map { $0.libraryDisplay(colors) }
             ScrollView {
                 VStack(spacing: 12) {
                     if sliced.isEmpty {

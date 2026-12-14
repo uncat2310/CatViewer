@@ -154,11 +154,13 @@ private val memberIdRegex = Regex("[0-9]{1,20}")
 private val passHashRegex = Regex("[a-zA-Z0-9_-]{8,256}")
 private val cookieTokenRegex = Regex("[a-zA-Z0-9_-]{1,256}")
 
+internal fun validProfileKey(value: String) = cookieTokenRegex.matches(value)
+
 data class Session(val member: String = "", val hash: String = "", val pass: String = "", val accessKey: String = "") {
     val connected: Boolean = member.isNotBlank() && hash.isNotBlank()
     val privateReady: Boolean = connected && pass.isNotBlank() &&
         !pass.equals("mystery", true) && !pass.equals("expired", true)
-    val cacheKey: String = if (connected) digest("$member|$hash|$pass") else "guest"
+    val cacheKey: String = if (connected) "profile-" + digest("$member|$hash|$pass|$accessKey") else "guest"
 
     private val publicHeader: String? = if (!connected) null else buildString {
         append("ipb_member_id=").append(member)
@@ -192,7 +194,7 @@ data class Session(val member: String = "", val hash: String = "", val pass: Str
             if (!memberIdRegex.matches(member) ||
                 !passHashRegex.matches(hash) ||
                 (pass.isNotEmpty() && !cookieTokenRegex.matches(pass)) ||
-                (accessKey.isNotEmpty() && !cookieTokenRegex.matches(accessKey))
+                (accessKey.isNotEmpty() && !validProfileKey(accessKey))
             ) throw ReaderFailure("请检查 ipb_member_id、ipb_pass_hash 和 igneous 的格式。")
             return Session(member, hash, pass, accessKey)
         }
@@ -218,7 +220,7 @@ class SessionStore(context: Context) {
     /** Non-blocking scope key from plain SharedPreferences to bypass AndroidKeyStore IPC on cold start. */
     fun fastScopeKey(): String? {
         if (preloader.isCompleted) return value.cacheKey
-        prefs.getString("scopeKey", null)?.takeIf(String::isNotBlank)?.let { return it }
+        prefs.getString("scopeKey", null)?.takeIf { it == "guest" || it.startsWith("profile-") }?.let { return it }
         return if (!prefs.contains("encrypted")) "guest" else null
     }
 

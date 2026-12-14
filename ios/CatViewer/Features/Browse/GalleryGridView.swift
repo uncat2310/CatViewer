@@ -2,6 +2,7 @@ import SwiftUI
 
 struct GalleryGridView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     let galleries: [Gallery]
     let compact: Bool
@@ -14,12 +15,13 @@ struct GalleryGridView: View {
 
     private var gridColumns: [GridItem] {
         if compact {
-            if horizontalSizeClass == .regular {
-                return [GridItem(.adaptive(minimum: 340), spacing: 12)]
+            if horizontalSizeClass == .regular && !typeSize.isAccessibilitySize {
+                return [GridItem(.adaptive(minimum: 300), spacing: 12)]
             }
             return [GridItem(.flexible(), spacing: 10)]
         }
-        let minWidth: CGFloat = horizontalSizeClass == .regular ? 176 : 156
+        if typeSize.isAccessibilitySize { return [GridItem(.flexible())] }
+        let minWidth: CGFloat = horizontalSizeClass == .regular ? 176 : 138
         let spacing: CGFloat = horizontalSizeClass == .regular ? 14 : 11
         return [GridItem(.adaptive(minimum: minWidth, maximum: 230), spacing: spacing)]
     }
@@ -226,24 +228,23 @@ private struct CoverGalleryCard: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    if savedPage > 0 || isOffline {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if isOffline {
-                                Text("已离线")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(CatTheme.badgeInk)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(CatTheme.success.opacity(0.9), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                            if savedPage > 0 {
-                                CoverOverlayBadge(text: "读至 \(savedPage)", compact: true)
-                            }
+                    VStack(alignment: .leading, spacing: 4) {
+                        GalleryHighlights(gallery: gallery)
+                        if isOffline {
+                            Text("已离线")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(CatTheme.badgeInk)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(CatTheme.success.opacity(0.9), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
-                        .lineLimit(1)
-                        .padding(6)
-                        .padding(.trailing, 40)
+                        if savedPage > 0 {
+                            CoverOverlayBadge(text: "读至 \(savedPage)", compact: true)
+                        }
                     }
+                    .lineLimit(1)
+                    .padding(6)
+                    .padding(.trailing, 30)
                 }
 
             Text(gallery.title)
@@ -254,7 +255,6 @@ private struct CoverGalleryCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 5) {
-                GalleryHighlights(gallery: gallery)
                 if !gallery.categoryLabel.isEmpty {
                     CategoryDot(color: CatTheme.categoryColor(gallery.category), size: 7)
                     Text(gallery.categoryLabel)
@@ -274,6 +274,37 @@ private struct CoverGalleryCard: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct GalleryTagStrip: View {
+    let tags: [CatalogTag]
+
+    var body: some View {
+        let ordered = tags.filter { $0.color != nil } + tags.filter { $0.color == nil }
+        ViewThatFits(in: .horizontal) {
+            row(ordered, limit: 4)
+            row(ordered, limit: 2)
+            row(ordered, limit: 1)
+        }
+        .lineLimit(1)
+        .font(.caption.weight(.medium))
+    }
+
+    private func row(_ ordered: [CatalogTag], limit: Int) -> some View {
+        HStack(spacing: 4) {
+            ForEach(0..<min(ordered.count, limit), id: \.self) { index in
+                let tag = ordered[index]
+                let paint = tag.color.map(TagPaint.init)
+                Text(tag.label)
+                    .foregroundStyle(paint?.foreground ?? CatTheme.inkPrimary)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(paint?.background ?? CatTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 6))
+            }
+            if ordered.count > limit {
+                Text("+\(ordered.count - limit)").foregroundStyle(CatTheme.inkSecondary).fixedSize()
+            }
+        }
     }
 }
 
@@ -298,18 +329,20 @@ private struct CompactGalleryRow: View {
                 Text(gallery.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CatTheme.inkPrimary)
-                    .lineLimit(2)
+                    .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
                     .padding(.trailing, reserveTrailingSpace ? 30 : 0)
 
                 HStack(spacing: 6) {
-                    GalleryHighlights(gallery: gallery)
                     gallery.metadataPills
                     if isOffline {
                         StatusPill(text: "已离线", background: CatTheme.successSoft, foreground: CatTheme.success)
                     }
                 }
 
+                if let tags = gallery.catalogTags, !tags.isEmpty {
+                    GalleryTagStrip(tags: tags)
+                }
                 Spacer(minLength: 0)
 
                 HStack(spacing: 8) {

@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 
 struct WebLogin: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openSettings) private var openSettings
     @State private var login = SiteLogin()
@@ -103,9 +103,9 @@ struct WebLogin: View {
         .frame(minWidth: 620, idealWidth: 820, minHeight: 480, idealHeight: 620)
         .interactiveDismissDisabled(saving)
         .sheet(isPresented: $showCookieImport) {
-            CookieImportSheet {
+            CookieImportSheet(model: model) {
                 finish()
-            }.environment(model)
+            }
         }
         .task {
             let account = model.account
@@ -197,7 +197,7 @@ struct WebLogin: View {
 }
 
 struct CookieImportSheet: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @Environment(\.dismiss) private var dismiss
     var onSuccess: (() -> Void)? = nil
     @State private var raw = ""

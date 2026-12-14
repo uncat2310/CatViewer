@@ -243,19 +243,15 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   max-width: 1120px;
 }
 
-.view-enter {
-  animation: view-in 190ms var(--ease-out);
-}
-
-@keyframes view-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 6px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
+.gallery-grid[aria-busy="true"]::before {
+  content: "";
+  position: fixed;
+  top: 48px;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
 }
 
 /* Floating Liquid Glass Sidebar — sits cleanly below the unified 48px frameless header */
@@ -1178,8 +1174,8 @@ body:has(.floating-pager-wrap) .status-toast {
   white-space: nowrap;
   transition: background 0.12s, border-color 0.12s, transform 0.08s;
 }
-.btn:not(:disabled):hover { background: var(--hover); border-color: color-mix(in srgb, var(--label) 20%, transparent); }
-.btn:not(:disabled):active { background: var(--press); transform: scale(0.975); }
+.btn:where(:not(:disabled)):hover { background: var(--hover); border-color: color-mix(in srgb, var(--label) 20%, transparent); }
+.btn:where(:not(:disabled)):active { background: var(--press); transform: scale(0.975); }
 
 .btn.prominent {
   background: var(--accent-fill);
@@ -1187,8 +1183,8 @@ body:has(.floating-pager-wrap) .status-toast {
   border-color: transparent;
   font-weight: 600;
 }
-.btn.prominent:not(:disabled):hover { filter: brightness(1.07); }
-.btn.prominent:not(:disabled):active { filter: brightness(0.95); transform: scale(0.975); }
+.btn.prominent:not(:disabled):hover { background: color-mix(in srgb, var(--accent-fill) 90%, black); }
+.btn.prominent:not(:disabled):active { background: color-mix(in srgb, var(--accent-fill) 82%, black); transform: scale(0.975); }
 
 .btn.destructive {
   color: var(--danger);
@@ -1310,12 +1306,114 @@ body:has(.floating-pager-wrap) .status-toast {
   object-fit: cover;
   object-position: center 20%;
   opacity: 0;
-  transition: opacity 190ms ease-out;
+  transition: opacity 90ms ease-out;
 }
 .cover-plate img.img-ready,
 .detail-cover img.img-ready,
 .preview-box img.img-ready {
   opacity: 1;
+}
+
+.cover-tags {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  background: var(--surface);
+  border-radius: 999px;
+  z-index: 3;
+}
+.gallery-card-wrap:is(:hover, :focus-within) .cover-tags { top: 39px; }
+.row-tags, .row-stats { display: none; }
+.gallery-grid.gallery-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  container-type: inline-size;
+}
+.gallery-list .gallery-card {
+  contain-intrinsic-size: auto 92px;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 10px 12px;
+  gap: 14px;
+  border-radius: 10px;
+}
+.gallery-list .gallery-card:hover { background: var(--hover); }
+.gallery-list .cover-plate { border-radius: 6px; box-shadow: none; transform: none; }
+.gallery-list .gallery-card:has(.row-tags) .cover-tags,
+.gallery-list .cover-pill, .gallery-list .card-sub { display: none; }
+.gallery-list .cover-offline-badge { top: 3px; right: 3px; padding: 1px 3px; font-size: 10px; }
+.gallery-list .card-info { grid-template-rows: 38px 22px; gap: 6px; align-items: start; }
+.gallery-list .card-title { font-size: 14px; line-height: 19px; }
+.gallery-list .row-tags {
+  display: flex;
+  gap: 5px;
+  overflow: hidden;
+  min-width: 0;
+}
+.row-tags > span {
+  padding: 0 7px;
+  max-width: 100%;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 22px;
+  border-radius: 6px;
+  color: var(--secondary);
+  background: var(--grouped);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-tags > span[style] { flex-shrink: 0; max-width: 42%; }
+.gallery-list .row-stats {
+  display: grid;
+  grid-template-columns: 78px 64px 78px 44px;
+  color: var(--secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  align-items: center;
+}
+.row-stats > span { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.row-stats > span:last-child { justify-content: end; }
+@container (max-width: 770px) {
+  .gallery-list .row-stats { grid-template-columns: 76px 70px; row-gap: 8px; }
+  .row-stats > span:nth-child(2) { justify-content: end; }
+  .row-tags > span:nth-child(n+4) { display: none; }
+}
+@container (max-width: 470px) {
+  .gallery-list .row-stats { grid-template-columns: 72px; row-gap: 5px; }
+  .row-stats > span:nth-child(2) { justify-content: start; }
+  .row-stats > span:last-child { display: none; }
+  .row-tags > span:nth-child(n+3) { display: none; }
+}
+
+.cover-pill { bottom: 4px; }
+.gallery-list .cover-offline-badge { top: 4px; }
+.gallery-list .card-info { gap: 7px; }
+.gallery-list .card-title { font-size: 14px; -webkit-line-clamp: 2; }
+.gallery-list .card-sub { gap: 7px; font-size: 12px; }
+.gallery-list .row-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 49px;
+  overflow: hidden;
+}
+.row-tags > span {
+  padding: 0 8px;
+  max-width: 100%;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 22px;
+  border-radius: 6px;
+  color: var(--secondary);
+  background: var(--grouped);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cover-pill {
@@ -2417,7 +2515,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   left: 50%;
   transform: translateX(-50%);
   z-index: var(--z-reader-hud);
-  width: min(680px, calc(100vw - 32px));
+  width: min(680px, calc(100vw - 252px));
   transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
@@ -2585,6 +2683,22 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   box-shadow: 0 0 0 4px rgba(82, 168, 255, 0.32), 0 2px 6px rgba(0, 0, 0, 0.6);
 }
 
+#reader-counter-slot {
+  position: fixed;
+  z-index: var(--z-reader-hud);
+  right: 16px;
+  bottom: 18px;
+  min-height: 36px;
+  padding: 0 4px;
+  align-items: center;
+}
+
+#reader-counter-slot .reader-counter-btn { min-height: 34px; }
+
+.reader-root.hud-hidden :is(.reader-hud-top, .reader-hud-bottom) {
+  visibility: hidden;
+}
+
 .reader-counter-btn {
   border: 0;
   background: transparent;
@@ -2722,11 +2836,12 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   z-index: 4;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1100px) {
   .toolbar {
     grid-template-columns: auto auto minmax(0, 1fr);
     gap: 8px;
-    padding: 0 14px;
+    padding: 0 8px;
   }
-  .search-form { width: min(220px, 100%); min-width: 110px; }
+  .toolbar-trailing { gap: 3px; }
+  .search-form { width: min(240px, 100%); min-width: 94px; }
 }

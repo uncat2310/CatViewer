@@ -11,11 +11,24 @@ struct BrowseState: Equatable {
     var appendError: String? = nil
     var activeVisiblePage: Int = 1
     var scrollResetToken: Int = 0
+    // The previous tiles are presentation only. Never reuse their URLs or cursors for a new feed.
+    var outgoing: Catalog?
+
+    var visibleResult: LoadState<Catalog> {
+        if result.busy, result.value == nil, let outgoing { return LoadState(value: outgoing, busy: true) }
+        return result
+    }
+
+    func switching(to next: CatalogRequest) -> BrowseState {
+        BrowseState(request: next, scrollResetToken: scrollResetToken,
+                    outgoing: next.channel == .cloud ? nil : visibleResult.value)
+    }
 
     /// Keep page offsets and the scroll token when loading or restoring the previous results.
     func replacingResult(_ result: LoadState<Catalog>) -> BrowseState {
         var next = self
         next.result = result
+        if !result.busy || result.value != nil { next.outgoing = nil }
         next.appendingMore = false
         next.appendError = nil
         return next
@@ -103,6 +116,7 @@ final class AppState {
     let imageCache = ImageCache()
     let network: NetworkClient
     let repository: GalleryRepository
+    let tagPalette = AccountTagPalette()
     private(set) var downloadManager: DownloadManager!
 
     // Reactive App State
@@ -274,7 +288,13 @@ final class AppState {
         updatePreferences { $0.site = site }
         var nextBrowse = browseState.request
         nextBrowse.site = site
-        loadCatalog(nextBrowse)
+        // Toplists use the same public feed on both sites. Tiles route detail links at display time.
+        if nextBrowse.channel == .top, browseState.result.value != nil, !browseState.result.busy,
+           !browseState.appendingMore, browseState.result.error == nil {
+            browseState.request = nextBrowse
+        } else {
+            loadCatalog(nextBrowse)
+        }
 
         var nextCloud = cloudState.request
         nextCloud.site = site
@@ -383,7 +403,7 @@ final class AppState {
     func loadCatalog(_ request: CatalogRequest, fresh: Bool = false) -> Task<Void, Never> {
         let slot: CatalogSlot = request.channel == .cloud ? .cloud : .browse
         let current = catalogState(for: slot)
-        let base = current.request == request ? current : BrowseState(request: request)
+        let base = current.request == request ? current : current.switching(to: request)
         let targetURL = base.result.value?.url ?? request.url()
         return fetchCatalog(slot: slot, base: base, url: targetURL, pageIndex: base.pageIndex, fresh: fresh)
     }
@@ -561,6 +581,7 @@ final class AppState {
         setCatalogState(base.replacingResult(LoadState(value: base.result.value, busy: true)), for: slot)
 
         let task = Task {
+            guard !Task.isCancelled else { return }
             if base.request.channel == .watched && !session.connected {
                 setCatalogState(
                     BrowseState(
@@ -581,8 +602,9 @@ final class AppState {
                 guard !Task.isCancelled else { return }
                 shownSnapshot = snap.catalog
                 imageCache.prewarmCovers(snap.catalog.galleries, network: network, session: session)
-                setCatalogState(base.showing(snap.catalog, page: pageIndex, busy: !snap.fresh), for: slot)
-                if snap.fresh {
+                let revalidate = !snap.fresh || base.request.channel == .watched
+                setCatalogState(base.showing(snap.catalog, page: pageIndex, busy: revalidate), for: slot)
+                if !revalidate {
                     scheduleNextPagePrefetch(slot: slot, nextURL: snap.catalog.next)
                     return
                 }
@@ -798,10 +820,18 @@ final class AppState {
         }
     }
 
+    private func resetAccountFeeds() {
+        cancelSlotTasks(.browse)
+        cancelSlotTasks(.cloud)
+        browseState = BrowseState(request: browseState.request)
+        cloudState = BrowseState(request: CatalogRequest(site: preferences.site, channel: .cloud))
+    }
+
     func importSession(_ rawCookies: String) async {
         await runAccountAction {
             let incoming = try Session.fromCookies(rawCookies)
             sessionStore.save(incoming)
+            resetAccountFeeds()
             session = incoming
             showLoginSheet = false
             do {
@@ -837,10 +867,9 @@ final class AppState {
     func signOut() async {
         await runAccountAction {
             sessionStore.save(Session())
+            resetAccountFeeds()
             session = Session()
             await repository.clearAllCache()
-            cancelSlotTasks(.cloud)
-            cloudState = BrowseState(request: CatalogRequest(site: preferences.site, channel: .cloud))
             quotaState = LoadState()
             invalidateCatalogs()
             await refreshCacheSize()

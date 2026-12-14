@@ -134,6 +134,7 @@ final class TurnCanvas: NSView {
     private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private var output: CAMetalLayer?
     private var link: CADisplayLink?
+    private let frameSlots = DispatchSemaphore(value: 2)
     private var start: CFTimeInterval = 0
     private var duration: CFTimeInterval = 0
     private var from: CGFloat = 0
@@ -186,6 +187,10 @@ final class TurnCanvas: NSView {
         tapped = false
         if link == nil {
             let timer = displayLink(target: self, selector: #selector(tick(_:)))
+            if let rate = window?.screen?.maximumFramesPerSecond, rate > 60 {
+                timer.preferredFrameRateRange = CAFrameRateRange(
+                    minimum: 60, maximum: Float(rate), preferred: Float(rate))
+            }
             timer.add(to: .main, forMode: .common)
             link = timer
         }
@@ -248,14 +253,21 @@ final class TurnCanvas: NSView {
         if let output, let command = Self.queue?.makeCommandBuffer() {
             if output.frame != bounds { output.frame = bounds }
             if output.drawableSize != rect.size { output.drawableSize = rect.size }
-            guard let drawable = output.nextDrawable() else { return }
+            // Keep the latest gesture sample pending when the GPU is behind.
+            guard frameSlots.wait(timeout: .now()) == .success else { return }
+            guard let drawable = output.nextDrawable() else {
+                frameSlots.signal()
+                return
+            }
             let target = CIRenderDestination(mtlTexture: drawable.texture, commandBuffer: command)
             target.colorSpace = Self.colorSpace
             target.isFlipped = true
             do { _ = try Self.context.startTask(toRender: image, to: target) } catch {
+                frameSlots.signal()
                 reset()
                 return
             }
+            command.addCompletedHandler { [frameSlots] _ in frameSlots.signal() }
             command.present(drawable)
             command.commit()
         } else {

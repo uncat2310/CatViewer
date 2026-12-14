@@ -17,14 +17,16 @@ internal object TagTools {
 
     private var names: JSONObject? = null
 
+    fun translations(context: Context, tags: Map<String, List<String>>): Map<String, String> =
+        translations(context, tags.flatMap { (namespace, values) -> values.map { key(namespace, it) } })
+
     @Synchronized
-    fun translations(context: Context, tags: Map<String, List<String>>): Map<String, String> {
+    fun translations(context: Context, keys: List<String>): Map<String, String> {
         val db = names ?: runCatching {
             context.assets.open("TagTranslations.json").bufferedReader().use { JSONObject(it.readText()) }
         }.getOrElse { JSONObject() }.also { names = it }
         return buildMap {
-            for ((namespace, values) in tags) for (raw in values) {
-                val key = key(namespace, raw)
+            for (key in keys) {
                 db.optString(key).takeIf { it.isNotEmpty() }?.let { put(key, it) }
             }
         }

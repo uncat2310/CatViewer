@@ -59,9 +59,8 @@ extension CatalogRequest {
 }
 
 struct CatalogView: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @Environment(\.openWindow) private var open
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     @State private var destination: Destination? = .history
     @State private var restoredShelf = false
@@ -90,6 +89,8 @@ struct CatalogView: View {
     }
 
     private var catalog: Catalog? { pages.catalog }
+    private var visibleCatalog: Catalog? { catalog ?? pages.outgoing }
+    @State private var gridPosition = ScrollPosition(edge: .top)
     @State private var revision = 0
     @State private var forced = false
     @State private var cursor: URL?
@@ -113,11 +114,11 @@ struct CatalogView: View {
             destination: place, url: cursor ?? request.url(), revision: revision,
             network: model.networkRevision)
     }
-    private var hasItems: Bool { online ? catalog?.galleries.isEmpty == false : !local.isEmpty }
+    private var hasItems: Bool { online ? visibleCatalog?.galleries.isEmpty == false : !local.isEmpty }
 
     private var items: [Gallery] {
         if !online { return Array(local.dropFirst(max(0, page - 1) * 60).prefix(60)) }
-        return catalog?.galleries ?? []
+        return visibleCatalog?.galleries ?? []
     }
 
     private var signedIn: Bool { model.session.connected && !model.loginExpired }
@@ -176,7 +177,6 @@ struct CatalogView: View {
             }
         } detail: {
             content
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: listMode)
                 .navigationTitle(place.title)
                 .searchable(
                     text: Binding(
@@ -192,7 +192,12 @@ struct CatalogView: View {
                 .inspector(isPresented: $inspecting) {
                     if let selected {
                         Inspector(
-                            gallery: selected, search: scopedSearch,
+                            model: model,
+                            gallery: online
+                                ? selected
+                                : selected.libraryDisplay(
+                                    model.tagPalette.values(for: model.session)),
+                            search: scopedSearch,
                             showDownloads: { select(.downloads) },
                             favoriteChanged: favoriteChanged,
                             loginToFavorite: { book in
@@ -229,7 +234,13 @@ struct CatalogView: View {
             request.site = model.preferences.site
             request.folder = nil
             backStack.removeAll()
-            reset()
+            if place == .feed(.top), !needsLogin, !busy, failure == nil, catalog != nil {
+                cancelAppend()
+                closeInspector()
+                pages.rerouteRanking(to: request.site)
+            } else {
+                reset(retainingContent: true)
+            }
         }
         .onChange(of: model.networkRevision) {
             backStack.removeAll()
@@ -257,14 +268,19 @@ struct CatalogView: View {
         .onChange(of: search) {
             if online && search.isEmpty && !request.query.isEmpty {
                 request.query = ""
-                reset()
+                reset(retainingContent: true)
             }
         }
         .task(id: key) { await fetch(key) }
+        .task(id: "\(place.title)-\(model.session.cacheKey)") {
+            if place == .history || place == .favorites {
+                await model.tagPalette.load(session: model.session, repository: model.repository)
+            }
+        }
         .task(id: localKey) { await updateLocal() }
-        .sheet(isPresented: $webLogin, onDismiss: finishLogin) { WebLogin().environment(model) }
-        .sheet(item: $editing) { CloudEditor(gallery: $0, changed: favoriteChanged) }
-        .sheet(item: $archiving) { ArchiveSheet(gallery: $0, archiveURL: nil) }
+        .sheet(isPresented: $webLogin, onDismiss: finishLogin) { WebLogin(model: model) }
+        .sheet(item: $editing) { CloudEditor(model: model, gallery: $0, changed: favoriteChanged) }
+        .sheet(item: $archiving) { ArchiveSheet(model: model, gallery: $0, archiveURL: nil) }
         .alert("清空阅读历史？", isPresented: $clearingHistory) {
             Button("取消", role: .cancel) {}
             Button("清空", role: .destructive) {
@@ -288,12 +304,13 @@ struct CatalogView: View {
 
     private var localKey: String {
         guard place == .favorites || place == .history else { return "" }
-        return "\(place.title)|\(search)|\(model.libraryRevision)"
+        return "\(place.title)|\(search)|\(model.libraryRevision)|\(model.tagPalette.revision)|\(model.session.member)"
     }
 
     private func updateLocal() async {
         guard place == .favorites || place == .history else { return }
         let entries = model.entries
+        let colors = model.tagPalette.values(for: model.session)
         let history = place == .history
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let work = Task.detached(priority: .userInitiated) {
@@ -303,7 +320,7 @@ struct CatalogView: View {
                 if term.isEmpty || entry.gallery.matchesLibrarySearch(term) { matches.append(entry) }
             }
             matches.sort { $0.timestamp > $1.timestamp }
-            return matches.map(\.gallery)
+            return matches.map { $0.gallery.libraryDisplay(colors) }
         }
         let result = await withTaskCancellationHandler {
             await work.value
@@ -326,7 +343,7 @@ struct CatalogView: View {
 
     @ViewBuilder private var content: some View {
         if place == .downloads {
-            DownloadsView(query: search, onDetail: inspect)
+            DownloadsView(model: model, query: search, onDetail: inspect)
         } else if place == .files {
             recentFiles
         } else if needsLogin && !hasItems && failure == nil {
@@ -347,7 +364,7 @@ struct CatalogView: View {
                         rankingOptions.controlSize(.large).frame(maxWidth: 276).padding(.vertical, 10)
                     }
                 } else if place == .feed(.latest) && request.query.isEmpty && pages.basePage == 1 {
-                    ResumeGallery { read($0) }
+                    ResumeGallery(model: model) { read($0) }
                 }
                 if let failure { recovery(failure) }
                 if !hasItems {
@@ -364,15 +381,20 @@ struct CatalogView: View {
                         Spacer()
                     }
                 } else if listMode {
-                    table
+                    table.allowsHitTesting(pages.outgoing == nil).accessibilityHidden(pages.outgoing != nil)
                 } else {
-                    grid
+                    grid.allowsHitTesting(pages.outgoing == nil).accessibilityHidden(pages.outgoing != nil)
                 }
                 if let appendError { recovery(appendError, appending: true) }
             }
+            .overlay(alignment: .topTrailing) {
+                if pages.outgoing != nil {
+                    ProgressView().controlSize(.small).padding(8).allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: floatingPagerAlignment) {
                 if shouldShowFloatingPager {
-                    floatingPager
+                    floatingPager.disabled(pages.outgoing != nil)
                         .padding(.horizontal, CatalogLayout.inset)
                         .padding(.bottom, 16)
                 }
@@ -388,7 +410,7 @@ struct CatalogView: View {
                     get: { request.folder },
                     set: { folder in
                         request.folder = folder
-                        reset()
+                        reset(retainingContent: true)
                     })
             ) {
                 Text("全部收藏夹").tag(nil as Int?)
@@ -404,7 +426,7 @@ struct CatalogView: View {
                     get: { request.sortByPosted },
                     set: { posted in
                         request.sortByPosted = posted
-                        reset()
+                        reset(retainingContent: true)
                     })
             ) {
                 Text("最近收藏").tag(false)
@@ -445,7 +467,7 @@ struct CatalogView: View {
                 set: { code in
                     guard code != request.toplist else { return }
                     request.toplist = code
-                    reset()
+                    reset(retainingContent: true)
                 }), label: { code in ToplistPeriod.all.first { $0.code == code }?.label ?? code }
         )
         .pickerStyle(.segmented)
@@ -684,16 +706,18 @@ struct CatalogView: View {
                 spacing: 20
             ) {
                 ForEach(values.indices.lazy.map { ($0, values[$0]) }, id: \.1.id) { index, gallery in
-                    GalleryTile(gallery: gallery, selected: selected?.key == gallery.key)
-                        .onTapGesture(count: 2) { read(gallery) }
-                        .onTapGesture { inspect(gallery) }
-                        .contextMenu { actions(gallery) }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { inspect(gallery) }
-                        .accessibilityAction(named: "阅读") { read(gallery) }
-                        .help(gallery.title)
-                        .id(index)
+                    GalleryTile(
+                        model: model,
+                        gallery: gallery, selected: selected?.key == gallery.key
+                    )
+                    .equatable()
+                    .galleryActivation(select: { inspect(gallery) }, read: { read(gallery) })
+                    .contextMenu { actions(gallery) }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { inspect(gallery) }
+                    .accessibilityAction(named: "阅读") { read(gallery) }
+                    .id(index)
                 }
             }.scrollTargetLayout()
                 .padding(.horizontal, CatalogLayout.inset)
@@ -704,11 +728,12 @@ struct CatalogView: View {
             guard let first = indices.min(), let last = indices.max() else { return }
             visibleItems(first: first, last: last, count: values.count)
         }
-        .id(scrollIdentity)
+        .scrollPosition($gridPosition)
+        .onChange(of: scrollIdentity) { gridPosition.scrollTo(edge: .top) }
     }
 
     private var scrollIdentity: String {
-        let source = online ? catalog?.url.absoluteString ?? "" : "\(place.title)-\(page)"
+        let source = online ? visibleCatalog?.url.absoluteString ?? "" : "\(place.title)-\(page)"
         return "\(source)#\(scrollReset)"
     }
 
@@ -730,12 +755,23 @@ struct CatalogView: View {
         return Table(values, selection: $tableSelection) {
             TableColumn("画廊") { g in
                 HStack {
-                    Cover(gallery: g, pixels: 128).frame(width: 38, height: 50)
-                    GalleryHighlights(gallery: g)
-                    Text(g.title).lineLimit(2)
-                }.padding(.vertical, 4)
+                    Cover(model: model, gallery: g, pixels: 128).frame(width: 38, height: 50)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(g.title).lineLimit(2, reservesSpace: true).help(g.title)
+                        if let tags = g.catalogTags, !tags.isEmpty {
+                            ListTags(tags: tags)
+                        } else {
+                            GalleryHighlights(gallery: g).frame(minHeight: 17)
+                        }
+                    }
+                }.frame(minHeight: 56).padding(.vertical, 4)
             }
-            TableColumn("分类", value: \.categoryLabel).width(80)
+            TableColumn("分类") { g in
+                HStack(spacing: 5) {
+                    CategoryDot(gallery: g)
+                    Text(g.categoryLabel)
+                }
+            }.width(80)
             TableColumn("页数") { g in Text("\(g.pages)").monospacedDigit() }.width(56)
             TableColumn("进度") { g in
                 let page = model.entries[g.key]?.page ?? 0
@@ -887,8 +923,9 @@ struct CatalogView: View {
     }
 
     private func inspect(_ g: Gallery) {
+        if inspecting && selected == g { return }
         selected = g
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { inspecting = true }
+        if !inspecting { inspecting = true }
         tableSelection = g.key
     }
 
@@ -898,27 +935,29 @@ struct CatalogView: View {
         tableSelection = nil
     }
 
-    private func reset() {
+    private func reset(retainingContent: Bool = false) {
         cancelAppend()
+        busy = online && !needsLogin
         scrolledPastTop = false
         revision += 1
         cursor = nil
         page = 1
         targetPage = 1
-        pages = CatalogPages()
+        pages = CatalogPages(outgoing: retainingContent && busy ? visibleCatalog : nil)
         forced = false
         failure = nil
         closeInspector()
     }
 
     private func select(_ new: Destination, using next: CatalogRequest? = nil) {
+        let retain = online && place != .feed(.cloud) && new != .feed(.cloud)
         destination = new
         local = []
         search = next?.query ?? ""
         if case .feed(let channel) = new {
             request = next ?? CatalogRequest(site: model.preferences.site, channel: channel)
         }
-        reset()
+        reset(retainingContent: retain)
     }
 
     private func scopedSearch(_ query: String) {
@@ -951,7 +990,7 @@ struct CatalogView: View {
         } else if place == .feed(.latest) || place == .feed(.cloud) || place == .feed(.watched) {
             request.query = value
             search = value
-            reset()
+            reset(retainingContent: true)
         } else {
             select(.feed(.latest), using: CatalogRequest(site: model.preferences.site, query: value))
         }
@@ -1052,11 +1091,19 @@ struct CatalogView: View {
 
     private func fetch(_ token: FeedKey) async {
         guard !Task.isCancelled, token == key else { return }
-        busy = false
-        guard online, !needsLogin else { return }
+        guard online, !needsLogin else {
+            busy = false
+            pages.outgoing = nil
+            return
+        }
         busy = true
         failure = nil
-        defer { if !Task.isCancelled && token == key { busy = false } }
+        defer {
+            if !Task.isCancelled && token == key {
+                pages.outgoing = nil
+                busy = false
+            }
+        }
         do {
             let minutes = model.preferences.metaMinutes
             try await withCatalogSession(token) { session, renewed in
@@ -1078,11 +1125,13 @@ struct CatalogView: View {
                         guard !Task.isCancelled, token == key, session.member == model.session.member else { return }
                         pages.show(hit.catalog, page: targetPage, site: request.site)
                         page = targetPage
-                        if hit.fresh && place != .feed(.cloud) { return }
+                        if hit.fresh && place != .feed(.cloud) && place != .feed(.watched) { return }
                     }
                     value = try await model.repository.catalog(
                         url: token.url, session: session,
-                        metaMinutes: minutes, fresh: forced || renewed || place == .feed(.cloud))
+                        metaMinutes: minutes,
+                        fresh: forced || renewed || place == .feed(.cloud)
+                            || (place == .feed(.watched) && targetPage == 1))
                 }
                 guard !Task.isCancelled, token == key, session.member == model.session.member else { return }
                 pages.show(value, page: targetPage, visited: visited, site: request.site)
@@ -1096,7 +1145,7 @@ struct CatalogView: View {
 }
 
 private struct ResumeGallery: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @State private var latest: Gallery?
     let resume: (Gallery) -> Void
 
@@ -1125,17 +1174,88 @@ private struct ResumeGallery: View {
     }
 }
 
-private struct GalleryTile: View {
-    @Environment(MacModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+extension View {
+    /// Keep single selection off the system double-click timeout.
+    func galleryActivation(select: @escaping () -> Void, read: @escaping () -> Void) -> some View {
+        onTapGesture(perform: select)
+            .simultaneousGesture(TapGesture(count: 2).onEnded { read() })
+    }
+}
+
+struct CategoryDot: View {
+    let gallery: Gallery
+
+    private var tint: Color {
+        switch gallery.category.lowercased() {
+        case "doujinshi": .red
+        case "manga": .orange
+        case "artist cg": .yellow
+        case "game cg": .green
+        case "western": .mint
+        case "non-h": .cyan
+        case "image set": .blue
+        case "cosplay": .purple
+        case "asian porn": .pink
+        default: .gray
+        }
+    }
+
+    var body: some View {
+        if !gallery.category.isEmpty {
+            Circle().fill(tint).frame(width: 7, height: 7)
+                .help("画廊分类 · \(gallery.categoryLabel)")
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct ListTags: View {
+    let tags: [CatalogTag]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(tags.prefix(4), id: \.key) { item in
+                let paint = item.color.map(TagPaint.init)
+                Text(item.label)
+                    .lineLimit(1)
+                    .foregroundStyle(paint?.foreground ?? .primary)
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(paint?.background ?? Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+                    .layoutPriority(paint == nil ? 0 : 1)
+            }
+            if tags.count > 4 {
+                Text("+\(tags.count - 4)").foregroundStyle(.secondary).fixedSize()
+            }
+        }
+        .font(.caption)
+        .help(tags.map { "\($0.label) · \($0.key)" }.joined(separator: "\n"))
+    }
+}
+
+private struct GalleryTile: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.selected == rhs.selected && lhs.gallery == rhs.gallery
+    }
+
+    let model: MacModel
     let gallery: Gallery
     let selected: Bool
+    private var matches: [CatalogTag] { gallery.catalogTags ?? [] }
     @State private var hovering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Cover(gallery: gallery)
+            Cover(model: model, gallery: gallery)
                 .aspectRatio(0.73, contentMode: .fit)
+                .overlay(alignment: .topLeading) {
+                    if gallery.highlights?.isEmpty == false {
+                        GalleryHighlights(gallery: gallery)
+                            .padding(4)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(8)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .overlay {
                     RoundedRectangle(cornerRadius: 12)
                         .strokeBorder(
@@ -1153,14 +1273,18 @@ private struct GalleryTile: View {
                 }
             }
             HStack(spacing: 5) {
-                GalleryHighlights(gallery: gallery)
+                CategoryDot(gallery: gallery)
                 Text(metadata(gallery)).lineLimit(1).font(.callout).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .help(
+            ([gallery.title] + matches.filter { $0.color != nil }.map { "\($0.label) · \($0.key)" })
+                .joined(separator: "\n")
+        )
         .onHover { active in
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { hovering = active }
+            hovering = active
         }
     }
 
@@ -1175,8 +1299,7 @@ private struct GalleryTile: View {
 }
 
 struct Cover: View {
-    @Environment(MacModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let model: MacModel
     let gallery: Gallery
     var pixels: CGFloat = 520
     var localOnly = false
@@ -1187,7 +1310,7 @@ struct Cover: View {
 
     var body: some View {
         Rectangle().fill(.quaternary).overlay {
-            if let image {
+            if let image = image ?? model.covers.cachedCover(urlString: gallery.cover, maxPixelSize: pixels) {
                 Image(nsImage: image).resizable().scaledToFill()
             } else if failed && allowRetry {
                 Button("重试封面", systemImage: "arrow.clockwise") { retry += 1 }.labelStyle(.iconOnly)
@@ -1218,12 +1341,12 @@ struct Cover: View {
                         return
                     }
                 }
-                if !localOnly {
+                if !localOnly && !gallery.cover.isEmpty {
                     let result = await model.covers.loadCover(
                         urlString: gallery.cover, maxPixelSize: pixels, network: model.network, session: model.session)
                     if !Task.isCancelled {
                         failed = result == nil
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { image = result }
+                        image = result
                     }
                 }
             }

@@ -20,6 +20,7 @@ final class MacModel {
     let updates = UpdateCheck()
     let network: NetworkClient
     let repository: GalleryRepository
+    let tagPalette = AccountTagPalette()
     let queue: Downloads
     let account: MacAccount
     var session: Session { account.session }

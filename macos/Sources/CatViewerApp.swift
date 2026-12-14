@@ -11,10 +11,15 @@ struct CatViewerApp: App {
     var body: some Scene {
         Window("CatViewer", id: "library") {
             Group {
-                if testing { EmptyView() } else if model.ready { CatalogView() } else { ProgressView("正在打开书库…") }
+                if testing {
+                    EmptyView()
+                } else if model.ready {
+                    CatalogView(model: model)
+                } else {
+                    ProgressView("正在打开书库…")
+                }
             }
             .frame(minWidth: 740, minHeight: 480)
-            .environment(model)
             .task {
                 if !testing {
                     delegate.model = model
@@ -45,12 +50,11 @@ struct CatViewerApp: App {
         WindowGroup("阅读", for: Book.self) { $book in
             Group {
                 if let book, model.ready {
-                    ReaderHost(book: book).id(book)
+                    ReaderHost(model: model, book: book).id(book)
                 } else {
                     ProgressView()
                 }
             }
-            .environment(model)
             .frame(minWidth: 460, minHeight: 340)
             .task {
                 delegate.model = model
@@ -61,7 +65,7 @@ struct CatViewerApp: App {
         .handlesExternalEvents(matching: [])
 
         Settings {
-            MacSettings().environment(model).task { await model.start() }
+            MacSettings(model: model).task { await model.start() }
         }.windowResizability(.contentSize)
     }
 }

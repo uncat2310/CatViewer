@@ -24,7 +24,7 @@ final class AccountTests: XCTestCase {
         let store = PreferencesStore(defaults: defaults)
         let model = MacModel(defaults: store)
         let host = NSHostingView(
-            rootView: GeneralSettings().environment(model).defaultAppStorage(defaults).frame(width: 480))
+            rootView: GeneralSettings(model: model).defaultAppStorage(defaults).frame(width: 480))
         let window = NSWindow(
             contentRect: NSRect(x: -3000, y: 0, width: 480, height: 480), styleMask: [.borderless], backing: .buffered,
             defer: false)
@@ -425,6 +425,10 @@ final class AccountTests: XCTestCase {
             var fields: [String: String] = [:]
             var body = ""
             switch (url.host, url.path) {
+            case ("e-hentai.org", "/home.php") where authenticated:
+                fields["Set-Cookie"] = "sk=profileKey; Domain=.e-hentai.org; Path=/; Secure"
+            case ("e-hentai.org", "/watched"):
+                body = header.contains("sk=profileKey") ? "watched" : "empty"
             case ("e-hentai.org", "/expired"):
                 status = 302
                 fields["Location"] = "https://forums.e-hentai.org/index.php?act=Login&CODE=00"
@@ -498,6 +502,23 @@ final class AccountTests: XCTestCase {
     }
 
     extension AccountTests {
+        func testMissingSettingsKeyLoadsBeforeWatchedAndStaysAccountScoped() async throws {
+            let transport = AccountFixture.transport()
+            defer { transport.invalidateAndCancel() }
+            let client = NetworkClient(testSession: transport)
+            let account = Session(member: "12", hash: "fixtureOnly")
+            let url = try XCTUnwrap(URL(string: "https://e-hentai.org/watched"))
+            let enabled = try await client.fetchHTML(url, session: account)
+            XCTAssertEqual(enabled, "watched")
+            let guest = try await client.fetchHTML(url, session: Session())
+            XCTAssertEqual(guest, "empty")
+            var other = account
+            other.accessKey = "anotherKey"
+            XCTAssertNotEqual(other.cacheKey, account.cacheKey)
+            let direct = try await client.fetchHTML(url, session: other)
+            XCTAssertEqual(direct, "empty")
+        }
+
         func testClassifiesHTTPFailureOnlyWithRelevantEvidence() async throws {
             let transport = AccountFixture.transport()
             defer { transport.invalidateAndCancel() }

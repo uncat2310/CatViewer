@@ -2,6 +2,18 @@ import SwiftUI
 
 /// The site uses opaque cursors, not numeric page URLs. A new query or account gets a new ledger.
 struct CatalogPages {
+    // Never use the outgoing feed to resolve navigation or append the next page.
+    var outgoing: Catalog?
+
+    init(outgoing: Catalog? = nil) { self.outgoing = outgoing }
+
+    mutating func rerouteRanking(to site: Site) {
+        guard let catalog, catalog.url.path == "/toplist.php" else { return }
+        self.site = site
+        self.catalog = catalog.displayed(on: site)
+        galleryKeys = Set(self.catalog?.galleries.map(\.key) ?? [])
+    }
+
     private(set) var catalog: Catalog?
     private(set) var known: [Int: URL] = [:]
     private(set) var boundaries: [PageBoundary] = []
@@ -26,6 +38,7 @@ struct CatalogPages {
 
     mutating func show(_ value: Catalog, page: Int, visited: [Int: URL]? = nil, site: Site = .public) {
         self.site = site
+        outgoing = nil
         let displayed = value.displayed(on: site)
         catalog = displayed
         galleryKeys = Set(displayed.galleries.lazy.map(\.key))
@@ -94,7 +107,7 @@ extension Catalog {
     /// Rankings are served from the public host. Convert only newly loaded rows,
     /// preserving the original navigation cursors for the following requests.
     fileprivate func displayed(on site: Site) -> Catalog {
-        guard site == .private, url.path == "/toplist.php" else { return self }
+        guard url.path == "/toplist.php" else { return self }
         return withGalleries(galleries.map { $0.forRanking(on: site) }, resultCount: resultCount)
     }
 

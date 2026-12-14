@@ -15,14 +15,7 @@ final class CatalogParityTests: XCTestCase {
             namespace: "language", tags: ["japanese", "english"],
             translations: ["japanese": "日语", "english": "英语"],
             colors: ["japanese": 0x7f0000, "english": 0xffee88])
-        let labels = HStack {
-            ForEach(group.tags, id: \.self) { tag in
-                Button {
-                } label: {
-                    TagLabel(group: group, tag: tag)
-                }.buttonStyle(.link)
-            }
-        }
+        let labels = InspectorTags(groups: [group]) { _ in }
         let panel = try await hostControl(labels)
         defer { panel.close() }
         let host = try XCTUnwrap(panel.contentView)
@@ -56,6 +49,98 @@ final class CatalogParityTests: XCTestCase {
         try await mouse(panel, .leftMouseDown, 65, y: 103)
         try await mouse(panel, .leftMouseUp, 65, y: 103)
         XCTAssertEqual(result, query)
+    }
+
+    func testCatalogColorsFollowOriginalTagsThroughPagingAndRanking() throws {
+        let url = try XCTUnwrap(URL(string: "https://e-hentai.org/toplist.php"))
+        let html = """
+            <table class="itg"><tr><td><a href="/g/1234/aa001122bb/"><div class="glink">Example</div></a>
+            <div class="gt" title="language:chinese" style="background:radial-gradient(#555,#37f)"></div>
+            <div class="gtw" title="artist:Some_Name" style="background-color:#abc"></div>
+            <div class="gtl" title="language:japanese" style="background:#def"></div>
+            <div class="gt" title="language:english" style="background:#eee"></div>
+            <div class="gt" title="language:korean" style="background:#333"></div>
+            <div class="gt" title="language:french" style="color:#aaa;border-color:#999"></div>
+            </td></tr></table>
+            """
+        let parsed = try HTMLParser.catalog(base: url, html: html)
+        let restored = try JSONDecoder().decode(Catalog.self, from: JSONEncoder().encode(parsed))
+        var pages = CatalogPages(outgoing: restored)
+        XCTAssertNil(pages.catalog)
+        XCTAssertNil(pages.next)
+        XCTAssertTrue(pages.known.isEmpty)
+        pages.show(restored, page: 1)
+        XCTAssertNil(pages.outgoing)
+        for i in 0..<100 {
+            let site: Site = i.isMultiple(of: 2) ? .private : .public
+            pages.rerouteRanking(to: site)
+            XCTAssertEqual(pages.catalog?.galleries.first?.highlights?.first, 0x3377ff)
+            XCTAssertTrue(pages.catalog?.galleries.first?.key.hasPrefix(site.host + "_") == true)
+            XCTAssertEqual(pages.known[1], url)
+        }
+        pages = CatalogPages()
+        pages.show(
+            Catalog(
+                galleries: [gallery(11)], url: base, first: nil, previous: nil, next: url, last: nil,
+                folders: [], resultCount: ""), page: 1, site: .private)
+        XCTAssertTrue(pages.append(restored))
+        let catalog = try XCTUnwrap(pages.catalog)
+        let book = try XCTUnwrap(catalog.galleries.last)
+        XCTAssertTrue(book.url.contains(Site.private.host))
+        XCTAssertEqual(book.highlights, [0x3377ff, 0xaabbcc, 0xddeeff, 0xeeeeee])
+        XCTAssertNil(catalog.galleries.first?.catalogTags)
+        let colors = book.catalogTags
+        XCTAssertEqual(colors?.map(\.label).prefix(2), ["汉语", "Some_Name"])
+        XCTAssertEqual(colors?.compactMap(\.color).count, 5)
+        XCTAssertEqual(colors?.last?.label, "法语")
+        let group = TagGroup(
+            namespace: "language", tags: ["chinese", "japanese", "korean", "french"],
+            translations: ["chinese": "中文"], colors: ["japanese": 0x111111])
+        let filled = group.fillingMissingColors(from: colors)
+        XCTAssertEqual(filled.colors, ["chinese": 0x3377ff, "japanese": 0x111111, "korean": 0x333333])
+        XCTAssertEqual(filled.query(for: "chinese"), #"language:"chinese$""#)
+        XCTAssertEqual(group.fillingMissingColors(from: nil), group)
+        let artist = TagGroup(namespace: "artist", tags: ["some name"])
+        XCTAssertEqual(artist.fillingMissingColors(from: colors).colors["some name"], 0xaabbcc)
+        let character = TagGroup(namespace: "character", tags: artist.tags)
+        XCTAssertTrue(character.fillingMissingColors(from: colors).colors.isEmpty)
+        XCTAssertTrue(pages.remove(book, from: nil, newSlot: nil))
+        XCTAssertEqual(pages.catalog?.galleries.count, 1)
+    }
+
+    @MainActor
+    func testGallerySelectsBeforeDoubleClickTimeout() async throws {
+        var selections = 0
+        var reads = 0
+        let panel = try await hostControl(
+            Color.gray.frame(width: 200, height: 44)
+                .galleryActivation(select: { selections += 1 }, read: { reads += 1 }))
+        defer { panel.close() }
+        try await mouse(panel, .leftMouseDown, 140)
+        try await mouse(panel, .leftMouseUp, 140)
+        XCTAssertEqual(selections, 1)
+        XCTAssertEqual(reads, 0)
+    }
+
+    func testHistoryRestoresTagColorsWithoutChangingSavedProgress() throws {
+        let html = """
+            <input id="tagset_enable" checked="checked">
+            <div id="usertag_1"><div id="tagpreview_1" title="language:japanese"
+                style="background:radial-gradient(#A58BE6,#856bc6)"></div>
+                <input id="tagcolor_1" value="#A58BE6"></div>
+            """
+        let palette = try AccountTagPalette.parse(html)
+        XCTAssertEqual(palette, ["language:japanese": 0xa58be6])
+        XCTAssertTrue(try AccountTagPalette.parse(html.replacingOccurrences(of: "checked", with: "disabled")).isEmpty)
+        let original = gallery(123)
+        let projected = original.libraryDisplay(palette)
+        XCTAssertEqual(projected.highlights, [0xa58be6])
+        XCTAssertNil(projected.libraryDisplay([:]).highlights)
+        let record = LibraryEntry(gallery: projected, page: 14, timestamp: 40, favorite: true)
+        let saved = try JSONDecoder().decode(LibraryEntry.self, from: JSONEncoder().encode(record))
+        XCTAssertEqual(saved.gallery.catalogTags?.first?.key, "language:japanese")
+        XCTAssertEqual(saved.page, 14)
+        XCTAssertTrue(saved.favorite)
     }
 
     func testTagDisplayAndSavedQueries() throws {
@@ -279,7 +364,7 @@ final class CatalogParityTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = MacModel()
-        let host = NSHostingView(rootView: CatalogView().environment(model).defaultAppStorage(defaults))
+        let host = NSHostingView(rootView: CatalogView(model: model).defaultAppStorage(defaults))
         let window = NSPanel(
             contentRect: NSRect(x: -3000, y: 0, width: 1100, height: 600),
             styleMask: [.titled, .nonactivatingPanel, .closable, .resizable], backing: .buffered, defer: false)
@@ -362,7 +447,7 @@ extension CatalogParityTests {
         panel.isReleasedWhenClosed = false
         panel.toolbar = NSToolbar(identifier: "CatalogTest")
         panel.contentViewController = NSHostingController(
-            rootView: CatalogView().environment(model).defaultAppStorage(defaults))
+            rootView: CatalogView(model: model).defaultAppStorage(defaults))
         panel.setContentSize(NSSize(width: 1020, height: 600))
         panel.orderBack(nil)
         defer { panel.close() }

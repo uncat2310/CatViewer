@@ -38,8 +38,74 @@ extension Gallery {
     fileprivate var accessSite: Site { galleryAddress(url)?.host == Site.private.host ? .private : .public }
 }
 
+private struct TagRows: Layout {
+    private let spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = arrange(subviews, width: bounds.width, origin: bounds.origin)
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat, origin: CGPoint? = nil) -> CGSize {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var used: CGFloat = 0
+        for view in subviews {
+            var size = view.sizeThatFits(.unspecified)
+            if size.width > width {
+                size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            }
+            if x > 0 && x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            if let origin {
+                view.place(at: CGPoint(x: origin.x + x, y: origin.y + y), proposal: ProposedViewSize(size))
+            }
+            used = max(used, x + size.width)
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + spacing
+        }
+        return CGSize(width: min(width, used), height: y + rowHeight)
+    }
+}
+
+struct InspectorTags: View {
+    let groups: [TagGroup]
+    let search: (String) -> Void
+
+    var body: some View {
+        if groups.allSatisfy({ $0.colors.isEmpty }) {
+            Text("本页无配色标签。可在「设置 → 账号」中配置。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        ForEach(groups) { group in
+            VStack(alignment: .leading, spacing: 5) {
+                Text(namespaceLabel(group.namespace)).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                TagRows {
+                    ForEach(group.tags, id: \.self) { tag in
+                        Button {
+                            search(group.query(for: tag))
+                        } label: {
+                            TagLabel(group: group, tag: tag).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(group.colors[tag] == nil ? "搜索标签" : "已配色，搜索标签")
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 struct Inspector: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @Environment(\.openWindow) private var open
     let gallery: Gallery
     let search: (String) -> Void
@@ -62,7 +128,7 @@ struct Inspector: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
                     if !book.cover.isEmpty {
-                        Cover(gallery: book, pixels: 224, allowRetry: true).frame(width: 68, height: 96)
+                        Cover(model: model, gallery: book, pixels: 224, allowRetry: true).frame(width: 68, height: 96)
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(book.title).font(.title3.bold()).textSelection(.enabled).fixedSize(
@@ -77,11 +143,14 @@ struct Inspector: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(
-                        [
-                            book.categoryLabel, book.languageLabel, book.pages > 0 ? "\(book.pages) 页" : "",
-                            detail?.size ?? "",
-                        ].filter { !$0.isEmpty }.joined(separator: " · "))
+                    HStack(spacing: 5) {
+                        CategoryDot(gallery: book)
+                        Text(
+                            [
+                                book.categoryLabel, book.languageLabel, book.pages > 0 ? "\(book.pages) 页" : "",
+                                detail?.size ?? "",
+                            ].filter { !$0.isEmpty }.joined(separator: " · "))
+                    }
                     if !book.posted.isEmpty { Text(book.posted) }
                     if let detail {
                         HStack(spacing: 6) {
@@ -94,7 +163,7 @@ struct Inspector: View {
                     }
                 }.monospacedDigit().foregroundStyle(.secondary)
                 controls
-                if busy { ProgressView().controlSize(.small) }
+                if busy && detail == nil { ProgressView().controlSize(.small) }
                 if let error {
                     Text(error)
                     Button("重试") { reload += 1 }
@@ -104,22 +173,13 @@ struct Inspector: View {
                         VStack(alignment: .leading, spacing: 0) {
                             if !detail.tags.isEmpty {
                                 DisclosureGroup("标签") {
-                                    ForEach(detail.tags) { group in
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(namespaceLabel(group.namespace)).font(.caption).foregroundStyle(
-                                                .secondary)
-                                            ForEach(group.tags, id: \.self) { tag in
-                                                Button {
-                                                    search(group.query(for: tag))
-                                                } label: {
-                                                    TagLabel(group: group, tag: tag).frame(
-                                                        maxWidth: .infinity, minHeight: 24, alignment: .leading
-                                                    )
-                                                    .contentShape(Rectangle())
-                                                }.buttonStyle(.link)
-                                            }
-                                        }.frame(maxWidth: .infinity, alignment: .leading)
-                                    }
+                                    InspectorTags(
+                                        groups: detail.tags.map {
+                                            $0.fillingMissingColors(
+                                                from: gallery.catalogTags,
+                                                palette: model.tagPalette.values(for: model.session))
+                                        },
+                                        search: search)
                                 }
                             }
                             if !detail.comments.isEmpty {
@@ -137,16 +197,22 @@ struct Inspector: View {
                             }
                         }.disclosureGroupStyle(FullRowDisclosureStyle())
                     }
-                    previews(detail)
+                    InspectorPreviews(
+                        detail: detail, loadedOverview: loadedOverview, busy: busy,
+                        model: model, overview: $overview)
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: "\(overview)-\(reload)-\(model.cloudRevision)-\(model.networkRevision)") { await load() }
+        .onChange(of: gallery.catalogTags) {
+            guard let current = detail?.gallery else { return }
+            detail?.gallery = current.libraryDisplay(model.tagPalette.values(for: model.session))
+        }
         .onChange(of: model.sessionRevision) {
             if error != nil { reload += 1 }
         }
-        .sheet(isPresented: $editing) { CloudEditor(gallery: book, changed: favoriteChanged) }
-        .sheet(isPresented: $archiving) { ArchiveSheet(gallery: book, archiveURL: detail?.archive) }
+        .sheet(isPresented: $editing) { CloudEditor(model: model, gallery: book, changed: favoriteChanged) }
+        .sheet(isPresented: $archiving) { ArchiveSheet(model: model, gallery: book, archiveURL: detail?.archive) }
         .alert("清除阅读进度？", isPresented: $clearing) {
             Button("清除", role: .destructive) { model.forget(book) }
             Button("取消", role: .cancel) {}
@@ -169,16 +235,19 @@ struct Inspector: View {
                 )
             {
                 guard !Task.isCancelled, model.session.member == session.member, index == overview else { return }
-                detail = cached.detail
+                var displayed = cached.detail
+                displayed.gallery = displayed.gallery.withTags(from: gallery)
+                detail = displayed
                 loadedOverview = index
                 if cached.fresh { return }
             }
-            let result = try await model.readWithAccess(on: gallery.accessSite) { current, renewed in
+            var result = try await model.readWithAccess(on: gallery.accessSite) { current, renewed in
                 try await model.repository.detail(
                     gallery: gallery, overview: index, session: current,
                     metaMinutes: minutes, fresh: reload != 0 || renewed)
             }
             guard !Task.isCancelled, model.session.member == session.member, index == overview else { return }
+            result.gallery = result.gallery.withTags(from: gallery)
             detail = result
             loadedOverview = index
         } catch {
@@ -257,7 +326,18 @@ struct Inspector: View {
         }
     }
 
-    @ViewBuilder private func previews(_ detail: GalleryDetail) -> some View {
+}
+
+private struct InspectorPreviews: View {
+    let detail: GalleryDetail
+    let loadedOverview: Int
+    let busy: Bool
+    let model: MacModel
+    @Binding var overview: Int
+    @Environment(\.openWindow) private var open
+
+    var body: some View {
+        let book = detail.gallery
         let pages = detail.previews.values.sorted { $0.page < $1.page }
         if let last = pages.last {
             Divider()
@@ -277,7 +357,7 @@ struct Inspector: View {
             let aspect = ratios.isEmpty ? 0.72 : min(1.8, max(0.56, ratios[ratios.count / 2]))
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 12)], spacing: 12) {
                 ForEach(pages) { preview in
-                    Thumbnail(preview: preview, aspect: aspect) {
+                    Thumbnail(model: model, preview: preview, aspect: aspect) {
                         open(value: Book.gallery(book, offline: model.queue.complete(book.key), start: preview.page))
                     }
                 }
@@ -308,7 +388,7 @@ struct PagePreview: View {
 }
 
 private struct Thumbnail: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     let preview: GalleryPreview
     let aspect: CGFloat
     let read: () -> Void
@@ -328,6 +408,11 @@ private struct Thumbnail: View {
             .task(id: "\(preview.url.absoluteString)|\(retry)|\(model.networkRevision)") {
                 image = nil
                 failed = false
+                // Avoid starting sprite fetches for a selection that changes during a quick scan.
+                if retry == 0 {
+                    try? await Task.sleep(for: .milliseconds(75))
+                    guard !Task.isCancelled else { return }
+                }
                 let value = await model.repository.thumbnailImage(preview: preview, session: model.session)
                 guard !Task.isCancelled else { return }
                 image = value
@@ -337,7 +422,7 @@ private struct Thumbnail: View {
 }
 
 struct CloudEditor: View {
-    @Environment(MacModel.self) private var model
+    let model: MacModel
     @Environment(\.dismiss) private var dismiss
     let gallery: Gallery
     let changed: (Gallery, Int?) -> Void
@@ -400,7 +485,7 @@ struct CloudEditor: View {
             } message: {
                 Text("此画廊的云端收藏和备注将从所有设备移除。本地收藏和下载不受影响。")
             }
-            .sheet(isPresented: $login) { WebLogin().environment(model) }
+            .sheet(isPresented: $login) { WebLogin(model: model) }
             .onChange(of: model.session.member) { dismiss() }
             .onChange(of: model.sessionRevision) {
                 // Only retry the initial read. Once loaded, the note and folder belong to this draft.

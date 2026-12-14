@@ -120,7 +120,6 @@ struct SettingsView: View {
                 if prefs.mode != .scroll {
                     Toggle("轻点左右边缘翻页", isOn: appState.preferenceBinding(\.tapZoneFlip))
                 }
-                Toggle("隐藏控制栏时显示页码", isOn: appState.preferenceBinding(\.showReaderStatus))
             }
 
             // 4. Network & Storage

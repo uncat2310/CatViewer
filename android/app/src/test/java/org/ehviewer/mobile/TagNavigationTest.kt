@@ -5,6 +5,16 @@ import org.junit.Test
 
 class TagNavigationTest {
     @Test
+    fun profileSettingsDoNotShareAnonymousCatalogSnapshots() {
+        val session = Session("11", "fixtureOnly")
+        val profiled = session.copy(accessKey = "sample_123")
+        assertEquals(false, session.cacheKey == profiled.cacheKey)
+        assertEquals(true, validProfileKey("sample_123"))
+        assertEquals(false, validProfileKey("a; other=x"))
+        assertEquals(true, profiled.header(CatalogRequest(Site.Public, Channel.Watched).url())!!.contains("sk=sample_123"))
+    }
+
+    @Test
     fun cloudSortSurvivesSearchFolderAndCursor() {
         val request = CatalogRequest(Site.Public, Channel.Cloud, query = "art", folder = 2)
         assertEquals("fs_f", request.url().queryParameter("inline_set"))
@@ -105,7 +115,7 @@ class TagNavigationTest {
 
     @Test
     fun versionBumpIsRecognizedAsNewerForOtaUpgrade() {
-        assertEquals("3.1.0", CURRENT_APP_VERSION)
+        assertEquals("3.1.1", CURRENT_APP_VERSION)
         assertEquals(true, isNewerVersion("3.0.0", "v3.1.0"))
         assertEquals(true, isNewerVersion("2.1.8", "v2.1.9"))
         assertEquals(true, isNewerVersion("2.1.16", "v3.0.0"))

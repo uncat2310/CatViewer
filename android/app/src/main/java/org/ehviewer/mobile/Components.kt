@@ -836,7 +836,6 @@ fun GalleryMetaPills(gallery: Gallery, extraPill: String? = null) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        GalleryHighlights(gallery)
         if (gallery.categoryLabel.isNotBlank()) {
             StatusPill(
                 text = gallery.categoryLabel,
