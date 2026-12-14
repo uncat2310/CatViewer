@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "catviewer-desktop"
-version = "2.1.16"
+version = "3.0.0"
 dependencies = [
  "crc32fast",
  "http",

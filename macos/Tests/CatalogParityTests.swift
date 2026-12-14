@@ -396,6 +396,7 @@ extension CatalogParityTests {
     @MainActor
     func testFloatingCatalogPagerSupportsOneClickHomeAndPagedNavigation() async throws {
         var homeClicks = 0
+        var lastClicks = 0
         var moves = [Int]()
         var contWidth: CGFloat = 0
         let continuous = FloatingCatalogPager(
@@ -419,7 +420,7 @@ extension CatalogParityTests {
             page: 3, count: 50, continuousScroll: false, online: true, busy: false,
             hasPrevious: true, hasNext: true, hasLast: true, showReturnHome: true,
             maximumJumpPage: nil, onMove: { moves.append($0) }, onGoHome: { homeClicks += 1 },
-            onGoLast: {}, onJump: { _ in }, onLoadNext: nil, onToggleContinuous: { _ in }
+            onGoLast: { lastClicks += 1 }, onJump: { _ in }, onLoadNext: nil, onToggleContinuous: { _ in }
         )
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { classicWidth = $0 })
         let classicPanel = try await hostControl(classic)
@@ -427,13 +428,14 @@ extension CatalogParityTests {
         XCTAssertGreaterThan(classicWidth, 160)
         let leftEdge = 140 - classicWidth / 2
         let rightEdge = 140 + classicWidth / 2
-        // Leftmost button = previous (<), rightmost = home, second from right = next (>).
-        for x in [leftEdge + 19, rightEdge - 58, rightEdge - 19] {
+        // Home and last flank the previous/next pair at equal distances from the center.
+        for x in [leftEdge + 20, leftEdge + 52, rightEdge - 52, rightEdge - 20] {
             try await mouse(classicPanel, .leftMouseDown, x, y: 28)
             try await mouse(classicPanel, .leftMouseUp, x, y: 28)
         }
         XCTAssertEqual(moves, [-1, 1])
         XCTAssertEqual(homeClicks, 2)
+        XCTAssertEqual(lastClicks, 1)
     }
 
     @MainActor

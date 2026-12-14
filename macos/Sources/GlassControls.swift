@@ -144,29 +144,34 @@ struct FloatingCatalogPager: View {
     var body: some View {
         let continuous = continuousScroll && online
         HStack(spacing: 0) {
-            if continuous {
-                pageMenuButton(leadingInset: 14, trailingInset: showReturnHome ? 10 : 14)
-            } else {
+            if !continuous {
+                PageControlButton(
+                    symbol: "chevron.left.2", label: page == 1 ? "回到顶部" : "首页",
+                    enabled: !busy && showReturnHome, action: onGoHome)
                 PageControlButton(symbol: "chevron.left", label: "上一页", enabled: !busy && hasPrevious) {
                     onMove(-1)
                 }
                 pillDivider
-                pageMenuButton(leadingInset: 12, trailingInset: 12)
+            }
+            pageMenuButton
+            if !continuous {
                 pillDivider
                 PageControlButton(symbol: "chevron.right", label: "下一页", enabled: !busy && hasNext) {
                     onMove(1)
                 }
-            }
-            if showReturnHome {
+                PageControlButton(
+                    symbol: "chevron.right.2", label: "末页", enabled: !busy && hasLast && hasNext,
+                    action: onGoLast)
+            } else if showReturnHome {
                 pillDivider
                 PageControlButton(
-                    symbol: continuous ? "arrow.up.to.line" : "backward.end",
-                    label: page == 1 ? "回到顶部" : "一键回到首页",
+                    symbol: "arrow.up.to.line", label: page == 1 ? "回到顶部" : "回到首页顶部",
                     enabled: !busy, action: onGoHome
                 )
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
             }
         }
+        .padding(.horizontal, 4)
         .frame(height: 36)
         .floatingControlBar()
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: page)
@@ -175,13 +180,13 @@ struct FloatingCatalogPager: View {
         .allowsWindowActivationEvents()
     }
 
-    private func pageMenuButton(leadingInset: CGFloat, trailingInset: CGFloat) -> some View {
+    private var pageMenuButton: some View {
         Menu {
             Button("跳至指定页码…", systemImage: "number") { jumping = true }
             Button("回到首页顶部", systemImage: "arrow.up.to.line", action: onGoHome)
                 .disabled(busy)
             if hasLast {
-                Button("末页", systemImage: "forward.end", action: onGoLast)
+                Button("末页", systemImage: "chevron.right.2", action: onGoLast)
                     .disabled(busy)
             }
             if online {
@@ -200,24 +205,29 @@ struct FloatingCatalogPager: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                if busy {
-                    ProgressView().controlSize(.mini)
-                }
+            HStack(spacing: 6) {
                 Text(pageLabel)
-                    .font(.callout.weight(.semibold))
+                    .font(.body.weight(.medium))
                     .monospacedDigit()
                     .contentTransition(.numericText())
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                ZStack {
+                    if busy {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                }
+                .frame(width: 12, height: 14)
             }
-            .padding(.leading, leadingInset)
-            .padding(.trailing, trailingInset)
-            .frame(height: 36)
+            .padding(.horizontal, 10)
+            .frame(minWidth: 88, minHeight: 36)
             .contentShape(Rectangle())
         }
-        .pageMenuStyle()
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .fixedSize()
         .disabled(busy)
         .help("当前\(pageLabel)（共 \(count) 项），点按跳转页码或切换模式")
         .accessibilityLabel("当前\(pageLabel)，打开翻页菜单")
@@ -228,7 +238,7 @@ struct FloatingCatalogPager: View {
 
     private var pillDivider: some View {
         Divider()
-            .frame(height: 16)
+            .frame(height: 14)
             .accessibilityHidden(true)
     }
 }
@@ -244,8 +254,8 @@ struct PageControlButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.callout.weight(.semibold))
-                .frame(width: compact ? 28 : 38, height: compact ? 28 : 32)
+                .font(compact ? .callout.weight(.semibold) : .system(size: 12, weight: .semibold))
+                .frame(width: compact ? 28 : 32, height: compact ? 28 : 32)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
