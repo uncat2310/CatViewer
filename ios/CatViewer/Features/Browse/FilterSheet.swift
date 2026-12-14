@@ -70,6 +70,8 @@ struct FilterSheet: View {
                         }
                     } label: {
                         Label("快速选择", systemImage: "checklist")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
 
                     ForEach(GalleryCategory.all) { category in
