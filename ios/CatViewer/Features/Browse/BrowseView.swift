@@ -191,7 +191,7 @@ struct BrowseView: View {
         .sheet(isPresented: $showFilterSheet) {
             FilterSheet(
                 initialMask: browse.request.exclude,
-                initialQuery: browse.request.query,
+                initialQuery: galleryAddress(searchText) == nil ? searchText : browse.request.query,
                 switchesToLatest: browse.request.channel != .latest && browse.request.channel != .watched
             ) { mask, nextQuery in
                 searchText = nextQuery
@@ -319,6 +319,11 @@ struct ScopedSearchView: View {
             }
         }
         .navigationTitle(query)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                ScopedBookmark(query: query)
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(site.rawValue)|\(query)") {
             if result.value == nil {

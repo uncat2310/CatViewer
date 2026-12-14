@@ -135,7 +135,8 @@ data class Gallery(
     val language: String = "",
     val rating: String = "",
     val posted: String = "",
-    val id: String = fastGalleryHostAndId(url).second
+    val id: String = fastGalleryHostAndId(url).second,
+    val highlights: List<Int> = emptyList()
 ) {
     // The ranking feed is public, but the detail and all its actions belong to the selected site.
     fun forRanking(site: Site?): Gallery {
@@ -275,6 +276,7 @@ data class Detail(
     val isCloudFavorite: Boolean = false,
     val ratingCount: String = "",
     val tags: Map<String, List<String>> = emptyMap(),
+    val tagColors: Map<String, Int> = emptyMap(),
     val previews: Map<Int, Preview> = emptyMap(),
     val comments: List<GalleryComment> = emptyList(),
     val archive: HttpUrl? = null

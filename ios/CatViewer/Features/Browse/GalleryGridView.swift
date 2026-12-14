@@ -254,6 +254,7 @@ private struct CoverGalleryCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 5) {
+                GalleryHighlights(gallery: gallery)
                 if !gallery.categoryLabel.isEmpty {
                     CategoryDot(color: CatTheme.categoryColor(gallery.category), size: 7)
                     Text(gallery.categoryLabel)
@@ -302,6 +303,7 @@ private struct CompactGalleryRow: View {
                     .padding(.trailing, reserveTrailingSpace ? 30 : 0)
 
                 HStack(spacing: 6) {
+                    GalleryHighlights(gallery: gallery)
                     gallery.metadataPills
                     if isOffline {
                         StatusPill(text: "已离线", background: CatTheme.successSoft, foreground: CatTheme.success)

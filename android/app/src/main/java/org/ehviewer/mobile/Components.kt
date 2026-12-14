@@ -821,12 +821,22 @@ fun RatingInline(
 }
 
 @Composable
+fun GalleryHighlights(gallery: Gallery) {
+    if (gallery.highlights.isNotEmpty()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            gallery.highlights.forEach { CategoryDot(Color(it or (0xFF shl 24)), 11.dp) }
+        }
+    }
+}
+
+@Composable
 fun GalleryMetaPills(gallery: Gallery, extraPill: String? = null) {
     val colors = MaterialTheme.colorScheme
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        GalleryHighlights(gallery)
         if (gallery.categoryLabel.isNotBlank()) {
             StatusPill(
                 text = gallery.categoryLabel,

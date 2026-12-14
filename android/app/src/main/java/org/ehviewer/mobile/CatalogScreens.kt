@@ -150,6 +150,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.imageLoader
 import kotlinx.coroutines.delay
@@ -167,7 +168,7 @@ private val mangaPresetNames = setOf("Doujinshi", "Manga", "Artist CG")
 private val mangaPresetExcludeMask = categories
     .filter { it.name !in mangaPresetNames }
     .fold(0) { acc, c -> acc or c.mask }
-private val allCategoryBits = categories.fold(0) { acc, c -> acc or c.mask }
+internal val allCategoryBits = categories.fold(0) { acc, c -> acc or c.mask }
 
 private fun extractLanguageToken(query: String): String? {
     val raw = langTokenRegex.find(query)?.value?.substringAfter(':')?.trim('"')?.lowercase()
@@ -201,6 +202,7 @@ fun BrowseScreen(
     val extra = LocalEhColors.current
     val density = LocalDensity.current
 
+    val draft = rememberSaveable(state.request.query) { mutableStateOf(state.request.query) }
     var filters by rememberSaveable { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val backdrop = rememberPagerBackdrop(prefs.continuousScroll)
@@ -373,7 +375,6 @@ fun BrowseScreen(
                     .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                val draft = rememberSaveable(state.request.query) { mutableStateOf(state.request.query) }
                 val leading: @Composable () -> Unit = {
                     if (jumpHistory.isNotEmpty()) {
                         CircleActionButton(
@@ -570,14 +571,50 @@ fun BrowseScreen(
     if (filters) {
         BrowseFilterSheet(
             initialMask = state.request.exclude,
-            initialQuery = state.request.query,
+            initialQuery = draft.value.takeUnless { galleryAddress(it) != null } ?: state.request.query,
             switchesToLatest = !supportsFilter(state.request.channel),
             onDismiss = { filters = false },
             onApply = { mask, updatedQuery ->
                 filters = false
+                draft.value = updatedQuery
                 vm.filter(mask, updatedQuery)
             }
         )
+    }
+}
+
+@Composable
+private fun SavedSearchActions(current: SavedSearch, onApply: (Int, String) -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("saved_searches", android.content.Context.MODE_PRIVATE) }
+    var saved by remember(prefs) {
+        mutableStateOf(prefs.getStringSet("items", null).orEmpty().mapNotNull(SavedSearch::decode).sortedBy { it.title })
+    }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    fun update(next: List<SavedSearch>) {
+        prefs.edit { putStringSet("items", next.map { it.encoded }.toSet()) }
+        saved = next
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        TextButton(onClick = { expanded = !expanded }, enabled = saved.isNotEmpty()) {
+            Text("常用搜索（" + saved.size + "）")
+            if (saved.isNotEmpty()) Icon(
+                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = if (expanded) "收起" else "展开"
+            )
+        }
+        TextButton(
+            enabled = current.valid && current !in saved,
+            onClick = { update(listOf(current) + saved) }
+        ) { Text(if (current in saved) "已保存" else "保存当前搜索") }
+    }
+    if (expanded) for (item in saved) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { onApply(item.mask, item.query) }, modifier = Modifier.weight(1f)) {
+                Text(item.title, modifier = Modifier.fillMaxWidth())
+            }
+            GlyphButton(Icons.Outlined.DeleteOutline, "删除 " + item.title, { update(saved - item) })
+        }
     }
 }
 
@@ -596,6 +633,11 @@ private fun BrowseFilterSheet(
 
     var mask by rememberSaveable(initialMask) { mutableIntStateOf(initialMask) }
     var lang by rememberSaveable(initialQuery) { mutableStateOf(extractLanguageToken(initialQuery)) }
+
+    val current = SavedSearch(
+        (if (lang == extractLanguageToken(initialQuery)) initialQuery else applyLanguageToken(initialQuery, lang)).trim(),
+        mask
+    )
 
     AppBottomSheet(onDismiss = onDismiss) {
         Column(
@@ -632,6 +674,8 @@ private fun BrowseFilterSheet(
                     color = colors.primary
                 )
             }
+
+            SavedSearchActions(current, onApply)
 
             // Quick language segmented picker
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -721,7 +765,7 @@ private fun BrowseFilterSheet(
             }
 
             Button(
-                onClick = { onApply(mask, applyLanguageToken(initialQuery, lang)) },
+                onClick = { onApply(current.mask, current.query) },
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
@@ -1284,7 +1328,9 @@ private fun GalleryCell(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (gallery.categoryLabel.isNotBlank()) {
+            if (gallery.highlights.isNotEmpty()) {
+                GalleryHighlights(gallery)
+            } else if (gallery.categoryLabel.isNotBlank()) {
                 CategoryDot(categoryColor(gallery.category), 6.5.dp)
             }
             if (metaLeft.isNotBlank()) {

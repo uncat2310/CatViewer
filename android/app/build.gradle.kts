@@ -6,12 +6,13 @@ plugins {
 android {
     namespace = "org.ehviewer.mobile"
     compileSdk = 36
+    sourceSets["main"].assets.srcDir("../../shared/tags")
     defaultConfig {
         applicationId = "org.ehviewer.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "3.0.0"
+        versionCode = 24
+        versionName = "3.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

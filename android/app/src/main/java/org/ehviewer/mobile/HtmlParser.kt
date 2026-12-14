@@ -44,7 +44,7 @@ object HtmlParser {
         // Parse each repeated selector once per document, never sharing evaluator state across requests.
         val anchors = QueryParser.parse("a[href]")
         val titles = QueryParser.parse(".glink")
-        val tags = QueryParser.parse(".gt, .gtl")
+        val tags = QueryParser.parse(".gt, .gtl, .gtw")
         val images = QueryParser.parse("img")
         val categories = QueryParser.parse(".cn, .cs")
         val ratings = QueryParser.parse(".ir")
@@ -55,7 +55,8 @@ object HtmlParser {
             } ?: return@mapNotNull null
             val title = item.selectFirst(titles)?.text().orEmpty().ifBlank { anchor.first.text() }
             if (title.isBlank()) return@mapNotNull null
-            val language = item.select(tags).firstNotNullOfOrNull { tag ->
+            val nodes = item.select(tags)
+            val language = nodes.firstNotNullOfOrNull { tag ->
                 tag.attr("title").ifBlank(tag::text)
                     .takeIf { it.startsWith("language:") && it !in ignoredLanguageTags }
             }?.substringAfter(':').orEmpty()
@@ -66,6 +67,7 @@ object HtmlParser {
                 category = item.selectFirst(categories)?.text().orEmpty(),
                 pages = pages(item.text()),
                 language = language,
+                highlights = nodes.mapNotNull { TagTools.color(it.attr("style")) }.distinct().take(4),
                 rating = rating(item.selectFirst(ratings)?.attr("style").orEmpty()),
                 posted = item.selectFirst(posted)?.text().orEmpty(),
                 id = anchor.second.pathSegments[1]
@@ -118,8 +120,16 @@ object HtmlParser {
         val cover = doc.select("#gd1 [style]").firstNotNullOfOrNull {
             cssImage.find(it.attr("style"))?.groupValues?.get(1)?.let { value -> safeImage(base, value) }
         } ?: doc.selectFirst("#gd1 img")?.let { imageUrl(base, it) }.orEmpty()
+        val tagColors = mutableMapOf<String, Int>()
         val tags = doc.select("#taglist tr").associate { row ->
-            row.selectedText(".tc").trimEnd(':') to row.select("td:nth-child(2) a").map(Element::text)
+            val namespace = row.selectedText(".tc").trimEnd(':')
+            namespace to row.select("td:nth-child(2) a").map { node ->
+                val raw = node.text()
+                val color = TagTools.color(node.parent()?.attr("style").orEmpty())
+                    ?: TagTools.color(node.attr("style"))
+                if (color != null) tagColors[TagTools.key(namespace, raw)] = color
+                raw
+            }
         }.filterValues(List<String>::isNotEmpty)
         val archivePath = archivePathRx.find(html)?.groupValues?.get(1)?.replace("&amp;", "&")
         val rawFav = doc.selectedText("#favcount").trim()
@@ -162,6 +172,7 @@ object HtmlParser {
             },
             ratingCount = doc.selectedText("#rating_count").trim(),
             tags = tags,
+            tagColors = tagColors,
             previews = previews,
             comments = comments,
             archive = archivePath?.let(base::resolve)?.takeIf { it.isSite() && it.host == base.host }

@@ -9,6 +9,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HtmlParserTest {
+    @Test fun savedSearchPreservesExactQueryAndCategories() {
+        val item = SavedSearch("language:\"japanese$\" artist:one", 2)
+        assertEquals(item, SavedSearch.decode(item.encoded))
+        assertTrue(SavedSearch("", 2).valid)
+        assertTrue(item.title.contains(" · 排除"))
+        assertTrue(SavedSearch("", allCategoryBits xor 2).title.startsWith("仅看"))
+        assertNull(SavedSearch.decode("0: "))
+        assertNull(SavedSearch.decode("bad"))
+        assertNull(SavedSearch.decode("-1:book"))
+    }
+
     @org.junit.Test fun thumbnailRefererIsScopedToTheImageHost() {
         org.junit.Assert.assertEquals("https://exhentai.org/", thumbnailOrigin("https://s.exhentai.org/a".toHttpUrl()))
         org.junit.Assert.assertEquals("https://e-hentai.org/", thumbnailOrigin("https://ehgt.org/a".toHttpUrl()))
@@ -46,7 +57,8 @@ class HtmlParserTest {
             <table class="itg"><tr><td><div class="cn">Manga</div></td>
             <td><a href="/g/1234/aa001122bb/"><div class="glink">海边的邮局 &amp; 海图</div></a>
             <div class="glthumb"><img data-src="https://thumbs.ehgt.org/samples/cover.jpg"></div>
-            <div class="gt" title="language:japanese"></div><div>24 pages</div></td></tr></table>
+            <div class="gtw" title="artist:example" style="background-color:#7F0000"></div>
+              <div class="gt" title="language:japanese"></div><div>24 pages</div></td></tr></table>
             <a id="dnext" href="/?next=1234-0&amp;f_search=sea">Next</a>
             <a id="dprev" href="https://example.com/">Previous</a>
         """.trimIndent()
@@ -55,6 +67,7 @@ class HtmlParserTest {
         assertEquals("海边的邮局 & 海图", book.title)
         assertEquals("漫画", book.categoryLabel)
         assertEquals("japanese", book.language)
+        assertEquals(listOf(0x7F0000), book.highlights)
         assertEquals(24, book.pages)
         assertEquals("1234-0", data.next?.queryParameter("next"))
         assertNull(data.previous)
@@ -77,12 +90,15 @@ class HtmlParserTest {
             <div id="gdt"><a href="/s/a0b1c2d3e4/1234-27"><div
                 style="width:100px;height:130px;background:url(https://ehgt.org/sheets/one.jpg) -200px -130px"></div></a>
                 <a href="/s/a0b1c2d3e4/2345-2">ignore</a></div>
-            <table id="taglist"><tr><td class="tc">language:</td><td><a>japanese</a></td></tr></table>
+            <table id="taglist"><tr><td class="tc">language:</td><td><div style="background:radial-gradient(#19a,#333)"><a>japanese</a></div></td></tr></table>
         """.trimIndent())
         assertEquals(36, data.gallery.pages)
         assertEquals("Japanese", data.gallery.language)
         assertEquals("海辺の郵便局", data.originalTitle)
         assertEquals(listOf("japanese"), data.tags["language"])
+        assertEquals(0x1199AA, data.tagColors["language:japanese"])
+        assertNull(TagTools.color("color:#abcxyz"))
+        assertEquals("artist:my name", TagTools.key("artist", "My_Name"))
         assertEquals(Sprite(200, 130, 100, 130), data.previews.getValue(27).sprite)
         assertFalse(data.previews.containsKey(2))
     }

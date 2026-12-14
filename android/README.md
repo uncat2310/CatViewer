@@ -1,14 +1,14 @@
 # CatViewer for Android
 
-**[下载 v3.0.0 APK](https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-Android_3.0.0.apk)** · [全部平台](../README.md#下载与安装) · [English](#english)
+**[下载 v3.1.0 APK](https://github.com/uncat2310/CatViewer/releases/download/v3.1.0/CatViewer-Android_3.1.0.apk)** · [全部平台](../README.md#下载与安装) · [English](#english)
 
 ## 安装和更新
 
-1. 在 Android 8.0 及以上的手机或平板上下载 `CatViewer-Android_3.0.0.apk`。
-2. 打开下载完成的 APK，核对应用名称和[发布来源](https://github.com/uncat2310/CatViewer/releases/tag/v3.0.0)，按系统提示安装。
+1. 在 Android 8.0 及以上的手机或平板上下载 `CatViewer-Android_3.1.0.apk`。
+2. 打开下载完成的 APK，核对应用名称和[发布来源](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.0)，按系统提示安装。
 3. 已安装的用户可在「设置 → 软件更新」检查版本。下载完成后，由系统安装器提示确认。
 
-v3.0.0 沿用 v2.1.16 的签名证书。若系统提示签名冲突，请先确认原版本来源。卸载可能删除本地书库和下载记录。
+v3.1.0 沿用 v2.1.16 的签名证书。若系统提示签名冲突，请先确认原版本来源。卸载可能删除本地书库和下载记录。
 
 ## 阅读和下载
 
@@ -37,6 +37,6 @@ macOS / Linux 在 `android/` 下将 `.\gradlew.bat` 换成 `sh ./gradlew`。Rele
 
 ## English
 
-[Download the Android APK](https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-Android_3.0.0.apk) for Android 8.0 or later. Open it on your device and confirm installation. Use **Settings → Software Update** to check for updates. The Kotlin and Jetpack Compose app supports volume-key page turns, background downloads, local and cloud favorites, and CBZ/ZIP export.
+[Download the Android APK](https://github.com/uncat2310/CatViewer/releases/download/v3.1.0/CatViewer-Android_3.1.0.apk) for Android 8.0 or later. Open it on your device and confirm installation. Use **Settings → Software Update** to check for updates. The Kotlin and Jetpack Compose app supports volume-key page turns, background downloads, local and cloud favorites, and CBZ/ZIP export.
 
 Build with JDK 17 and Android SDK 36 using the [Gradle tasks above](#构建和测试). Sign your own release APK before installing it. [GPL-3.0-only](https://www.gnu.org/licenses/gpl-3.0.html)

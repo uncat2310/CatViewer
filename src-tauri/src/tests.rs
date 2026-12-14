@@ -185,6 +185,7 @@ fn parses_catalog_and_detail_with_grouped_tags() {
             </td>
             <td class="gl3c glname">
               <a href="https://e-hentai.org/g/1001/abcdef1234/"><div class="glink">Sample Title</div></a>
+              <div class="gtw" title="artist:example" style="background-color:#7F0000"></div>
               <div class="gt" title="language:chinese">chinese</div>
             </td>
             <td class="gl4c glhide"><div><a>AuthorA</a></div><div>32 pages</div></td>
@@ -202,6 +203,7 @@ fn parses_catalog_and_detail_with_grouped_tags() {
     let cat = parse_catalog(&base, html).unwrap();
     assert_eq!(cat.galleries.len(), 1);
     assert_eq!(cat.galleries[0].gid, 1001);
+    assert_eq!(cat.galleries[0].highlights, [0x7f0000]);
     assert_eq!(cat.galleries[0].pages, 32);
     assert_eq!(cat.galleries[0].language, "chinese");
     assert!(cat.next.is_some());
@@ -218,7 +220,7 @@ fn parses_catalog_and_detail_with_grouped_tags() {
         <div id="gdc"><div class="cn">Doujinshi</div></div>
         <div id="gdn">AuthorA</div>
         <div id="gdd"><table><tr><td>Length:</td><td>32 pages</td></tr><tr><td>Language:</td><td>Chinese</td></tr></table></div>
-        <div id="taglist"><table><tr><td class="tc">artist:</td><td><a>sensei</a></td></tr></table></div>
+        <div id="taglist"><table><tr><td class="tc">artist:</td><td><div style="background:radial-gradient(#19a, #333)"><a>sensei</a></div></td></tr></table></div>
         <div id="gdt">
             <a href="https://e-hentai.org/s/aa11bb22/1001-1"><div style="width:100px;height:144px;background:transparent url(https://ehgt.org/m/1.jpg) 0px 0px no-repeat"></div></a>
             <a href="https://e-hentai.org/s/cc33dd44/1001-2"><div style="width:100px;height:144px;background:transparent url(https://ehgt.org/m/1.jpg) -100px 0px no-repeat"></div></a>
@@ -229,6 +231,10 @@ fn parses_catalog_and_detail_with_grouped_tags() {
     assert_eq!(detail.total, 32);
     assert_eq!(detail.tag_groups.len(), 1);
     assert_eq!(detail.tag_groups[0].label, "作者");
+    assert_eq!(detail.tag_groups[0].colors["sensei"], 0x1199aa);
+    let other = parse_detail(&detail_base, &detail_html.replace("artist:", "language:").replace("sensei", "japanese"), 0).unwrap();
+    assert_eq!(other.tag_groups[0].translations["japanese"], "日语");
+    assert_eq!(other.tag_groups[0].tags, ["japanese"]);
     assert_eq!(detail.previews.len(), 2);
     assert_eq!(detail.previews[&2].sprite_x, Some(-100));
     assert_eq!(detect_image_mime(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
@@ -283,6 +289,7 @@ fn library_history_removal_preserves_favorites() {
         uploader: String::new(),
         language: String::new(),
         tags: vec![],
+        highlights: vec![],
     };
 
     let g1 = make_gallery(101);

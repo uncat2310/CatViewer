@@ -5,6 +5,8 @@
 	objectVersion = 56;
 	objects = {
 /* Begin PBXBuildFile section */
+		B91972A492ADDBCAFED00002 = {isa = PBXBuildFile; fileRef = A91972A492ADDBCAFED00002; };
+		B91972A492ADDBCAFED00001 = {isa = PBXBuildFile; fileRef = A91972A492ADDBCAFED00001; };
 		812355380E3B49B8A699E9C1 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D704E9B6899CF3CF0B7679F /* AppState.swift */; };
 		949BD3126021AFD731E884F7 /* CatViewerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FB6CB354DCF2B9C8CDAA366 /* CatViewerApp.swift */; };
 		C5250C2EFD2385E209C00BBC /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8DE1829A0EF7501A2DB66FD /* RootView.swift */; };
@@ -46,6 +48,8 @@
 		};
 /* End PBXContainerItemProxy section */
 /* Begin PBXFileReference section */
+		A91972A492ADDBCAFED00002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../ios/CatViewer/Models/TagTools.swift"; sourceTree = SOURCE_ROOT; };
+		A91972A492ADDBCAFED00001 = {isa = PBXFileReference; lastKnownFileType = text.json; path = "../shared/tags/TagTranslations.json"; sourceTree = SOURCE_ROOT; };
 		7C9E62AA8DFA81B71B3DC587 /* CatViewer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CatViewer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		876424D947857BB25DB9BD76 /* CatViewerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CatViewerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		0D704E9B6899CF3CF0B7679F /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppState.swift; path = "CatViewer/App/AppState.swift"; sourceTree = SOURCE_ROOT; };
@@ -134,7 +138,9 @@
 				3EEFB940BC635861F2D74F77 /* SettingsView.swift */,
 				9752FDAB4BB499960E3725EF /* WebLoginView.swift */,
 				FCE5B62BCE2840E2D75296AB /* Models.swift */,
+				A91972A492ADDBCAFED00002,
 				0E57C17DD2B4E9C8B47CCB4F /* Assets.xcassets */,
+				A91972A492ADDBCAFED00001,
 				07F3F4CBA10D9FE5A7CB6E01 /* Info.plist */,
 			);
 			name = CatViewer;
@@ -216,6 +222,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C9F8C6DBC08687741AF8373F /* Assets.xcassets in Resources */,
+				B91972A492ADDBCAFED00001,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -254,6 +261,7 @@
 				CC8019B4B14E6BCE77985276 /* SettingsView.swift in Sources */,
 				51B875C0E70C45C7146ECE97 /* WebLoginView.swift in Sources */,
 				ED41729016B6A9A53F3EFB89 /* Models.swift in Sources */,
+				B91972A492ADDBCAFED00002,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -279,10 +287,10 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 30000;
+				CURRENT_PROJECT_VERSION = 30100;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.1.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -299,10 +307,10 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 30000;
+				CURRENT_PROJECT_VERSION = 30100;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 3.0.0;
+				MARKETING_VERSION = 3.1.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";

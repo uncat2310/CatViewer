@@ -58,15 +58,18 @@ enum HTMLParser {
             guard !title.isEmpty else { continue }
 
             var language = ""
-            _ = item.first { node in
-                guard node.hasClass("gt") || node.hasClass("gtl") else { return false }
+            var highlights: [UInt32] = []
+            let nodes = item.all { $0.hasClass("gt") || $0.hasClass("gtl") || $0.hasClass("gtw") }
+            for node in nodes {
+                if highlights.count < 4, let rgb = TagTools.color(node.attr("style")), !highlights.contains(rgb) {
+                    highlights.append(rgb)
+                }
+                guard language.isEmpty else { continue }
                 let t = node.attr("title")
                 let candidate = t.isEmpty ? node.text : t
                 if candidate.hasPrefix("language:") && candidate != "language:translated" && candidate != "language:rewrite" {
                     language = String(candidate.dropFirst("language:".count))
-                    return true
                 }
-                return false
             }
 
             let cover = extractItemCover(item: item, base: base)
@@ -75,7 +78,7 @@ enum HTMLParser {
             let rating = parseRating(item.first(class: "ir")?.attr("style") ?? "")
             let posted = item.first { $0.id.hasPrefix("posted_") }?.text ?? ""
 
-            let gallery = Gallery(
+            var gallery = Gallery(
                 link: normalizedURL,
                 title: title,
                 cover: cover,
@@ -85,6 +88,7 @@ enum HTMLParser {
                 rating: rating,
                 posted: posted
             )
+            if !highlights.isEmpty { gallery.highlights = highlights }
             if seenKeys.insert(gallery.key).inserted {
                 galleries.append(gallery)
             }
@@ -231,7 +235,14 @@ enum HTMLParser {
                 let tagNodes = cells.count >= 2 ? cells[1].all(tag: "a") : row.all(tag: "a")
                 let values = tagNodes.map(\.text).filter { !$0.isEmpty }
                 if !values.isEmpty {
-                    tagGroups.append(TagGroup(namespace: ns, tags: values))
+                    var group = TagGroup(namespace: ns, tags: values)
+                    for node in tagNodes {
+                        let tag = node.text
+                        group.translations[tag] = TagTools.translation(ns, tag)
+                        group.colors[tag] = TagTools.color(node.parent?.attr("style") ?? "")
+                            ?? TagTools.color(node.attr("style"))
+                    }
+                    tagGroups.append(group)
                 }
             }
         }

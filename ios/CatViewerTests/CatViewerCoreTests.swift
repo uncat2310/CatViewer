@@ -2,6 +2,28 @@ import XCTest
 @testable import CatViewer
 
 final class CatViewerCoreTests: XCTestCase {
+    func testTagDisplayAndSavedQueries() throws {
+        let base = try XCTUnwrap(URL(string: "https://e-hentai.org/g/1234/abcdef0123/"))
+        let html = """
+            <h1 id="gn">Example</h1><div id="gdd"><table><tr><td>Length:</td><td>36 pages</td></tr></table></div>
+            <table id="taglist"><tr><td class="tc">language:</td><td>
+            <div style="background:radial-gradient(#19a, #333)"><a>japanese</a></div>
+            <a style="color:#abcxyz">unknown</a></td></tr></table>
+            """
+        let group = try XCTUnwrap(HTMLParser.detail(base: base, html: html).tags.first)
+        XCTAssertEqual(group.translations["japanese"], "日语")
+        XCTAssertNil(group.translations["unknown"])
+        XCTAssertEqual(group.colors, ["japanese": 0x1199aa])
+        let query = group.query(for: "japanese")
+        XCTAssertEqual(query, #"language:"japanese$""#)
+        let item = SavedSearch(query, 2)
+        XCTAssertEqual(SavedSearch.read(try JSONEncoder().encode([item, SavedSearch(" ", 0)])), [item])
+        XCTAssertTrue(SavedSearch.read(Data("bad".utf8)).isEmpty)
+        XCTAssertTrue(SavedSearch("", 2).valid)
+        XCTAssertTrue(item.title.hasPrefix(query + " · 排除"))
+        XCTAssertTrue(SavedSearch("", GalleryCategory.allMask ^ 2).title.hasPrefix("仅看"))
+    }
+
     func testArchiveCallbacksBelongToOneAttemptAndPhase() throws {
         var item = ArchiveDownloadItem(
             id: "site_1_org", galleryKey: "site_1", galleryTitle: "Sample", optionType: "org",
@@ -212,6 +234,7 @@ final class CatViewerCoreTests: XCTestCase {
               <a href="https://e-hentai.org/g/1001/abcdef0123/">
                 <div class="glink">[Artist] Sample Book &amp; More</div>
               </a>
+              <div class="gtw" title="artist:example" style="background-color:#7F0000"></div>
               <div class="gt" title="language:chinese">chinese</div>
             </td>
             <td class="gl4c"><div>64 pages</div></td>
@@ -227,6 +250,7 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(g.title, "[Artist] Sample Book & More")
         XCTAssertEqual(g.categoryLabel, "漫画")
         XCTAssertEqual(g.languageLabel, "中文")
+        XCTAssertEqual(g.highlights, [0x7F0000])
         XCTAssertEqual(g.pages, 64)
         XCTAssertEqual(g.rating, "4.0")
         XCTAssertEqual(catalog.next?.absoluteString, "https://e-hentai.org/?next=1001")

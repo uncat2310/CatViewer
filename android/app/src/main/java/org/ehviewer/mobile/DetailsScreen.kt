@@ -34,20 +34,20 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.NavigateBefore
 import androidx.compose.material.icons.automirrored.outlined.NavigateNext
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
@@ -66,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -73,6 +74,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -83,6 +86,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 
@@ -390,6 +395,9 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
 
                     if (latest != null) {
                         if (latest.tags.isNotEmpty()) {
+                            val names by produceState(emptyMap<String, String>(), latest.tags) {
+                                value = withContext(Dispatchers.IO) { TagTools.translations(context, latest.tags) }
+                            }
                             InsetGroup(title = "标签") {
                                 Column(
                                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -415,16 +423,22 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 values.forEach { tag ->
+                                                    val key = TagTools.key(namespace, tag)
+                                                    val paint = latest.tagColors[key]?.let { Color(it or (0xFF shl 24)) }
                                                     Surface(
                                                         onClick = {
                                                             vm.searchFromDetail(if (namespace.isBlank()) tag else "$namespace:\"$tag$\"")
                                                         },
                                                         shape = RoundedCornerShape(8.dp),
-                                                        color = colors.surfaceContainer,
-                                                        contentColor = colors.onSurface
+                                                        color = paint ?: colors.surfaceContainer,
+                                                        contentColor = when {
+                                                            paint == null -> colors.onSurface
+                                                            paint.luminance() > 0.179f -> Color.Black
+                                                            else -> Color.White
+                                                        }
                                                     ) {
                                                         Text(
-                                                            tag,
+                                                            names[key] ?: tag,
                                                             style = MaterialTheme.typography.labelMedium,
                                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                                         )

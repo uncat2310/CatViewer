@@ -722,6 +722,7 @@ struct CatalogView: View {
             TableColumn("画廊") { g in
                 HStack {
                     Cover(gallery: g, pixels: 128).frame(width: 38, height: 50)
+                    GalleryHighlights(gallery: g)
                     Text(g.title).lineLimit(2)
                 }.padding(.vertical, 4)
             }
@@ -1142,7 +1143,10 @@ private struct GalleryTile: View {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary).accessibilityLabel("已下载")
                 }
             }
-            Text(metadata(gallery)).lineLimit(1).font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                GalleryHighlights(gallery: gallery)
+                Text(metadata(gallery)).lineLimit(1).font(.callout).foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())

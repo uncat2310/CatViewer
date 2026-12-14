@@ -24,6 +24,8 @@ pub struct Gallery {
     pub uploader: String,
     pub language: String,
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -90,6 +92,10 @@ pub struct TagGroup {
     pub namespace: String,
     pub label: String,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub colors: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub translations: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -318,6 +324,26 @@ macro_rules! re {
     }};
 }
 
+fn tag_color(element: ElementRef) -> Option<u32> {
+    let style = element.attr("style")?;
+    let hex = re!(r"(?i)(?:^|;)\s*(?:background(?:-color|-image)?|color|border-color)\s*:\s*(?:(?:radial|linear)-gradient\([^#;]*?)?#([a-f0-9]{6}|[a-f0-9]{3})\b")
+        .captures(style)?.get(1)?.as_str();
+    if hex.len() == 3 {
+        let expanded: String = hex.chars().flat_map(|c| [c, c]).collect();
+        return u32::from_str_radix(&expanded, 16).ok();
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+fn translated_tag(namespace: &str, tag: &str) -> Option<String> {
+    static NAMES: LazyLock<std::collections::HashMap<String, String>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../shared/tags/TagTranslations.json"))
+            .expect("bundled tag dictionary")
+    });
+    let key = format!("{namespace}:{}", tag.trim().replace('_', " ")).to_lowercase();
+    NAMES.get(&key).cloned()
+}
+
 fn clean_text(element: ElementRef) -> String {
     let mut text = String::new();
     for word in element.text().flat_map(str::split_whitespace) {
@@ -486,7 +512,13 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
 
         let mut tags = Vec::new();
         let mut language = String::new();
-        for tag_el in card.select(sel!(".gt, .gtl")) {
+        let mut highlights = Vec::new();
+        for tag_el in card.select(sel!(".gt, .gtl, .gtw")) {
+            if highlights.len() < 4 && let Some(rgb) = tag_color(tag_el)
+                && !highlights.contains(&rgb)
+            {
+                highlights.push(rgb);
+            }
             let full = tag_el
                 .attr("title")
                 .map(|s| s.trim().to_string())
@@ -501,7 +533,7 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             if tags.len() < 12 {
                 tags.push(full);
             }
-            if tags.len() == 12 && !language.is_empty() {
+            if tags.len() == 12 && !language.is_empty() && highlights.len() == 4 {
                 break;
             }
         }
@@ -519,6 +551,7 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
             uploader,
             language,
             tags,
+            highlights,
         });
     }
 
@@ -949,9 +982,22 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
             .map(clean_text)
             .unwrap_or_default();
         let ns = ns_raw.trim_end_matches(':').to_string();
+        let mut colors = BTreeMap::new();
+        let mut translations = BTreeMap::new();
         let tags: Vec<String> = row
             .select(sel!("td:nth-child(2) a"))
-            .map(clean_text)
+            .map(|node| {
+                let raw = clean_text(node);
+                if let Some(rgb) = node.parent().and_then(ElementRef::wrap).and_then(tag_color)
+                    .or_else(|| tag_color(node))
+                {
+                    colors.insert(raw.clone(), rgb);
+                }
+                if let Some(name) = translated_tag(&ns, &raw) {
+                    translations.insert(raw.clone(), name);
+                }
+                raw
+            })
             .filter(|s| !s.is_empty())
             .collect();
         if !tags.is_empty() {
@@ -968,6 +1014,8 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
                 label: namespace_label(&ns).to_string(),
                 namespace: ns,
                 tags,
+                colors,
+                translations,
             });
         }
     }
@@ -1038,6 +1086,7 @@ pub fn parse_detail(base: &Url, source: &str, overview_page: usize) -> Result<De
             uploader,
             language,
             tags: flat_tags,
+            highlights: Vec::new(),
         },
         original_title: text(root, sel!("#gj")),
         file_size,

@@ -24,6 +24,17 @@ struct FilterSheet: View {
         _selectedLanguage = State(initialValue: extractLanguageToken(from: initialQuery))
     }
 
+    private var current: SavedSearch {
+        let query = selectedLanguage == extractLanguageToken(from: initialQuery)
+            ? initialQuery : applyLanguageToken(to: initialQuery, language: selectedLanguage)
+        return SavedSearch(query, excludeMask)
+    }
+
+    private func apply(_ item: SavedSearch) {
+        onApply(item.exclude, item.query)
+        dismiss()
+    }
+
     private var includedCount: Int {
         GalleryCategory.all.filter { (excludeMask & $0.mask) == 0 }.count
     }
@@ -32,6 +43,7 @@ struct FilterSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    SavedSearchMenu(current: current, apply: apply)
                     Picker("语言", selection: $selectedLanguage) {
                         ForEach(QuickLanguage.all) { language in
                             Text(language.label).tag(language.token)
@@ -89,8 +101,7 @@ struct FilterSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用") {
-                        onApply(excludeMask, applyLanguageToken(to: initialQuery, language: selectedLanguage))
-                        dismiss()
+                        apply(current)
                     }
                 }
             }

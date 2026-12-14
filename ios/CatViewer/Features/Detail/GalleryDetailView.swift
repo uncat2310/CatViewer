@@ -361,15 +361,10 @@ struct GalleryDetailView: View {
                         FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                             ForEach(group.tags, id: \.self) { tag in
                                 Button {
-                                    let query = group.namespace.isEmpty ? tag : "\(group.namespace):\"\(tag)$\""
-                                    appState.openTagSearch(query)
+                                    appState.openTagSearch(group.query(for: tag))
                                 } label: {
-                                    Text(tag)
+                                    TagLabel(group: group, tag: tag)
                                         .font(.caption.weight(.medium))
-                                        .foregroundStyle(CatTheme.inkPrimary)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(CatTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                             }

@@ -110,11 +110,9 @@ struct Inspector: View {
                                                 .secondary)
                                             ForEach(group.tags, id: \.self) { tag in
                                                 Button {
-                                                    search(
-                                                        group.namespace.isEmpty ? tag : "\(group.namespace):\"\(tag)$\""
-                                                    )
+                                                    search(group.query(for: tag))
                                                 } label: {
-                                                    Text(tag).frame(
+                                                    TagLabel(group: group, tag: tag).frame(
                                                         maxWidth: .infinity, minHeight: 24, alignment: .leading
                                                     )
                                                     .contentShape(Rectangle())

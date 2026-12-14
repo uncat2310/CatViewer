@@ -1,6 +1,6 @@
-# CatViewer for macOS · 3.0.0
+# CatViewer for macOS · 3.1.0
 
-**[下载 v3.0.0 通用 DMG](https://github.com/uncat2310/CatViewer/releases/download/v3.0.0/CatViewer-macOS-Universal.dmg)** · [全部平台](../README.md#下载与安装) · [界面预览](../README.md#界面预览) · [构建和测试](#构建和测试)
+**[下载 v3.1.0 通用 DMG](https://github.com/uncat2310/CatViewer/releases/download/v3.1.0/CatViewer-macOS-Universal.dmg)** · [全部平台](../README.md#下载与安装) · [界面预览](../README.md#界面预览) · [构建和测试](#构建和测试)
 
 ## 安装和更新
 
@@ -10,7 +10,7 @@
 2. 打开 DMG，把 CatViewer 拖到「应用程序」。手动升级时选择「替换」。
 3. 推出安装磁盘，从「应用程序」打开 CatViewer。按 `⌘O` 可直接打开本地画册。
 
-**首次打开**　Mac 版使用本地签名，未经 Apple 公证。如果系统提示无法验证开发者，请核对[发布来源和 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v3.0.0)。确认文件可信且完整后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果系统提示文件已损坏、包含恶意软件或会损害电脑，请停止安装。
+**首次打开**　Mac 版使用本地签名，未经 Apple 公证。如果系统提示无法验证开发者，请核对[发布来源和 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.0)。确认文件可信且完整后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果系统提示文件已损坏、包含恶意软件或会损害电脑，请停止安装。
 
 **升级旧版**　2.1.24 及更早版本需按上面的步骤手动替换一次。从 2.1.25 开始，在「设置 → 通用」中开启「启动时检查更新」，或从 CatViewer 菜单选择「检查更新」。看到新版本后，先完成手头的操作，再点「安装更新」。应用会下载并验证安装包，退出、原位替换并重新启动。选择「稍后提醒我」可以继续阅读。
 
@@ -75,7 +75,7 @@
 - [Catalog](Sources/Catalog.swift) 与 [GlassControls](Sources/GlassControls.swift) 负责书库和分页。[Reader](Sources/Reader.swift) 与 [LocalBook](Sources/LocalBook.swift) 处理阅读及本地文件。
 - [Downloads](Sources/Downloads.swift) 调度离线任务，[Updates](Sources/Updates.swift) 接入 Sparkle。回归测试位于 [Tests](Tests/)。
 
-保留 `macos/` 与 `ios/` 的相对位置，在 Xcode 26 或更新版本中打开 `macos/CatViewer.xcodeproj`，选择 CatViewer 和 My Mac。也可以在仓库根目录执行以下命令。
+保留 `macos/`、`ios/` 与 `shared/` 的相对位置，在 Xcode 26 或更新版本中打开 `macos/CatViewer.xcodeproj`，选择 CatViewer 和 My Mac。也可以在仓库根目录执行以下命令。
 
 ```sh
 xcodebuild -project macos/CatViewer.xcodeproj -scheme CatViewer \

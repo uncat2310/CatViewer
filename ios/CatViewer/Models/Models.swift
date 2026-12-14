@@ -313,6 +313,7 @@ struct Gallery: Codable, Hashable, Identifiable, Sendable {
     let language: String
     let rating: String
     let posted: String
+    var highlights: [UInt32]?
     let gid: String
     let key: String
 
@@ -528,6 +529,13 @@ struct GalleryComment: Hashable, Identifiable, Sendable {
 struct TagGroup: Hashable, Identifiable, Sendable {
     let namespace: String
     let tags: [String]
+    var translations: [String: String] = [:]
+    var colors: [String: UInt32] = [:]
+
+    func query(for tag: String) -> String {
+        namespace.isEmpty ? tag : "\(namespace):\"\(tag)$\""
+    }
+
     var id: String { namespace }
 }
 

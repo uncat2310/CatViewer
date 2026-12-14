@@ -168,18 +168,25 @@ struct CatalogFilters: View {
             ) {
                 ForEach(QuickLanguage.all) { Text($0.label).tag($0.token) }
             }
+            SavedSearchMenu(current: SavedSearch(request.query, request.exclude)) { item in
+                request.query = item.query
+                request.exclude = item.exclude
+                applySearch()
+            }
             if request.channel != .latest && request.channel != .watched {
                 Text("应用后会切换到「最新」。").foregroundStyle(.secondary)
             }
             HStack {
                 Button("重置") { request.resetFilters() }
                 Spacer()
-                Button("应用") {
-                    if request.channel != .watched { request.channel = .latest }
-                    apply(request)
-                }.keyboardShortcut(.defaultAction)
+                Button("应用", action: applySearch).keyboardShortcut(.defaultAction)
             }
         }.padding(20).frame(width: 304)
+    }
+
+    private func applySearch() {
+        if request.channel != .watched { request.channel = .latest }
+        apply(request)
     }
 }
 

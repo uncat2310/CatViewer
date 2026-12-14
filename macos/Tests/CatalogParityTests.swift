@@ -4,6 +4,28 @@ import XCTest
 @testable import CatViewer
 
 final class CatalogParityTests: XCTestCase {
+    func testTagDisplayAndSavedQueries() throws {
+        let base = try XCTUnwrap(URL(string: "https://e-hentai.org/g/1234/abcdef0123/"))
+        let html = """
+            <h1 id="gn">Example</h1><div id="gdd"><table><tr><td>Length:</td><td>36 pages</td></tr></table></div>
+            <table id="taglist"><tr><td class="tc">language:</td><td>
+            <div style="background:radial-gradient(#19a, #333)"><a>japanese</a></div>
+            <a style="color:#abcxyz">unknown</a></td></tr></table>
+            """
+        let group = try XCTUnwrap(HTMLParser.detail(base: base, html: html).tags.first)
+        XCTAssertEqual(group.translations["japanese"], "日语")
+        XCTAssertNil(group.translations["unknown"])
+        XCTAssertEqual(group.colors, ["japanese": 0x1199aa])
+        let query = group.query(for: "japanese")
+        XCTAssertEqual(query, #"language:"japanese$""#)
+        let item = SavedSearch(query, 2)
+        XCTAssertEqual(SavedSearch.read(try JSONEncoder().encode([item, SavedSearch(" ", 0)])), [item])
+        XCTAssertTrue(SavedSearch.read(Data("bad".utf8)).isEmpty)
+        XCTAssertTrue(SavedSearch("", 2).valid)
+        XCTAssertTrue(item.title.hasPrefix(query + " · 排除"))
+        XCTAssertTrue(SavedSearch("", GalleryCategory.allMask ^ 2).title.hasPrefix("仅看"))
+    }
+
     private let base = CatalogRequest(site: .private, channel: .cloud, folder: 2, sortByPosted: true).url()
 
     private func url(_ page: Int) -> URL {

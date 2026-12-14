@@ -11,6 +11,7 @@ export interface Gallery {
   uploader: string;
   language: string;
   tags: string[];
+  highlights?: number[];
 }
 
 export interface CloudFavFolder {
@@ -61,6 +62,8 @@ export interface TagGroup {
   namespace: string;
   label: string;
   tags: string[];
+  translations?: Record<string, string>;
+  colors?: Record<string, number>;
 }
 
 export interface PreviewItem {

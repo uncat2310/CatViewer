@@ -1,3 +1,4 @@
+import { readSearches, validSearch, tagPaint, type SavedSearch } from './savedSearch';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, pageSrc, thumbSrc } from './api';
@@ -27,7 +28,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '3.1.0';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -1202,6 +1203,46 @@ async function handleSaveReaderPage(url: string, page: number, title: string) {
 }
 
 // ---------- Floating Liquid Glass Category Filter Popover (viewport-aware-dropdowns + natural-interactions) ----------
+const savedSearchKey = 'catalog.savedSearches.v1';
+const allCategoryBits = EH_CATEGORIES.reduce((mask, category) => mask | category.bit, 0);
+let savedSearches: SavedSearch[] = [];
+
+function filterDraft(): SavedSearch {
+  const input = document.querySelector<HTMLInputElement>('#search-input')?.value.trim() ?? query;
+  return { query: /^https?:\/\/(e-hentai|exhentai)\.org\/g\//i.test(input) ? query : input, mask: excludedCatMask() };
+}
+
+function updateSearches(next: SavedSearch[]) {
+  try {
+    localStorage.setItem(savedSearchKey, JSON.stringify(next));
+    savedSearches = next;
+  } catch {
+    showStatus('无法保存常用搜索，请检查本地存储空间。');
+  }
+}
+
+function savedSearchHtml(): string {
+  const current = filterDraft();
+  const exists = savedSearches.some(s => s.query === current.query && s.mask === current.mask);
+  const disabled = exists || !validSearch(current, allCategoryBits);
+  return `<div class="filter-pop-head">
+    <span class="filter-pop-title">常用搜索</span>
+    <button type="button" class="filter-pop-reset" data-filter-action="save" ${disabled ? 'disabled' : ''}>
+      ${exists ? '已保存' : '保存当前搜索'}
+    </button>
+  </div>${savedSearches.length ? `<div class="saved-searches">${savedSearches.map((item, index) => {
+    const excluded = EH_CATEGORIES.filter(c => item.mask & c.bit);
+    const shorter = excluded.length <= EH_CATEGORIES.length / 2;
+    const shown = shorter ? excluded : EH_CATEGORIES.filter(c => !(item.mask & c.bit));
+    const categories = item.mask ? (shorter ? '排除' : '仅看') + shown.map(c => c.label).join('、') : '';
+    const label = esc([item.query, categories].filter(Boolean).join(' · '));
+    return `<div class="saved-search">
+      <button type="button" data-recall="${index}" title="${label}">${label}</button>
+      <button type="button" data-forget="${index}" aria-label="删除 ${label}" title="删除">${icon('close', 14)}</button>
+    </div>`;
+  }).join('')}</div>` : ''}`;
+}
+
 function filterPopoverBodyHtml(): string {
   const excludedCount = excludedCats.size;
   const statusText = excludedCount > 0 ? `已排除 ${excludedCount} 项分类` : '显示全部 10 项分类';
@@ -1216,6 +1257,7 @@ function filterPopoverBodyHtml(): string {
         </button>`,
       ).join('')}
     </div>
+    ${savedSearchHtml()}
     <div class="filter-pop-foot">
       <span class="filter-pop-status">${statusText}</span>
       <button type="button" class="btn prominent compact" data-filter-action="apply">应用筛选</button>
@@ -1331,6 +1373,11 @@ function ensureFilterPopover(): HTMLDivElement {
       const ev = e as ToggleEvent;
       if (ev.newState === 'open') {
         filterOpenMask = excludedCatMask();
+        try {
+          savedSearches = readSearches(localStorage.getItem(savedSearchKey), allCategoryBits);
+        } catch {
+          showStatus('无法读取本地常用搜索。');
+        }
         filterAppliedExplicitly = false;
         pop!.innerHTML = filterPopoverBodyHtml();
         positionFilterPopoverFallback(pop!);
@@ -1357,6 +1404,29 @@ function ensureFilterPopover(): HTMLDivElement {
     pop.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
       if (!btn) return;
+      if (btn.dataset.filterAction === 'save') {
+        const draft = filterDraft();
+        if (validSearch(draft, allCategoryBits) && !savedSearches.some(s => s.query === draft.query && s.mask === draft.mask)) {
+          updateSearches([draft, ...savedSearches]);
+          pop!.innerHTML = filterPopoverBodyHtml();
+        }
+        return;
+      }
+      if (btn.dataset.forget !== undefined) {
+        updateSearches(savedSearches.filter((_, index) => index !== Number(btn.dataset.forget)));
+        pop!.innerHTML = filterPopoverBodyHtml();
+        return;
+      }
+      if (btn.dataset.recall !== undefined) {
+        const item = savedSearches[Number(btn.dataset.recall)];
+        if (!item) return;
+        query = item.query;
+        restoreExcludedCatsFromMask(item.mask);
+        filterAppliedExplicitly = true;
+        pop!.hidePopover();
+        void loadCatalog(null, false, 1);
+        return;
+      }
       if (btn.dataset.filterCat) {
         const bit = Number(btn.dataset.filterCat);
         if (excludedCats.has(bit)) excludedCats.delete(bit);
@@ -1372,6 +1442,7 @@ function ensureFilterPopover(): HTMLDivElement {
         return;
       }
       if (btn.dataset.filterAction === 'apply') {
+        query = filterDraft().query;
         filterAppliedExplicitly = true;
         try {
           pop!.hidePopover();
@@ -1423,7 +1494,10 @@ function renderCardItemsHtml(
         <span class="card-info">
           <span class="card-title" title="${esc(item.title)}">${esc(item.title)}</span>
           <span class="card-sub">
-            <span class="card-cat-dot" style="background:${catColor(item.category)}"></span>
+            ${item.highlights?.length ? item.highlights.map(rgb => {
+              const paint = tagPaint(rgb);
+              return paint ? `<span class="tag-marker" style="background:${paint.background}"></span>` : '';
+            }).join('') : `<span class="card-cat-dot" style="background:${catColor(item.category)}"></span>`}
             <span>${esc(catLabel(item.category))}${item.language ? ` · ${esc(item.language)}` : ''}</span>
             ${item.rating > 0 ? `<span class="card-rating">${icon('star', 11)}<span>${item.rating.toFixed(1)}</span></span>` : ''}
           </span>
@@ -1974,7 +2048,10 @@ function renderDetailView(): string {
               ${group.tags
                 .map((tag) => {
                   const full = group.namespace ? `${group.namespace}:"${tag}$"` : `"${tag}$"`;
-                  return `<button type="button" class="tag-chip" data-search-tag="${esc(full)}">${esc(tag)}</button>`;
+                  const paint = tagPaint(group.colors?.[tag]);
+                  const style = paint ? ` style="background:${paint.background};color:${paint.foreground}"` : '';
+                  const name = group.translations && Object.hasOwn(group.translations, tag) ? group.translations[tag] : tag;
+                  return `<button type="button" class="tag-chip"${style} title="${esc(tag)}" data-search-tag="${esc(full)}">${esc(name)}</button>`;
                 })
                 .join('')}
             </div>
