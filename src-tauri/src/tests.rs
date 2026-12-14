@@ -185,7 +185,7 @@ fn parses_catalog_and_detail_with_grouped_tags() {
             </td>
             <td class="gl3c glname">
               <a href="https://e-hentai.org/g/1001/abcdef1234/"><div class="glink">Sample Title</div></a>
-              <div class="gtw" title="artist:example" style="background-color:#7F0000"></div>
+              <div class="gtw" title="artist:example" style="color:#f1f1f1;border-color:#5f0000;background:radial-gradient(#5f0000,#7F0000) !important"></div>
               <div class="gt" title="language:chinese">chinese</div>
             </td>
             <td class="gl4c glhide"><div><a>AuthorA</a></div><div>32 pages</div></td>
@@ -220,7 +220,7 @@ fn parses_catalog_and_detail_with_grouped_tags() {
         <div id="gdc"><div class="cn">Doujinshi</div></div>
         <div id="gdn">AuthorA</div>
         <div id="gdd"><table><tr><td>Length:</td><td>32 pages</td></tr><tr><td>Language:</td><td>Chinese</td></tr></table></div>
-        <div id="taglist"><table><tr><td class="tc">artist:</td><td><div style="background:radial-gradient(#19a, #333)"><a>sensei</a></div></td></tr></table></div>
+        <div id="taglist"><table><tr><td class="tc">artist:</td><td><div style="color:#fff;border-color:#333;background:radial-gradient(#333, #19a)"><a>sensei</a></div></td></tr></table></div>
         <div id="gdt">
             <a href="https://e-hentai.org/s/aa11bb22/1001-1"><div style="width:100px;height:144px;background:transparent url(https://ehgt.org/m/1.jpg) 0px 0px no-repeat"></div></a>
             <a href="https://e-hentai.org/s/cc33dd44/1001-2"><div style="width:100px;height:144px;background:transparent url(https://ehgt.org/m/1.jpg) -100px 0px no-repeat"></div></a>

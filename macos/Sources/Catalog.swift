@@ -587,6 +587,15 @@ struct CatalogView: View {
             }
             if place != .feed(.cloud) {
                 ToolbarItem {
+                    SavedSearchButton(current: SavedSearch(filterDraft.query, request.exclude)) { saved in
+                        var next = request
+                        if next.channel != .watched { next.channel = .latest }
+                        next.query = saved.query
+                        next.exclude = saved.exclude
+                        select(.feed(next.channel), using: next)
+                    }
+                }
+                ToolbarItem {
                     Button(
                         "筛选",
                         systemImage: request.hasFilters

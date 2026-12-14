@@ -15,8 +15,10 @@ enum TagTools {
     }
 
     private static let paint = try! NSRegularExpression(
-        pattern: #"(?i)(?:^|;)\s*(?:background(?:-color|-image)?|color|border-color)\s*:\s*"#
-            + #"(?:(?:radial|linear)-gradient\([^#;]*?)?#([a-f0-9]{6}|[a-f0-9]{3})\b"#
+        // My Tags writes foreground, darker border and then a gradient ending in the configured color.
+        pattern: #"(?i)(?:^|;)\s*background(?:-color|-image)?\s*:\s*"#
+            + #"(?:(?:radial|linear)-gradient\([^#;]*(?:#[a-f0-9]{3,6}\s*,\s*)?)?"#
+            + #"#([a-f0-9]{6}|[a-f0-9]{3})\b"#
     )
 
     static func color(_ style: String) -> UInt32? {
@@ -121,24 +123,24 @@ struct SavedSearch: Hashable, Codable {
     }
 }
 
-#if os(iOS)
-    struct ScopedBookmark: View {
-        @AppStorage("catalog.savedSearches.v1") private var data = Data()
-        let query: String
+struct SavedSearchButton: View {
+    @State private var showing = false
+    let current: SavedSearch
+    let apply: (SavedSearch) -> Void
 
-        var body: some View {
-            let current = SavedSearch(query, 0)
-            let saved = SavedSearch.read(data)
-            let exists = saved.contains(current)
-            Button(exists ? "移出常用搜索" : "保存当前搜索", systemImage: exists ? "bookmark.fill" : "bookmark") {
-                let next = exists ? saved.filter { $0 != current } : [current] + saved
-                if let encoded = try? JSONEncoder().encode(next) { data = encoded }
+    var body: some View {
+        Button("常用搜索", systemImage: "bookmark") { showing = true }
+            .help("常用搜索")
+            .popover(isPresented: $showing) {
+                SavedSearchPanel(current: current) { item in
+                    showing = false
+                    apply(item)
+                }
             }
-        }
     }
-#endif
+}
 
-struct SavedSearchMenu: View {
+struct SavedSearchPanel: View {
     @AppStorage("catalog.savedSearches.v1") private var data = Data()
     let current: SavedSearch
     let apply: (SavedSearch) -> Void
@@ -146,28 +148,85 @@ struct SavedSearchMenu: View {
     var body: some View {
         let saved = SavedSearch.read(data)
         let exists = saved.contains(current)
-        Menu {
-            Button(exists ? "已保存当前搜索" : "保存当前搜索", systemImage: "bookmark") {
-                store([current] + saved)
-            }.disabled(exists || !current.valid)
-            if !saved.isEmpty {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("常用搜索").font(.headline)
+                Spacer()
+                Button(exists ? "已保存" : "保存当前搜索") {
+                    store([current] + saved)
+                }.disabled(exists || !current.valid)
+            }
+            if saved.isEmpty {
+                Text(current.valid ? current.title : "输入关键词或应用分类筛选后，在这里保存。")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
                 Divider()
-                ForEach(saved, id: \.self) { item in
-                    Button(item.title) { apply(item) }
-                }
-                Divider()
-                Menu("删除已存搜索", systemImage: "trash") {
-                    ForEach(saved, id: \.self) { item in
-                        Button(item.title, role: .destructive) { store(saved.filter { $0 != item }) }
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(saved, id: \.self) { item in
+                            HStack {
+                                Button {
+                                    apply(item)
+                                } label: {
+                                    Text(item.title).multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                Button(role: .destructive) {
+                                    store(saved.filter { $0 != item })
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .frame(width: rowHeight, height: rowHeight)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("删除 \(item.title)")
+                            }
+                        }
                     }
                 }
+                .scrollBounceBehavior(.basedOnSize)
             }
-        } label: {
-            Label("常用搜索", systemImage: exists ? "bookmark.fill" : "bookmark")
         }
+        .padding()
+        #if os(macOS)
+            .frame(width: 350, height: saved.isEmpty ? nil : min(408, 92 + CGFloat(saved.count) * 54))
+        #else
+            .frame(idealWidth: 350, maxHeight: .infinity, alignment: .topLeading)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        #endif
+    }
+
+    private var rowHeight: CGFloat {
+        #if os(macOS)
+            30
+        #else
+            44
+        #endif
     }
 
     private func store(_ next: [SavedSearch]) {
         if let encoded = try? JSONEncoder().encode(next) { data = encoded }
+    }
+}
+
+struct TagSettingsLink: View {
+    var body: some View {
+        Link(destination: URL(string: "https://e-hentai.org/mytags")!) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("标签配色").foregroundStyle(.primary)
+                    Text("在网页 My Tags 启用标签组，选好颜色后保存。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Image(systemName: "arrow.up.right.square").foregroundStyle(.tint)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("在浏览器打开 E-Hentai 的 My Tags")
     }
 }

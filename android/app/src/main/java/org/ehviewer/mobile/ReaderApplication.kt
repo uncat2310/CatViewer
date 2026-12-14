@@ -57,6 +57,15 @@ internal fun effectiveDownloadParallelism(quality: PictureQuality, configured: I
     PictureQuality.Original -> 1
 }
 
+/** Resolve a few upcoming URLs while images stream, without raising the image connection limit. */
+internal class DownloadSlots(quality: PictureQuality, configured: Int) {
+    val limit = effectiveDownloadParallelism(quality, configured)
+    val overlap = quality == PictureQuality.Standard && limit > 1
+    val window = limit + if (overlap) minOf(limit, 4) else 0
+    val metadata = Semaphore(minOf(6, limit))
+    val images = Semaphore(limit)
+}
+
 internal fun isRetryableDownloadError(error: Throwable): Boolean {
     if (error is CancellationException) return false
     val msg = error.message.orEmpty()
@@ -341,18 +350,21 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     }
                 }
 
+                val slots = DownloadSlots(record.quality, app.preferences.state.value.downloadParallelism)
                 suspend fun downloadPageWithRetry(page: Int): Long {
                     val target = app.downloads.page(gallery, page, record.quality)
                     var lastError: Exception? = null
                     repeat(3) { attempt ->
                         currentCoroutineContext().ensureActive()
                         try {
-                            return app.repository.downloadPageTo(gallery, page, record.quality, target)
+                            return app.repository.downloadPageTo(gallery, page, record.quality, target, slots)
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
                             lastError = error
-                            if (!isRetryableDownloadError(error) || attempt >= 2) throw error
+                            if (!isRetryableDownloadError(error) || attempt >= 2 || "频繁" in error.message.orEmpty()) {
+                                throw error
+                            }
                             delay(if (attempt == 0) 600L else 1_500L)
                         }
                     }
@@ -362,13 +374,6 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 emitStatus(0L, force = true)
 
                 val outcome = readerResult {
-                    val parallel = effectiveDownloadParallelism(
-                        record.quality,
-                        app.preferences.state.value.downloadParallelism
-                    )
-                    // Pre-warm gallery overview index once before fanning out workers.
-                    readerResult { app.repository.detail(gallery, 0) }
-
                     suspend fun transfer(page: Int) {
                         currentCoroutineContext().ensureActive()
                         val bytes = downloadPageWithRetry(page)
@@ -377,17 +382,15 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         emitStatus(bytes)
                     }
 
-                    // Prime showKey once; workers share the original list without a second
-                    // unbounded queue or copying thousands of remaining page numbers.
-                    val prime = parallel > 1 && remaining.size > 1
+                    // GalleryRepository serializes cold showKey discovery, not the first image transfer.
+                    val prime = !slots.overlap && slots.limit > 1 && remaining.size > 1
                     if (prime) transfer(remaining.first())
                     val cursor = AtomicInteger(if (prime) 1 else 0)
                     coroutineScope {
-                        repeat(minOf(parallel, remaining.size - cursor.get())) {
+                        repeat(minOf(slots.window, remaining.size - cursor.get())) {
                             launch {
                                 while (true) {
                                     val page = remaining.getOrNull(cursor.getAndIncrement()) ?: break
-                                    if (page % 16 == 0) launch { app.repository.warmPageIndex(gallery, page) }
                                     transfer(page)
                                 }
                             }

@@ -265,12 +265,17 @@ class GalleryRepository(
         quality: PictureQuality,
         session: Session,
         temp: File,
-        reload: Boolean
+        reload: Boolean,
+        slots: DownloadSlots? = null
     ) {
-        val initial = pageAddress(gallery, number)
-        val data = resolveImage(initial, gallery, number, session, reload)
+        suspend fun resolve(): Pair<HttpUrl, ImagePage> {
+            val initial = pageAddress(gallery, number)
+            return initial to resolveImage(initial, gallery, number, session, reload)
+        }
+        val (initial, data) = if (slots == null) resolve() else slots.metadata.withPermit { resolve() }
         try {
-            fetchWithFailover(initial, data, quality, session, temp, reload)
+            suspend fun fetch() = fetchWithFailover(initial, data, quality, session, temp, reload)
+            if (slots == null) fetch() else slots.images.withPermit { fetch() }
         } catch (error: Exception) {
             evictPageMeta(gallery, number, session)
             throw error
@@ -309,11 +314,12 @@ class GalleryRepository(
      * Streams a gallery page directly into the offline target file without double-writing through the read cache.
      * Reuses an existing read-cache file if already downloaded, and returns transferred byte count.
      */
-    suspend fun downloadPageTo(
+    internal suspend fun downloadPageTo(
         gallery: Gallery,
         number: Int,
         quality: PictureQuality,
-        target: File
+        target: File,
+        slots: DownloadSlots
     ): Long = withContext(Dispatchers.IO) {
         if (target.isFile && target.length() > 0L) return@withContext 0L
         val session = sessions.awaitReady()
@@ -326,7 +332,7 @@ class GalleryRepository(
                 if (cached.isFile && cached.length() > 0L) {
                     cached.copyTo(temp, overwrite = true)
                 } else {
-                    fetchPageToTemp(gallery, number, quality, session, temp, reload = false)
+                    fetchPageToTemp(gallery, number, quality, session, temp, reload = false, slots = slots)
                 }
                 bytes = temp.length()
             }
@@ -364,7 +370,7 @@ class GalleryRepository(
                 if (shouldAbortFailover(error) || !hasNextHop) throw error
                 markHostSlow(current.image.host)
                 val nextNl = current.retryKey ?: throw error
-                currentUrl = currentUrl.newBuilder().addQueryParameter("nl", nextNl).build()
+                currentUrl = pageUrl.newBuilder().setQueryParameter("nl", nextNl).build()
                 current = HtmlParser.image(currentUrl, network.html(currentUrl, session = session))
             }
         }
@@ -423,7 +429,7 @@ class GalleryRepository(
                 return resolved
             }
             val failure = data.exceptionOrNull()
-            if (failure?.message?.contains("配额") == true) throw failure
+            if (failure != null && shouldAbortFailover(failure)) throw failure
             if (routes.get(route) == saved) routes.put(route, RouteKey(saved.value, now + 30_000L))
         }
         return readImageHtml(url, session, route).also {
@@ -456,7 +462,7 @@ class GalleryRepository(
                 streamImage(data.original, session, target)
                 return
             } catch (error: java.io.IOException) {
-                if (quality == PictureQuality.Original) throw error
+                if (quality == PictureQuality.Original || shouldAbortFailover(error)) throw error
             }
         } else if (quality == PictureQuality.Original) {
             throw ReaderFailure("站点没有提供可用的原图链接。可在设置更改图片质量。")
@@ -793,7 +799,7 @@ internal fun stripe(key: String, size: Int): Int = (key.hashCode() and Int.MAX_V
 
 internal fun shouldAbortFailover(error: Throwable): Boolean {
     val msg = error.message.orEmpty()
-    return "配额" in msg || "原图链接" in msg
+    return "配额" in msg || "原图链接" in msg || "频繁" in msg || "登录" in msg || "人机验证" in msg
 }
 
 fun imageExtension(bytes: ByteArray): String? = when {

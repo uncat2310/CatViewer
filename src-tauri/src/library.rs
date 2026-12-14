@@ -273,7 +273,7 @@ impl DownloadManager {
             // Pull only the next page per available worker, even for very long galleries.
             let mut queue = (1..=total).filter(|page| !existing_pages.contains(page));
 
-            let workers = cache.download_concurrency();
+            let workers = cache.download_window();
             let gentle_pacing = cache.wants_original();
             let mut join_set: tokio::task::JoinSet<Result<usize, (usize, String)>> =
                 tokio::task::JoinSet::new();
@@ -290,7 +290,7 @@ impl DownloadManager {
                         return Ok(0);
                     }
                     let dl_bin = cache_c.download_page_path(gid, page);
-                    let img = match cache_c.get_page(&url_c, page, false, true).await {
+                    let img = match cache_c.download_page(&url_c, page, false).await {
                         Ok(ok) => ok,
                         Err(first_err) if !flag_c.load(Ordering::SeqCst) => {
                             // Never hammer the server if quota/509 limit is reached
@@ -308,7 +308,7 @@ impl DownloadManager {
                             }
                             // Automatic single retry via alternate H@H node (?nl=)
                             cache_c
-                                .get_page(&url_c, page, true, true)
+                                .download_page(&url_c, page, true)
                                 .await
                                 .map_err(|e| (page, e))?
                         }

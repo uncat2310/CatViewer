@@ -168,11 +168,6 @@ struct CatalogFilters: View {
             ) {
                 ForEach(QuickLanguage.all) { Text($0.label).tag($0.token) }
             }
-            SavedSearchMenu(current: SavedSearch(request.query, request.exclude)) { item in
-                request.query = item.query
-                request.exclude = item.exclude
-                applySearch()
-            }
             if request.channel != .latest && request.channel != .watched {
                 Text("应用后会切换到「最新」。").foregroundStyle(.secondary)
             }

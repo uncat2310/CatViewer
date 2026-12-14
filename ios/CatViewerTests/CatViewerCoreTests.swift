@@ -2,12 +2,25 @@ import XCTest
 @testable import CatViewer
 
 final class CatViewerCoreTests: XCTestCase {
+    @MainActor
+    func testDownloadPipelineHonorsSingleWorkerAndCacheHits() async throws {
+        var results = [Int64]()
+        try await DownloadPipeline.run(
+            missing: IndexSet([2, 7, 20]), quality: .standard, requested: 1,
+            prepare: { page in
+                page == 2 ? .cached(0) : .transfer { Int64(page) }
+            }
+        ) { results.append($0) }
+        XCTAssertEqual(results, [0, 7, 20])
+        XCTAssertEqual(DownloadPipeline.workers(quality: .original, requested: 8), 1)
+    }
+
     func testTagDisplayAndSavedQueries() throws {
         let base = try XCTUnwrap(URL(string: "https://e-hentai.org/g/1234/abcdef0123/"))
         let html = """
             <h1 id="gn">Example</h1><div id="gdd"><table><tr><td>Length:</td><td>36 pages</td></tr></table></div>
             <table id="taglist"><tr><td class="tc">language:</td><td>
-            <div style="background:radial-gradient(#19a, #333)"><a>japanese</a></div>
+            <div style="color:#fff;border-color:#333;background:radial-gradient(#333, #19a)"><a>japanese</a></div>
             <a style="color:#abcxyz">unknown</a></td></tr></table>
             """
         let group = try XCTUnwrap(HTMLParser.detail(base: base, html: html).tags.first)
@@ -234,7 +247,7 @@ final class CatViewerCoreTests: XCTestCase {
               <a href="https://e-hentai.org/g/1001/abcdef0123/">
                 <div class="glink">[Artist] Sample Book &amp; More</div>
               </a>
-              <div class="gtw" title="artist:example" style="background-color:#7F0000"></div>
+              <div class="gtw" title="artist:example" style="color:#f1f1f1;border-color:#5f0000;background:radial-gradient(#5f0000,#7F0000) !important"></div>
               <div class="gt" title="language:chinese">chinese</div>
             </td>
             <td class="gl4c"><div>64 pages</div></td>

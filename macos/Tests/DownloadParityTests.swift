@@ -13,9 +13,13 @@ private actor OfflineDownloadFixture: DownloadSource {
         self.delay = delay
     }
 
-    func downloadPageTo(
+    func prepareDownload(
         gallery: Gallery, number: Int, quality: PictureQuality, target: URL, session: Session, metaMinutes: Int
-    ) async throws -> Int64 {
+    ) async throws -> PreparedDownload {
+        .transfer { try await self.transfer(number, quality, target) }
+    }
+
+    private func transfer(_ number: Int, _ quality: PictureQuality, _ target: URL) async throws -> Int64 {
         requests.append(number)
         qualities.append(quality)
         try await Task.sleep(for: delay)
@@ -36,7 +40,70 @@ private actor OfflineDownloadFixture: DownloadSource {
     }
 }
 
+private actor PipelineProbe {
+    var prepared: [Int] = []
+    var running = 0
+    var peak = 0
+    var preparedAtFirstCompletion: Int?
+
+    func prepare(_ page: Int) async throws -> PreparedDownload {
+        prepared.append(page)
+        if page == 1 { return .cached(0) }
+        try await Task.sleep(for: .milliseconds(2))
+        return .transfer { try await self.fetch(page) }
+    }
+
+    private func fetch(_ page: Int) async throws -> Int64 {
+        running += 1
+        peak = max(peak, running)
+        defer { running -= 1 }
+        try await Task.sleep(for: .milliseconds(35))
+        if preparedAtFirstCompletion == nil { preparedAtFirstCompletion = prepared.count }
+        return Int64(page)
+    }
+}
+
 final class DownloadParityTests: XCTestCase {
+    @MainActor
+    func testBoundedPipelineOverlapsWorkAndResumesSparsePages() async throws {
+        let probe = PipelineProbe()
+        let missing = IndexSet([1, 3, 9, 12, 13, 14, 21, 22, 30])
+        var completed = [Int64]()
+        try await DownloadPipeline.run(
+            missing: missing, quality: .standard, requested: 2,
+            prepare: { try await probe.prepare($0) },
+            completed: { completed.append($0) }
+        )
+        let prepared = await probe.prepared
+        let peak = await probe.peak
+        let started = await probe.preparedAtFirstCompletion
+        XCTAssertEqual(prepared.sorted(), Array(missing))
+        XCTAssertEqual(completed.sorted(), [0, 3, 9, 12, 13, 14, 21, 22, 30])
+        XCTAssertEqual(peak, 2)
+        XCTAssertEqual(started, 5)
+    }
+
+    @MainActor
+    func testCancellationDrainsTransfersAndWaiters() async throws {
+        let probe = PipelineProbe()
+        let task = Task {
+            try await DownloadPipeline.run(
+                missing: IndexSet(integersIn: 2...1000), quality: .standard, requested: 3,
+                prepare: { try await probe.prepare($0) }
+            ) { _ in }
+        }
+        while await probe.running == 0 { try await Task.sleep(for: .milliseconds(1)) }
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("Cancellation ignored")
+        } catch is CancellationError {}
+        let running = await probe.running
+        let prepared = await probe.prepared
+        XCTAssertEqual(running, 0)
+        XCTAssertLessThanOrEqual(prepared.count, 6)
+    }
+
     private var directory: URL!
     private let gallery = Gallery(url: "https://e-hentai.org/g/123/0123456789/", title: "测试", pages: 5)
     private let options = URL(string: "https://e-hentai.org/archiver.php?gid=123&token=0123456789")!
@@ -62,10 +129,10 @@ final class DownloadParityTests: XCTestCase {
 
     @MainActor
     func testConcurrencyLimitsMatchMobile() {
-        XCTAssertEqual(Downloads.workers(quality: .standard, requested: 0), 1)
-        XCTAssertEqual(Downloads.workers(quality: .standard, requested: 99), 8)
-        XCTAssertEqual(Downloads.workers(quality: .preferred, requested: 6), 2)
-        XCTAssertEqual(Downloads.workers(quality: .original, requested: 6), 1)
+        XCTAssertEqual(DownloadPipeline.workers(quality: .standard, requested: 0), 1)
+        XCTAssertEqual(DownloadPipeline.workers(quality: .standard, requested: 99), 8)
+        XCTAssertEqual(DownloadPipeline.workers(quality: .preferred, requested: 6), 2)
+        XCTAssertEqual(DownloadPipeline.workers(quality: .original, requested: 6), 1)
     }
 
     @MainActor

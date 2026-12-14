@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FirstPage
@@ -203,6 +204,7 @@ fun BrowseScreen(
     val density = LocalDensity.current
 
     val draft = rememberSaveable(state.request.query) { mutableStateOf(state.request.query) }
+    var bookmarks by rememberSaveable { mutableStateOf(false) }
     var filters by rememberSaveable { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val backdrop = rememberPagerBackdrop(prefs.continuousScroll)
@@ -424,7 +426,8 @@ fun BrowseScreen(
                         placeholder = "搜索标题、标签或粘贴链接",
                         onSubmit = { vm.search(it) },
                         modifier = layout,
-                        draft = draft
+                        draft = draft,
+                        onSavedSearches = { bookmarks = true }
                     )
                 }
                 val selectChannel: (Channel) -> Unit = { channel ->
@@ -568,6 +571,23 @@ fun BrowseScreen(
         )
     }
 
+    if (bookmarks) {
+        val query = draft.value.trim().takeUnless { galleryAddress(it) != null } ?: state.request.query
+        AppBottomSheet(onDismiss = { bookmarks = false }) {
+            Column(
+                Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SavedSearchActions(SavedSearch(query, state.request.exclude)) { mask, text ->
+                    bookmarks = false
+                    draft.value = text
+                    vm.filter(mask, text)
+                }
+            }
+        }
+    }
+
     if (filters) {
         BrowseFilterSheet(
             initialMask = state.request.exclude,
@@ -590,25 +610,29 @@ private fun SavedSearchActions(current: SavedSearch, onApply: (Int, String) -> U
     var saved by remember(prefs) {
         mutableStateOf(prefs.getStringSet("items", null).orEmpty().mapNotNull(SavedSearch::decode).sortedBy { it.title })
     }
-    var expanded by rememberSaveable { mutableStateOf(false) }
     fun update(next: List<SavedSearch>) {
         prefs.edit { putStringSet("items", next.map { it.encoded }.toSet()) }
         saved = next
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton(onClick = { expanded = !expanded }, enabled = saved.isNotEmpty()) {
-            Text("常用搜索（" + saved.size + "）")
-            if (saved.isNotEmpty()) Icon(
-                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = if (expanded) "收起" else "展开"
-            )
-        }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "常用搜索", style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f).semantics { heading() }
+        )
         TextButton(
             enabled = current.valid && current !in saved,
             onClick = { update(listOf(current) + saved) }
         ) { Text(if (current in saved) "已保存" else "保存当前搜索") }
     }
-    if (expanded) for (item in saved) {
+    if (saved.isEmpty()) {
+        Text(
+            if (current.valid) current.title else "输入关键词或应用分类筛选后，在这里保存。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 16.dp)
+        )
+    }
+    for (item in saved) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { onApply(item.mask, item.query) }, modifier = Modifier.weight(1f)) {
                 Text(item.title, modifier = Modifier.fillMaxWidth())
@@ -674,8 +698,6 @@ private fun BrowseFilterSheet(
                     color = colors.primary
                 )
             }
-
-            SavedSearchActions(current, onApply)
 
             // Quick language segmented picker
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1425,7 +1447,8 @@ private fun CatalogSearchField(
     placeholder: String,
     onSubmit: (String) -> Unit,
     modifier: Modifier = Modifier,
-    draft: androidx.compose.runtime.MutableState<String> = rememberSaveable(query) { mutableStateOf(query) }
+    draft: androidx.compose.runtime.MutableState<String> = rememberSaveable(query) { mutableStateOf(query) },
+    onSavedSearches: (() -> Unit)? = null
 ) {
     var input by draft
     val focus = LocalFocusManager.current
@@ -1483,6 +1506,12 @@ private fun CatalogSearchField(
                 },
                 tint = colors.onSurfaceVariant,
                 size = 34.dp
+            )
+        }
+        if (onSavedSearches != null) {
+            GlyphButton(
+                Icons.Outlined.BookmarkBorder, "常用搜索",
+                { focus.clearFocus(); onSavedSearches() }, tint = colors.onSurfaceVariant
             )
         }
     }

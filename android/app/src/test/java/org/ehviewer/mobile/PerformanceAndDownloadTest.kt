@@ -29,6 +29,18 @@ class PerformanceAndDownloadTest {
     }
 
     @Test
+    fun downloadLookaheadKeepsImageLimitsAndSingleWorkerMode() {
+        val slots = DownloadSlots(PictureQuality.Standard, 6)
+        assertEquals(10, slots.window)
+        assertEquals(6, slots.images.availablePermits)
+        assertEquals(6, slots.metadata.availablePermits)
+        assertEquals(1, DownloadSlots(PictureQuality.Standard, 1).window)
+        assertEquals(1, DownloadSlots(PictureQuality.Original, 8).window)
+        assertEquals(2, DownloadSlots(PictureQuality.Preferred, 8).window)
+        assertTrue(shouldAbortFailover(ReaderFailure("请求过于频繁，请稍后重试。")))
+    }
+
+    @Test
     fun retryClassificationSeparatesTransientNetworkFromPermanentErrors() {
         assertTrue(isRetryableDownloadError(ReaderFailure("连接超时，请重试或检查代理。")))
         assertTrue(isRetryableDownloadError(ReaderFailure("网络请求失败，请检查连接和代理。")))

@@ -698,14 +698,6 @@ final class DownloadManager {
         let session = sessionProvider()
         let storeRef = store
 
-        let effectiveWorkers: Int = {
-            switch quality {
-            case .standard: return min(8, max(1, prefs.downloadParallelism))
-            case .preferred: return min(2, max(1, prefs.downloadParallelism))
-            case .original: return 1
-            }
-        }()
-
         // Cancellation is owned by pause/remove. Never clear a replacement task on late completion.
         defer {
             if !Task.isCancelled {
@@ -743,38 +735,21 @@ final class DownloadManager {
         }
 
         let repo = repository
-        @Sendable func fetch(_ page: Int) async throws -> Int64 {
-            try Task.checkCancellation()
-            let dest = storeRef.pageFileURL(gallery: gallery, page: page, quality: quality)
-            return try await repo.downloadPageTo(
-                gallery: gallery, number: page, quality: quality, target: dest,
-                session: session, metaMinutes: prefs.metaMinutes
-            )
-        }
-
         var failure: DownloadTaskStatus?
         do {
-            // Prime the image route with one page before filling the parallel worker slots.
-            var iterator = missing.makeIterator()
-            try await withThrowingTaskGroup(of: Int64.self) { group in
-                func enqueueNext() {
-                    guard let next = iterator.next() else { return }
-                    group.addTask { try await fetch(next) }
+            try await DownloadPipeline.run(
+                missing: missing, quality: quality, requested: prefs.downloadParallelism,
+                prepare: { page in
+                    let dest = storeRef.pageFileURL(gallery: gallery, page: page, quality: quality)
+                    return try await repo.prepareDownload(
+                        gallery: gallery, number: page, quality: quality, target: dest,
+                        session: session, metaMinutes: prefs.metaMinutes)
                 }
-                enqueueNext()
-                var primed = false
-                while let bytes = try await group.next() {
-                    try Task.checkCancellation()
-                    completed += 1
-                    emit(completedCount: completed, addedBytes: bytes)
-                    if prefs.wifiOnlyDownload && !isOnWiFi {
-                        throw CatError("已切换到非 Wi-Fi 网络，下载已暂停。")
-                    }
-                    if !primed {
-                        for _ in 1..<effectiveWorkers { enqueueNext() }
-                        primed = true
-                    }
-                    enqueueNext()
+            ) { bytes in
+                completed += 1
+                emit(completedCount: completed, addedBytes: bytes)
+                if prefs.wifiOnlyDownload && !isOnWiFi {
+                    throw CatError("已切换到非 Wi-Fi 网络，下载已暂停。")
                 }
             }
         } catch {

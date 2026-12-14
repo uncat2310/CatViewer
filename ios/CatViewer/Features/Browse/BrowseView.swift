@@ -12,6 +12,15 @@ struct BrowseView: View {
 
     private var browse: BrowseState { appState.browseState }
 
+    private var searchDraft: String {
+        galleryAddress(searchText) == nil ? searchText : browse.request.query
+    }
+
+    private func applySearch(_ item: SavedSearch) {
+        searchText = item.query
+        appState.applyFilter(excludeMask: item.exclude, updatedQuery: item.query)
+    }
+
     private var activeFilterCount: Int {
         let excluded = GalleryCategory.all.filter { (browse.request.exclude & $0.mask) != 0 }.count
         let hasLang = extractLanguageToken(from: browse.request.query) != nil ? 1 : 0
@@ -158,7 +167,7 @@ struct BrowseView: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                BrandCatAvatar(size: 28, cornerRadius: 8)
+                SavedSearchButton(current: SavedSearch(searchDraft, browse.request.exclude), apply: applySearch)
             }
             ToolbarItem(placement: .principal) {
                 Picker("站点", selection: Binding(
@@ -191,11 +200,10 @@ struct BrowseView: View {
         .sheet(isPresented: $showFilterSheet) {
             FilterSheet(
                 initialMask: browse.request.exclude,
-                initialQuery: galleryAddress(searchText) == nil ? searchText : browse.request.query,
+                initialQuery: searchDraft,
                 switchesToLatest: browse.request.channel != .latest && browse.request.channel != .watched
             ) { mask, nextQuery in
-                searchText = nextQuery
-                appState.applyFilter(excludeMask: mask, updatedQuery: nextQuery)
+                applySearch(SavedSearch(nextQuery, mask))
             }
         }
     }
@@ -321,7 +329,11 @@ struct ScopedSearchView: View {
         .navigationTitle(query)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                ScopedBookmark(query: query)
+                SavedSearchButton(current: SavedSearch(query, 0)) { item in
+                    appState.selectedSection = .browse
+                    appState.browsePath.removeAll()
+                    appState.applyFilter(excludeMask: item.exclude, updatedQuery: item.query)
+                }
             }
         }
         .navigationBarTitleDisplayMode(.inline)

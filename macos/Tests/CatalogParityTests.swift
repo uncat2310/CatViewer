@@ -4,12 +4,66 @@ import XCTest
 @testable import CatViewer
 
 final class CatalogParityTests: XCTestCase {
+    @MainActor
+    func testSavedSearchPanelAndAccountColorsInNativeControls() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let query = SavedSearch("language:chinese", 2)
+        let key = "catalog.savedSearches.v1"
+        let group = TagGroup(
+            namespace: "language", tags: ["japanese", "english"],
+            translations: ["japanese": "日语", "english": "英语"],
+            colors: ["japanese": 0x7f0000, "english": 0xffee88])
+        let labels = HStack {
+            ForEach(group.tags, id: \.self) { tag in
+                Button {
+                } label: {
+                    TagLabel(group: group, tag: tag)
+                }.buttonStyle(.link)
+            }
+        }
+        let panel = try await hostControl(labels)
+        defer { panel.close() }
+        let host = try XCTUnwrap(panel.contentView)
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        var red = 0
+        var yellow = 0
+        for y in stride(from: 0, to: bitmap.pixelsHigh, by: 3) {
+            for x in stride(from: 0, to: bitmap.pixelsWide, by: 3) {
+                guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.alphaComponent > 0.8 else {
+                    continue
+                }
+                if c.redComponent - max(c.greenComponent, c.blueComponent) > 0.23 { red += 1 }
+                if c.redComponent > 0.9 && c.greenComponent > 0.8 && c.blueComponent < 0.7 { yellow += 1 }
+            }
+        }
+        XCTAssertGreaterThan(red, 10)
+        XCTAssertGreaterThan(yellow, 10)
+
+        var result: SavedSearch?
+        let content = NSHostingView(
+            rootView: SavedSearchPanel(current: query) { result = $0 }
+                .defaultAppStorage(defaults).frame(width: 350, height: 180, alignment: .top))
+        panel.setContentSize(NSSize(width: 350, height: 180))
+        panel.contentView = content
+        try await Task.sleep(for: .milliseconds(180))
+        try await mouse(panel, .leftMouseDown, 283, y: 153)
+        try await mouse(panel, .leftMouseUp, 283, y: 153)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(SavedSearch.read(defaults.data(forKey: key) ?? Data()), [query])
+        try await mouse(panel, .leftMouseDown, 65, y: 103)
+        try await mouse(panel, .leftMouseUp, 65, y: 103)
+        XCTAssertEqual(result, query)
+    }
+
     func testTagDisplayAndSavedQueries() throws {
         let base = try XCTUnwrap(URL(string: "https://e-hentai.org/g/1234/abcdef0123/"))
         let html = """
             <h1 id="gn">Example</h1><div id="gdd"><table><tr><td>Length:</td><td>36 pages</td></tr></table></div>
             <table id="taglist"><tr><td class="tc">language:</td><td>
-            <div style="background:radial-gradient(#19a, #333)"><a>japanese</a></div>
+            <div style="color:#fff;border-color:#333;background:radial-gradient(#333, #19a)"><a>japanese</a></div>
             <a style="color:#abcxyz">unknown</a></td></tr></table>
             """
         let group = try XCTUnwrap(HTMLParser.detail(base: base, html: html).tags.first)

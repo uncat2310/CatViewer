@@ -326,7 +326,7 @@ macro_rules! re {
 
 fn tag_color(element: ElementRef) -> Option<u32> {
     let style = element.attr("style")?;
-    let hex = re!(r"(?i)(?:^|;)\s*(?:background(?:-color|-image)?|color|border-color)\s*:\s*(?:(?:radial|linear)-gradient\([^#;]*?)?#([a-f0-9]{6}|[a-f0-9]{3})\b")
+    let hex = re!(r"(?i)(?:^|;)\s*background(?:-color|-image)?\s*:\s*(?:(?:radial|linear)-gradient\([^#;]*(?:#[a-f0-9]{3,6}\s*,\s*)?)?#([a-f0-9]{6}|[a-f0-9]{3})\b")
         .captures(style)?.get(1)?.as_str();
     if hex.len() == 3 {
         let expanded: String = hex.chars().flat_map(|c| [c, c]).collect();

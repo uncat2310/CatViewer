@@ -4,7 +4,7 @@ import Foundation
 import Darwin
 #endif
 
-/// Cancellation-aware async semaphore for pacing E-Hentai `showpage` JSON API calls.
+/// Cancellation-aware semaphore for the metadata and image transfer limits.
 actor AsyncGate {
     private struct Waiter {
         let id: UUID
@@ -21,6 +21,7 @@ actor AsyncGate {
     func withPermit<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
         try await acquire()
         defer { release() }
+        try Task.checkCancellation()
         return try await operation()
     }
 
@@ -57,6 +58,80 @@ actor AsyncGate {
             next.continuation.resume()
         } else {
             permits += 1
+        }
+    }
+}
+
+enum PreparedDownload: Sendable {
+    case cached(Int64)
+    case transfer(@Sendable () async throws -> Int64)
+
+    func finish() async throws -> Int64 {
+        switch self {
+        case .cached(let size): return size
+        case .transfer(let download): return try await download()
+        }
+    }
+}
+
+/// Keep a bounded window of resolved URLs. No extra image buffers or unbounded task queue.
+enum DownloadPipeline {
+    static func workers(quality: PictureQuality, requested: Int) -> Int {
+        switch quality {
+        case .standard: min(8, max(1, requested))
+        case .preferred: min(2, max(1, requested))
+        case .original: 1
+        }
+    }
+
+    @MainActor
+    static func run(
+        missing: IndexSet, quality: PictureQuality, requested: Int,
+        prepare: @escaping @Sendable (Int) async throws -> PreparedDownload,
+        completed: (Int64) throws -> Void
+    ) async throws {
+        let limit = workers(quality: quality, requested: requested)
+        let overlap = quality == .standard && limit > 1
+        let window = overlap ? limit + min(limit, 4) : limit
+        let metadata = AsyncGate(permits: min(limit, 6))
+        let images = AsyncGate(permits: limit)
+        var pages = missing.makeIterator()
+
+        // A cache hit doesn't publish a show key. Prime the first actual network page only.
+        while let first = pages.next() {
+            try Task.checkCancellation()
+            let plan = try await prepare(first)
+            try Task.checkCancellation()
+            if case .cached(let bytes) = plan {
+                try completed(bytes)
+                continue
+            }
+
+            try await withThrowingTaskGroup(of: Int64.self) { group in
+                func schedule() {
+                    guard let page = pages.next() else { return }
+                    group.addTask(priority: .utility) {
+                        let next = try await metadata.withPermit { try await prepare(page) }
+                        return try await images.withPermit { try await next.finish() }
+                    }
+                }
+                group.addTask(priority: .utility) {
+                    try await images.withPermit { try await plan.finish() }
+                }
+                // Original requests retain their conservative first-page pacing.
+                if overlap { for _ in 1..<window { schedule() } }
+                var primed = overlap
+                while let bytes = try await group.next() {
+                    try Task.checkCancellation()
+                    try completed(bytes)
+                    if !primed {
+                        for _ in 1..<window { schedule() }
+                        primed = true
+                    }
+                    schedule()
+                }
+            }
+            return
         }
     }
 }
@@ -364,7 +439,7 @@ actor GalleryRepository {
         }
 
         let task = Task<URL, Error> {
-            let data = try await self.fetchPageData(
+            let transfer = try await self.preparePageTransfer(
                 gallery: gallery,
                 number: number,
                 quality: quality,
@@ -372,6 +447,7 @@ actor GalleryRepository {
                 metaMinutes: metaMinutes,
                 reload: reload
             )
+            let data = try await transfer()
             try await Task.detached(priority: .userInitiated) {
                 try data.write(to: target, options: .atomic)
             }.value
@@ -385,14 +461,15 @@ actor GalleryRepository {
         return try await task.value
     }
 
-    func downloadPageTo(
+    func prepareDownload(
         gallery: Gallery,
         number: Int,
         quality: PictureQuality,
         target: URL,
         session: Session,
         metaMinutes: Int
-    ) async throws -> Int64 {
+    ) async throws -> PreparedDownload {
+        try Task.checkCancellation()
         let key = pageDiskKey(gallery: gallery, number: number, quality: quality, session: session)
         let cached = imagesDir.appendingPathComponent("\(key).image")
 
@@ -412,34 +489,38 @@ actor GalleryRepository {
             try data.write(to: target, options: .atomic)
             return Int64(data.count)
         }.value
-        if let bytes = existingOrCopied {
-            return bytes
-        }
+        if let bytes = existingOrCopied { return .cached(bytes) }
 
-        let data = try await fetchPageData(
-            gallery: gallery,
-            number: number,
-            quality: quality,
-            session: session,
-            metaMinutes: metaMinutes,
-            reload: false
-        )
-        try await Task.detached(priority: .utility) {
+        try Task.checkCancellation()
+        let transfer = try await preparePageTransfer(
+            gallery: gallery, number: number, quality: quality, session: session,
+            metaMinutes: metaMinutes, reload: false)
+        return .transfer {
+            let data = try await transfer()
+            try Task.checkCancellation()
             try data.write(to: target, options: .atomic)
-        }.value
-        return Int64(data.count)
+            return Int64(data.count)
+        }
+    }
+
+    private func preparePageTransfer(
+        gallery: Gallery, number: Int, quality: PictureQuality, session: Session, metaMinutes: Int, reload: Bool
+    ) async throws -> @Sendable () async throws -> Data {
+        let url = try await pageAddress(gallery: gallery, number: number, session: session, metaMinutes: metaMinutes)
+        try Task.checkCancellation()
+        let image = try await resolveImage(pageURL: url, gallery: gallery, number: number, session: session, reload: reload)
+        return {
+            try Task.checkCancellation()
+            return try await self.fetchPageData(
+                initialURL: url, imagePage: image, gallery: gallery, number: number,
+                quality: quality, session: session, reload: reload)
+        }
     }
 
     private func fetchPageData(
-        gallery: Gallery,
-        number: Int,
-        quality: PictureQuality,
-        session: Session,
-        metaMinutes: Int,
-        reload: Bool
+        initialURL: URL, imagePage: ImagePage, gallery: Gallery, number: Int,
+        quality: PictureQuality, session: Session, reload: Bool
     ) async throws -> Data {
-        let initialURL = try await pageAddress(gallery: gallery, number: number, session: session, metaMinutes: metaMinutes)
-        let imagePage = try await resolveImage(pageURL: initialURL, gallery: gallery, number: number, session: session, reload: reload)
         do {
             return try await fetchWithFailover(
                 pageURL: initialURL,
@@ -488,7 +569,7 @@ actor GalleryRepository {
                 if shouldAbortFailover(error) || !hasNextHop { throw error }
                 if let h = current.image.host?.lowercased() { markHostSlow(h) }
                 guard let nextNl = current.retryKey else { throw error }
-                currentURL = currentURL.appendingQueryItem(name: "nl", value: nextNl)
+                currentURL = pageURL.appendingQueryItem(name: "nl", value: nextNl)
                 let html = try await network.fetchHTML(currentURL, session: session)
                 current = try await parseImageOffActor(base: currentURL, html: html)
             }
@@ -506,7 +587,7 @@ actor GalleryRepository {
             do {
                 return try await network.fetchImageData(original, auth: session, quickTimeout: false)
             } catch {
-                if quality == .original { throw error }
+                if quality == .original || shouldAbortFailover(error) { throw error }
             }
         } else if quality == .original {
             throw CatError("站点没有提供可用的原图链接。可在设置更改图片质量。")
@@ -549,7 +630,7 @@ actor GalleryRepository {
                 storePageMeta(metaKey, resolved)
                 return resolved
             } catch {
-                if error.isCancellationError || error.userMessage.contains("配额") { throw error }
+                if shouldAbortFailover(error) { throw error }
                 routesCache[route] = RouteKey(showKey: key, retryAt: Date().addingTimeInterval(30), lastUsed: Date())
             }
         }
@@ -607,9 +688,15 @@ actor GalleryRepository {
     }
 
     private func shouldAbortFailover(_ error: Error) -> Bool {
-        if error.isCancellationError { return true }
+        if error.isCancellationError || Task.isCancelled { return true }
+        if let issue = (error as? CatError)?.issue {
+            switch issue {
+            case .challenge, .loginRequired, .privateDenied, .quota: return true
+            default: break
+            }
+        }
         let msg = error.userMessage
-        return msg.contains("配额") || msg.contains("原图链接")
+        return msg.contains("配额") || msg.contains("原图链接") || msg.contains("过于频繁")
     }
 
     private func trimDictionary<K, V>(_ dict: inout [K: V], maxCount: Int, sortKey: (V) -> Date) {

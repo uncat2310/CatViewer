@@ -43,7 +43,6 @@ struct FilterSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    SavedSearchMenu(current: current, apply: apply)
                     Picker("语言", selection: $selectedLanguage) {
                         ForEach(QuickLanguage.all) { language in
                             Text(language.label).tag(language.token)

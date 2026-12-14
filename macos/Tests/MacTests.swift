@@ -477,8 +477,9 @@ final class MacTests: XCTestCase {
         try pixel.write(to: cached)
         defer { try? FileManager.default.removeItem(at: cached) }
         let target = store.pageFileURL(gallery: gallery, page: 1, quality: .standard)
-        let bytes = try await repo.downloadPageTo(
+        let plan = try await repo.prepareDownload(
             gallery: gallery, number: 1, quality: .standard, target: target, session: session, metaMinutes: 0)
+        let bytes = try await plan.finish()
         XCTAssertEqual(bytes, Int64(pixel.count))
         try Data([0, 1]).write(to: cached)
         XCTAssertEqual(try Data(contentsOf: target), pixel)

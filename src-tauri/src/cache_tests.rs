@@ -82,6 +82,20 @@ fn cached_ranges_observe_file_changes_quality_and_boundaries() {
 }
 
 #[tokio::test]
+async fn downloads_share_cached_pages_and_limit_lookahead() {
+    let (_dir, cache) = fixture();
+    let url = "https://e-hentai.org/g/42/abcdef1234/";
+    let page = cache.disk_page_path(42, 7, true);
+    atomic_write_bytes(&page, &[1, 2, 3]).unwrap();
+    let hit = cache.download_page(url, 7, false).await.unwrap();
+    assert_eq!(*hit.bytes, [1, 2, 3]);
+    assert!(Arc::ptr_eq(&hit.bytes, &cache.get_page(url, 7, false, false).await.unwrap().bytes));
+    let limit = cache.download_concurrency();
+    assert!(cache.download_window() <= limit + 4);
+    assert_eq!(cache.prefetch_slots.read().unwrap().available_permits(), 6);
+}
+
+#[tokio::test]
 async fn parallel_disk_hits_share_one_image() {
     let (_dir, cache) = fixture();
     let url = "https://e-hentai.org/g/42/abcdef1234/";

@@ -30,6 +30,7 @@ struct SettingsView: View {
             // 1. Account & Image Quota
             Section("账号与站点") {
                 accountHeaderRow
+                TagSettingsLink()
 
                 if let err = appState.accountError, !err.isEmpty {
                     Text(err)

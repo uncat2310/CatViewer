@@ -225,6 +225,13 @@ pub struct CacheStats {
     pub memory_items: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PageUse {
+    Reader,
+    Prefetch,
+    Download,
+}
+
 // A settings change must not join an in-flight request allowed to use a lower quality.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PageQuality {
@@ -292,6 +299,7 @@ pub struct ImageCacheEngine {
     active_slots: Arc<Semaphore>,
     /// Separate pool for background prefetching so it never starves active reads (hot-swappable on settings change)
     prefetch_slots: RwLock<Arc<Semaphore>>,
+    download_metadata: Semaphore,
 }
 
 impl ImageCacheEngine {
@@ -352,6 +360,7 @@ impl ImageCacheEngine {
             thumb_slots: Arc::new(Semaphore::new(18)),
             active_slots: Arc::new(Semaphore::new(8)),
             prefetch_slots: RwLock::new(Arc::new(Semaphore::new(conc))),
+            download_metadata: Semaphore::new(6),
         })
     }
 
@@ -611,7 +620,16 @@ impl ImageCacheEngine {
             // Gentle concurrency in original mode avoids triggering E-Hentai fullimg burst limits
             s.concurrency.clamp(1, 3)
         } else {
-            s.concurrency.clamp(4, 8)
+            s.concurrency.clamp(1, 8)
+        }
+    }
+
+    pub fn download_window(&self) -> usize {
+        let workers = self.download_concurrency();
+        if self.wants_original() || workers == 1 || self.config.get_settings().concurrency > workers {
+            workers
+        } else {
+            workers + workers.min(4)
         }
     }
 
@@ -782,6 +800,19 @@ impl ImageCacheEngine {
         force_reload: bool,
         is_prefetch: bool,
     ) -> Result<CachedImage, String> {
+        let usage = if is_prefetch { PageUse::Prefetch } else { PageUse::Reader };
+        self.load_page(gallery_url_str, page, force_reload, usage).await
+    }
+
+    pub async fn download_page(
+        self: &Arc<Self>, url: &str, page: usize, force_reload: bool,
+    ) -> Result<CachedImage, String> {
+        self.load_page(url, page, force_reload, PageUse::Download).await
+    }
+
+    async fn load_page(
+        self: &Arc<Self>, gallery_url_str: &str, page: usize, force_reload: bool, usage: PageUse,
+    ) -> Result<CachedImage, String> {
         let base = Url::parse(gallery_url_str)
             .ok()
             .and_then(gallery_url)
@@ -840,16 +871,7 @@ impl ImageCacheEngine {
                 }
                 return Ok(hit);
             }
-            let slots = if is_prefetch {
-                self.prefetch_slots
-                    .read()
-                    .map_err(|_| "下载队列锁异常")?
-                    .clone()
-            } else {
-                self.active_slots.clone()
-            };
-            let _permit = slots.acquire().await.map_err(|_| "下载队列已关闭")?;
-            self.fetch_page_from_network(&base, gid, page, force_reload, quality)
+            self.fetch_page_from_network(&base, gid, page, force_reload, quality, usage)
                 .await
         })
         .await
@@ -881,7 +903,20 @@ impl ImageCacheEngine {
         page: usize,
         use_nl_immediately: bool,
         quality: PageQuality,
+        usage: PageUse,
     ) -> Result<CachedImage, String> {
+        let slots = if usage == PageUse::Reader {
+            self.active_slots.clone()
+        } else {
+            self.prefetch_slots
+                .read()
+                .map_err(|_| "下载队列锁异常")?
+                .clone()
+        };
+        // Only standard offline downloads can resolve URLs ahead of an image slot.
+        let overlap = usage == PageUse::Download && quality == PageQuality::Standard;
+        let gate = if overlap { &self.download_metadata } else { slots.as_ref() };
+        let permit = gate.acquire().await.map_err(|_| "下载队列已关闭")?;
         let ptoken = self.resolve_ptoken(base, gid, page).await?;
         let page_url = make_page_url(base, gid, page, &ptoken);
         let is_private = base.host_str() == Some(PRIVATE);
@@ -935,6 +970,13 @@ impl ImageCacheEngine {
             let mut guard = rt.write().await;
             guard.skip_hath_keys.insert(page, nl.clone());
         }
+
+        let _image_permit = if overlap {
+            drop(permit);
+            slots.acquire().await.map_err(|_| "下载队列已关闭")?
+        } else {
+            permit
+        };
 
         // Download according to image_quality ("standard" | "prefer_original" | "strict_original")
         let want_orig = quality != PageQuality::Standard;
@@ -1028,8 +1070,11 @@ impl ImageCacheEngine {
         if let Ok(mut mem) = self.page_mem.lock() {
             mem.insert(Self::mem_page_key(gid, page, stored_as_orig), cached.clone());
         }
-        let bin_path = self.disk_page_path(gid, page, stored_as_orig);
-        self.enqueue_disk_write(bin_path, cached.bytes.clone());
+        // The download manager commits its own atomic copy. Don't queue another full disk write.
+        if usage != PageUse::Download {
+            let bin_path = self.disk_page_path(gid, page, stored_as_orig);
+            self.enqueue_disk_write(bin_path, cached.bytes.clone());
+        }
 
         Ok(cached)
     }

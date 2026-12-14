@@ -57,7 +57,7 @@ class HtmlParserTest {
             <table class="itg"><tr><td><div class="cn">Manga</div></td>
             <td><a href="/g/1234/aa001122bb/"><div class="glink">海边的邮局 &amp; 海图</div></a>
             <div class="glthumb"><img data-src="https://thumbs.ehgt.org/samples/cover.jpg"></div>
-            <div class="gtw" title="artist:example" style="background-color:#7F0000"></div>
+            <div class="gtw" title="artist:example" style="color:#f1f1f1;border-color:#5f0000;background:radial-gradient(#5f0000,#7F0000) !important"></div>
               <div class="gt" title="language:japanese"></div><div>24 pages</div></td></tr></table>
             <a id="dnext" href="/?next=1234-0&amp;f_search=sea">Next</a>
             <a id="dprev" href="https://example.com/">Previous</a>
@@ -90,7 +90,7 @@ class HtmlParserTest {
             <div id="gdt"><a href="/s/a0b1c2d3e4/1234-27"><div
                 style="width:100px;height:130px;background:url(https://ehgt.org/sheets/one.jpg) -200px -130px"></div></a>
                 <a href="/s/a0b1c2d3e4/2345-2">ignore</a></div>
-            <table id="taglist"><tr><td class="tc">language:</td><td><div style="background:radial-gradient(#19a,#333)"><a>japanese</a></div></td></tr></table>
+            <table id="taglist"><tr><td class="tc">language:</td><td><div style="color:#fff;border-color:#333;background:radial-gradient(#333, #19a)"><a>japanese</a></div></td></tr></table>
         """.trimIndent())
         assertEquals(36, data.gallery.pages)
         assertEquals("Japanese", data.gallery.language)

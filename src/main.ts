@@ -1240,7 +1240,7 @@ function savedSearchHtml(): string {
       <button type="button" data-recall="${index}" title="${label}">${label}</button>
       <button type="button" data-forget="${index}" aria-label="删除 ${label}" title="删除">${icon('close', 14)}</button>
     </div>`;
-  }).join('')}</div>` : ''}`;
+  }).join('')}</div>` : `<div class="filter-pop-status">${current.query || current.mask ? esc(current.query || "已选分类") : "输入关键词或应用分类筛选后，在这里保存。"}</div>`}`;
 }
 
 function filterPopoverBodyHtml(): string {
@@ -1257,7 +1257,6 @@ function filterPopoverBodyHtml(): string {
         </button>`,
       ).join('')}
     </div>
-    ${savedSearchHtml()}
     <div class="filter-pop-foot">
       <span class="filter-pop-status">${statusText}</span>
       <button type="button" class="btn prominent compact" data-filter-action="apply">应用筛选</button>
@@ -1344,9 +1343,9 @@ function syncFilterTriggerBadge() {
   syncCountBadge(btn, 'icon-badge-dot', count);
 }
 
-function positionFilterPopoverFallback(pop: HTMLDivElement) {
+function positionFilterPopoverFallback(pop: HTMLDivElement, selector = '#filter-trigger-btn') {
   if (CSS.supports('position-area', 'block-end')) return;
-  const trigger = document.querySelector<HTMLElement>('#filter-trigger-btn');
+  const trigger = document.querySelector<HTMLElement>(selector);
   if (!trigger) return;
   const tr = trigger.getBoundingClientRect();
   const width = Math.min(326, window.innerWidth - 24);
@@ -1357,6 +1356,52 @@ function positionFilterPopoverFallback(pop: HTMLDivElement) {
   pop.style.margin = '0';
   pop.style.left = `${left}px`;
   pop.style.top = `${top}px`;
+}
+
+function ensureSavedSearchPopover() {
+  if (document.querySelector('#saved-search-popover')) return;
+  const pop = document.createElement('div');
+  pop.id = 'saved-search-popover';
+  pop.setAttribute('popover', 'auto');
+  pop.setAttribute('aria-label', '常用搜索');
+  document.body.appendChild(pop);
+  pop.addEventListener('beforetoggle', e => {
+    if ((e as ToggleEvent).newState !== 'open') return;
+    try {
+      savedSearches = readSearches(localStorage.getItem(savedSearchKey), allCategoryBits);
+    } catch {
+      showStatus('无法读取本地常用搜索。');
+    }
+    pop.innerHTML = savedSearchHtml();
+    positionFilterPopoverFallback(pop, '#saved-search-trigger');
+  });
+  pop.addEventListener('click', e => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
+    if (!btn) return;
+    if (btn.dataset.filterAction === 'save') {
+      const draft = filterDraft();
+      if (validSearch(draft, allCategoryBits) && !savedSearches.some(s => s.query === draft.query && s.mask === draft.mask)) {
+        updateSearches([draft, ...savedSearches]);
+        pop.innerHTML = savedSearchHtml();
+      }
+      return;
+    }
+    if (btn.dataset.forget !== undefined) {
+      updateSearches(savedSearches.filter((_, index) => index !== Number(btn.dataset.forget)));
+      pop.innerHTML = savedSearchHtml();
+      return;
+    }
+    if (btn.dataset.recall !== undefined) {
+      const item = savedSearches[Number(btn.dataset.recall)];
+      if (!item) return;
+      query = item.query;
+      restoreExcludedCatsFromMask(item.mask);
+      pop.hidePopover();
+      if (section !== 'watched') section = 'front';
+      void loadCatalog(null, false, 1);
+      return;
+    }
+  });
 }
 
 function ensureFilterPopover(): HTMLDivElement {
@@ -1373,11 +1418,6 @@ function ensureFilterPopover(): HTMLDivElement {
       const ev = e as ToggleEvent;
       if (ev.newState === 'open') {
         filterOpenMask = excludedCatMask();
-        try {
-          savedSearches = readSearches(localStorage.getItem(savedSearchKey), allCategoryBits);
-        } catch {
-          showStatus('无法读取本地常用搜索。');
-        }
         filterAppliedExplicitly = false;
         pop!.innerHTML = filterPopoverBodyHtml();
         positionFilterPopoverFallback(pop!);
@@ -1404,29 +1444,6 @@ function ensureFilterPopover(): HTMLDivElement {
     pop.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button');
       if (!btn) return;
-      if (btn.dataset.filterAction === 'save') {
-        const draft = filterDraft();
-        if (validSearch(draft, allCategoryBits) && !savedSearches.some(s => s.query === draft.query && s.mask === draft.mask)) {
-          updateSearches([draft, ...savedSearches]);
-          pop!.innerHTML = filterPopoverBodyHtml();
-        }
-        return;
-      }
-      if (btn.dataset.forget !== undefined) {
-        updateSearches(savedSearches.filter((_, index) => index !== Number(btn.dataset.forget)));
-        pop!.innerHTML = filterPopoverBodyHtml();
-        return;
-      }
-      if (btn.dataset.recall !== undefined) {
-        const item = savedSearches[Number(btn.dataset.recall)];
-        if (!item) return;
-        query = item.query;
-        restoreExcludedCatsFromMask(item.mask);
-        filterAppliedExplicitly = true;
-        pop!.hidePopover();
-        void loadCatalog(null, false, 1);
-        return;
-      }
       if (btn.dataset.filterCat) {
         const bit = Number(btn.dataset.filterCat);
         if (excludedCats.has(bit)) excludedCats.delete(bit);
@@ -2267,6 +2284,13 @@ function renderSettingsView(): string {
           ${exBadge}
         </div>
         ${session.logged_in ? `<div id="quota-row" class="inset-row column">${renderQuotaRowInner()}</div>` : ''}
+        <div class="inset-row">
+          <div class="row-copy">
+            <span class="row-title">标签配色</span>
+            <span class="row-desc">在网页 My Tags 启用标签组，选好颜色后保存。</span>
+          </div>
+          <button type="button" class="btn" data-open-external="https://e-hentai.org/mytags">打开网页</button>
+        </div>
         <div class="inset-row">
           <div class="row-copy">
             <span class="row-title">账号同步</span>
@@ -3210,6 +3234,7 @@ async function runArchiveDownload(opt: { dltype: string; dlcheck: string; label:
 function renderShell(restoreScroll = false, animate = false) {
   stopReaderTimers();
   stopCatalogContinuousTrackers();
+  ensureSavedSearchPopover();
   ensureFilterPopover();
 
   const activeDownloads = downloads.activeCount;
@@ -3294,6 +3319,7 @@ function renderShell(restoreScroll = false, animate = false) {
             ${query ? `<button type="button" class="search-clear" data-action="clear-search" aria-label="清除搜索">${icon('close', 11)}</button>` : ''}
           </label>
         </form>
+        ${isFeed && view !== 'cloud_favorites' ? `<button type="button" id="saved-search-trigger" class="icon-btn" popovertarget="saved-search-popover" aria-label="常用搜索" title="常用搜索">${icon('bookmark', 16)}</button>` : ''}
         ${
           canFilterCats
             ? `<button type="button" id="filter-trigger-btn" class="icon-btn${exclCount > 0 ? ' has-badge' : ''}" popovertarget="filter-popover" aria-label="分类筛选" title="分类筛选">${icon('filter', 16)}${exclCount > 0 ? `<span class="icon-badge-dot">${exclCount}</span>` : ''}</button>`

@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 internal object TagTools {
     private val paint = Regex(
-        """(?i)(?:^|;)\s*(?:background(?:-color|-image)?|color|border-color)\s*:\s*(?:(?:radial|linear)-gradient\([^#;]*?)?#([a-f0-9]{6}|[a-f0-9]{3})\b"""
+        """(?i)(?:^|;)\s*background(?:-color|-image)?\s*:\s*(?:(?:radial|linear)-gradient\([^#;]*(?:#[a-f0-9]{3,6}\s*,\s*)?)?#([a-f0-9]{6}|[a-f0-9]{3})\b"""
     )
 
     fun color(style: String): Int? {

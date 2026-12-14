@@ -3,10 +3,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 protocol DownloadSource: Sendable {
-    func downloadPageTo(
+    func prepareDownload(
         gallery: Gallery, number: Int, quality: PictureQuality, target: URL,
         session: Session, metaMinutes: Int
-    ) async throws -> Int64
+    ) async throws -> PreparedDownload
     func resolveArchiveDownloadURL(optionsURL: URL, option: ArchiveOption, session: Session) async throws -> URL
 }
 
@@ -77,14 +77,6 @@ final class Downloads {
     func busy(_ key: String) -> Bool { tasks[key] != nil }
     func locked(_ key: String) -> Bool { stopping.contains(key) || deleting.contains(key) }
 
-    static func workers(quality: PictureQuality, requested: Int) -> Int {
-        switch quality {
-        case .standard: min(8, max(1, requested))
-        case .preferred: min(2, max(1, requested))
-        case .original: 1
-        }
-    }
-
     func run(_ gallery: Gallery, session: Session, preferences: Preferences) {
         let key = gallery.key
         guard !busy(key), !locked(key), !complete(key), gallery.pages > 0 else { return }
@@ -113,40 +105,22 @@ final class Downloads {
             var lastSample = ProcessInfo.processInfo.systemUptime
             var bytes: Int64 = 0
             do {
-                try await withThrowingTaskGroup(of: Int64.self) { group in
-                    var pages = missing.makeIterator()
-                    func schedule() throws {
-                        try Task.checkCancellation()
-                        guard let page = pages.next() else { return }
-                        group.addTask(priority: .utility) {
-                            try Task.checkCancellation()
-                            let target = store.pageFileURL(gallery: record.gallery, page: page, quality: record.quality)
-                            return try await repository.downloadPageTo(
-                                gallery: record.gallery, number: page,
-                                quality: record.quality, target: target, session: session,
-                                metaMinutes: preferences.metaMinutes)
-                        }
+                try await DownloadPipeline.run(
+                    missing: missing, quality: record.quality, requested: preferences.downloadParallelism,
+                    prepare: { page in
+                        let target = store.pageFileURL(gallery: record.gallery, page: page, quality: record.quality)
+                        return try await repository.prepareDownload(
+                            gallery: record.gallery, number: page, quality: record.quality, target: target,
+                            session: session, metaMinutes: preferences.metaMinutes)
                     }
-                    // Establish the route on one page first, especially for original-image requests.
-                    var primed = false
-                    try schedule()
-                    while let received = try await group.next() {
-                        try Task.checkCancellation()
-                        counts[key, default: 0] += 1
-                        bytes += received
-                        let now = ProcessInfo.processInfo.systemUptime
-                        if now - lastSample >= 0.45 {
-                            rates[key] = Int64(Double(bytes) / (now - lastSample))
-                            bytes = 0
-                            lastSample = now
-                        }
-                        if !primed {
-                            let workers = Self.workers(
-                                quality: record.quality, requested: preferences.downloadParallelism)
-                            for _ in 1..<workers { try schedule() }
-                            primed = true
-                        }
-                        try schedule()
+                ) { received in
+                    counts[key, default: 0] += 1
+                    bytes += received
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - lastSample >= 0.45 {
+                        rates[key] = Int64(Double(bytes) / (now - lastSample))
+                        bytes = 0
+                        lastSample = now
                     }
                 }
             } catch {

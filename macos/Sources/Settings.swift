@@ -429,6 +429,8 @@ struct AccountSettings: View {
                         }
                     }
                 }
+                SettingsDivider()
+                SettingsRow { TagSettingsLink() }
                 if !signedIn {
                     SettingsDivider()
                     signedOutFooterRow

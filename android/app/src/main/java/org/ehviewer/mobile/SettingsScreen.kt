@@ -220,6 +220,20 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
 
                     InsetDivider()
 
+                    InsetRow(
+                        title = "标签配色",
+                        subtitle = "在网页 My Tags 启用标签组，选好颜色后保存。",
+                        value = "打开网页",
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, "https://e-hentai.org/mytags".toUri()))
+                            }.onFailure {
+                                android.widget.Toast.makeText(context, "找不到可用的浏览器", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                    InsetDivider()
+
                     // Structured Image Quota Row (pill aligned with title, full-width summary below)
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
