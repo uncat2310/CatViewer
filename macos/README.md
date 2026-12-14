@@ -1,14 +1,16 @@
-# CatViewer for macOS · 2.1.26
+# CatViewer for macOS · 2.1.27
 
 独立的 SwiftUI + AppKit 应用，最低支持 macOS 15。通过 Xcode 工程直接引用同仓 iOS 端的模型、协议解析、缓存、预读、书库和 ZIP 写入器。Xcode 通过 Swift Package Manager 解析 Sparkle 2.11.0。应用使用独立标识符 `org.ehviewer.macos` 和 macOS 沙盒。
 
 ## 安装和更新
 
-[下载 macOS 通用安装包](https://github.com/uncat2310/CatViewer/releases/download/v2.1.26/CatViewer-macOS-Universal.dmg)。打开 DMG，把 CatViewer 拖到「应用程序」，推出磁盘后从「应用程序」启动。从 2.1.24 或更早版本升级时，先按 ⌘Q 退出旧版，再手动替换一次。
+[下载 macOS 通用安装包](https://github.com/uncat2310/CatViewer/releases/download/v2.1.27/CatViewer-macOS-Universal.dmg)。打开 DMG，把 CatViewer 拖到「应用程序」，推出磁盘后从「应用程序」启动。从 2.1.24 或更早版本升级时，先按 ⌘Q 退出旧版，再手动替换一次。
 
 从 2.1.25 开始，在「设置 → 通用」中开启「启动时检查更新」，或从 CatViewer 菜单选择「检查更新」。看到新版本后，先完成手头的操作，再点「安装更新」。应用会下载并验证安装包，退出、原位替换并重新启动。选择「稍后提醒我」可以继续阅读。
 
-请从可写位置启动应用，不要直接在 DMG 内运行。更新使用系统网络访问 GitHub 上的签名清单和安装包。若网络不可用，可稍后重试，或从「所有版本」下载 DMG。
+请从本机的「应用程序」文件夹启动，不要直接在 DMG 或 iCloud 同步目录内运行。如果桌面由 iCloud 同步，请把应用本体移到「应用程序」，在桌面放置替身。若更新后仍显示旧版本，请退出旧副本，从「应用程序」打开并选择「检查更新」。
+
+更新使用系统网络访问 GitHub 上的签名清单和安装包。若网络不可用，可稍后重试，或从「所有版本」下载 DMG。
 
 本地构建使用临时签名，未经 Apple 公证。若系统提示无法验证开发者，请先核对发布来源和 SHA-256。确认文件可信且完整后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置」→「隐私与安全性」中选择「仍要打开」。若提示文件已损坏、包含恶意软件或会损害电脑，请停止安装。无需关闭系统安全功能。
 

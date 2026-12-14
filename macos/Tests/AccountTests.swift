@@ -253,6 +253,21 @@ final class AccountTests: XCTestCase {
         }
     }
 
+    func testCloudUpdateWarnsOnceAndAllowsSameBuildAfterMoving() throws {
+        let suite = "CatViewer.Updates.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func offer(_ build: String, cloud: Bool = true, manual: Bool = false) -> MacUpdatePolicy.Presentation {
+            MacUpdatePolicy.presentation(inCloud: cloud, build: build, manual: manual, defaults: defaults)
+        }
+        XCTAssertEqual(offer("20126"), .explainLocation)
+        XCTAssertEqual(offer("20126"), .dismiss)
+        XCTAssertEqual(offer("20126", manual: true), .explainLocation)
+        XCTAssertEqual(offer("20126", cloud: false), .install)
+        XCTAssertEqual(offer("20126", cloud: false, manual: true), .install)
+        XCTAssertEqual(offer("20127"), .explainLocation)
+    }
+
     func testUpdaterRequiresSignedFeedAndPackage() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
         XCTAssertEqual(

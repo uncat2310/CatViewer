@@ -4,6 +4,26 @@ import SwiftUI
 enum MacUpdatePolicy {
     static let releases = URL(string: "https://github.com/uncat2310/CatViewer/releases")!
 
+    enum Presentation {
+        case install, explainLocation, dismiss
+    }
+
+    static func isCloudApplication(_ url: URL) -> Bool {
+        let app = url.resolvingSymlinksInPath()
+        return (try? app.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true
+    }
+
+    static func presentation(
+        inCloud: Bool, build: String, manual: Bool, defaults: UserDefaults = .standard
+    ) -> Presentation {
+        // A writable iCloud app can still fail the final rename after Sparkle quits the host.
+        guard inCloud else { return .install }
+        let key = "updates.lastCloudLocationNotice"
+        if !manual && defaults.string(forKey: key) == build { return .dismiss }
+        defaults.set(build, forKey: key)
+        return .explainLocation
+    }
+
     static func accepts(url: URL?, version: String) -> Bool {
         let parts = version.split(separator: ".", omittingEmptySubsequences: false)
         guard version.utf8.count <= 32, parts.count == 3,
@@ -22,6 +42,30 @@ final class UpdateDriver: SPUStandardUserDriver {
         reply: @escaping (SPUUserUpdateChoice) -> Void
     ) {
         confirmed = false
+        let app = Bundle.main.bundleURL
+        let presentation = MacUpdatePolicy.presentation(
+            inCloud: MacUpdatePolicy.isCloudApplication(app),
+            build: appcastItem.versionString, manual: state.userInitiated)
+        guard presentation == .install else {
+            // Dismiss rather than skip so moving the app immediately enables this same update.
+            reply(.dismiss)
+            if presentation == .explainLocation {
+                let version = appcastItem.displayVersionString
+                DispatchQueue.main.async {
+                    let alert = NSAlert()
+                    alert.messageText = "请将 CatViewer 移到「应用程序」后更新"
+                    alert.informativeText =
+                        "发现版本 \(version)。当前应用由 iCloud 同步，更新时可能无法替换。请退出 CatViewer，"
+                        + "将应用移到「应用程序」，再从新位置打开并选择「检查更新」。桌面上可以保留替身。"
+                    alert.addButton(withTitle: "在访达中显示")
+                    alert.addButton(withTitle: "稍后")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        NSWorkspace.shared.activateFileViewerSelecting([app])
+                    }
+                }
+            }
+            return
+        }
         super.showUpdateFound(with: appcastItem, state: state) { [weak self] choice in
             self?.confirmed = choice == .install
             reply(choice)
