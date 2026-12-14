@@ -64,6 +64,8 @@ CatViewer $version    ·    macOS $minimum 或更高版本
 2. 把 CatViewer 拖到旁边的「应用程序」文件夹。更新时选择「替换」。
 3. 等待复制完成，推出安装磁盘，然后从「应用程序」打开 CatViewer。
 
+后续更新可从 CatViewer 菜单选择「检查更新」。确认安装后，应用会自动替换并重新启动。
+
 首次打开
 
 此版本使用本地签名，未经 Apple 公证。若 macOS 提示无法验证开发者，
@@ -94,7 +96,7 @@ else
     hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mountpoint" "$image"
 fi
 codesign --verify --deep --strict "$mountpoint/CatViewer.app"
-diff -rq "$app" "$mountpoint/CatViewer.app"
+diff -rq --no-dereference "$app" "$mountpoint/CatViewer.app"
 [[ $(readlink "$mountpoint/Applications") == /Applications ]] || fail "Invalid Applications shortcut"
 cmp "$work/guide" "$mountpoint/$guide"
 cmp "$work/layout" "$mountpoint/.DS_Store"

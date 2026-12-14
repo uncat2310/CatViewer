@@ -230,111 +230,44 @@ final class AccountTests: XCTestCase {
         XCTAssertFalse(AccountSettings.mayReset(quote(0, 0), latest: quote(0, 0)))
     }
 
-    func testUpdatesRequireMacBinaryOnProjectRelease() throws {
-        func release(_ tag: String, _ name: String, owner: String = "uncat2310") -> String {
-            let root = "https://github.com/\(owner)/CatViewer/releases"
-            return """
-                {"tag_name":"\(tag)","html_url":"\(root)/tag/\(tag)","draft":false,"prerelease":false,
-                "assets":[{"name":"\(name)","browser_download_url":"\(root)/download/\(tag)/\(name)"}]}
-                """
-        }
-        let invalid = [
-            release("v7", "CatViewer.ipa"), release("v6", "CatViewer-macOS-Source.zip"),
-            release("v5", "CatViewer-macOS.zip", owner: "another"), release("v4-beta", "CatViewer-macOS.zip"),
-        ]
-        func releases(_ items: [String]) -> Data { Data(("[" + items.joined(separator: ",") + "]").utf8) }
-        XCTAssertNil(try MacRelease.newest(in: releases(invalid)))
-        let mixed = invalid + [release("v2", "CatViewer-macOS.dmg"), release("v3", "CatViewer-macOS-Universal.zip")]
-        XCTAssertEqual(try MacRelease.newest(in: releases(mixed))?.tagName, "v3")
-    }
-
-    private func updateData(tag: String = "v99.1.2", page: String? = nil, assets: [(String, String)]) throws -> Data {
-        let root = "https://github.com/uncat2310/CatViewer/releases"
-        let record: [String: Any] = [
-            "tag_name": tag, "html_url": page ?? "\(root)/tag/\(tag)", "draft": false, "prerelease": false,
-            "assets": assets.map { ["name": $0.0, "browser_download_url": $0.1] },
-        ]
-        return try JSONSerialization.data(withJSONObject: [record])
-    }
-
-    func testUpdateDownloadRejectsMismatchedOrNestedAssetPaths() throws {
-        let root = "https://github.com/uncat2310/CatViewer/releases"
-        let name = "CatViewer-macOS-Universal.dmg"
-        let valid = "\(root)/download/v99.1.2/\(name)"
-        let bad = [
-            "\(root)/download/v1/\(name)", "\(root)/download/v99.1.2/sub/\(name)",
-            "\(root)/download/v99.1.2/%2e%2e%2f\(name)", "\(root)/download/v99.1.2/other.zip",
-            "\(valid)?redirect=example.com", "\(valid)#fragment",
-            valid.replacingOccurrences(of: "github.com", with: "github.com.example.com"),
-            valid.replacingOccurrences(of: "https://", with: "http://"),
-            valid.replacingOccurrences(of: "https://", with: "https://foo@"),
-        ]
-        for url in bad {
-            XCTAssertNil(try MacRelease.newest(in: updateData(assets: [(name, url)])), url)
-        }
-        for other in [
-            "CatViewer-macOS-Android.zip", "CatViewer-macOS-Universal.dSYM.zip", "CatViewer-macOS.zip.dmg",
-            "CatViewer-macOS-1.2.3.dmg",
+    func testUpdateRequiresExactMacReleaseAndTag() {
+        let base = "https://github.com/uncat2310/CatViewer/releases/download"
+        let asset = "CatViewer-macOS-Universal.dmg"
+        let url = "\(base)/v3.0.1/\(asset)"
+        XCTAssertTrue(MacUpdatePolicy.accepts(url: URL(string: url), version: "3.0.1"))
+        XCTAssertFalse(MacUpdatePolicy.accepts(url: nil, version: "3.0.1"))
+        for wrong in [
+            "\(base)/v3.0.2/\(asset)", "\(base)/v3.0.1/sub/\(asset)", "\(base)/v3.0.1/CatViewer.ipa",
+            url + "?redirect=1", url + ".zip", url.replacingOccurrences(of: "github.com", with: "github.com.example"),
+            url.replacingOccurrences(of: "https:", with: "http:"),
         ] {
-            XCTAssertNil(try MacRelease.newest(in: updateData(assets: [(other, "\(root)/download/v99.1.2/\(other)")])))
+            XCTAssertFalse(MacUpdatePolicy.accepts(url: URL(string: wrong), version: "3.0.1"), wrong)
         }
-        XCTAssertNil(try MacRelease.newest(in: updateData(page: "\(root)/tag/v99.1.0", assets: [(name, valid)])))
-        let nested = "v99.1.2+test/x"
-        XCTAssertNil(
-            try MacRelease.newest(in: updateData(tag: nested, assets: [(name, "\(root)/download/\(nested)/\(name)")])))
     }
 
-    @MainActor
-    func testUpdatePrefersDMGCoalescesChecksAndOpensOnlyOnDemand() async throws {
-        let location = "https://github.com/uncat2310/CatViewer/releases/download/v99.1.2/"
-        let dmg = "CatViewer-macOS-Universal.dmg"
-        let zip = "CatViewer-macOS-Universal.zip"
-        let data = try updateData(assets: [(zip, location + zip), (dmg, location + dmg)])
-        let update = UpdateCheck()
-        await update.check(manual: false) {
-            await update.check(manual: true) {
-                XCTFail("Second request started during active check")
-                return Data()
-            }
-            return data
+    func testUpdateRejectsMalformedVersions() {
+        for version in ["", "3..1", "3.0.1-beta", "3.1", "../3.0.1", "3.0.1/abc", String(repeating: "9", count: 40)] {
+            let url = MacUpdatePolicy.releases
+                .appendingPathComponent("download/v\(version)/CatViewer-macOS-Universal.dmg")
+            XCTAssertFalse(MacUpdatePolicy.accepts(url: url, version: version), version)
         }
-        await update.check(manual: true) {
-            XCTFail("Just completed a successful check")
-            return Data()
-        }
-        XCTAssertEqual(update.available?.downloadURL.absoluteString, location + dmg)
-        XCTAssertNil(update.downloadHelp)
-        var opened = [URL]()
-        XCTAssertFalse(
-            update.download {
-                opened.append($0)
-                return false
-            })
-        XCTAssertTrue(update.downloadHelp?.contains("发布说明") == true)
-        XCTAssertTrue(
-            update.download {
-                opened.append($0)
-                return true
-            })
-        XCTAssertEqual(opened.map(\.absoluteString), [location + dmg, location + dmg])
-        XCTAssertTrue(update.downloadHelp?.contains("磁盘映像") == true)
     }
 
-    @MainActor
-    func testUpdateNetworkFailureAllowsImmediateRetryAndZIPFallback() async throws {
-        let zip = "CatViewer-macOS-Universal.zip"
-        let path = "https://github.com/uncat2310/CatViewer/releases/download/v99.1.2/" + zip
-        let update = UpdateCheck()
-        await update.check(manual: true) { throw URLError(.timedOut) }
-        XCTAssertNil(update.available)
-        XCTAssertFalse(
-            update.download { _ in
-                XCTFail("No trusted URL")
-                return true
-            })
-        let data = try updateData(assets: [(zip, path)])
-        await update.check(manual: true) { data }
-        XCTAssertEqual(update.available?.downloadURL.absoluteString, path)
+    func testUpdaterRequiresSignedFeedAndPackage() throws {
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertEqual(
+            info["SUFeedURL"] as? String,
+            "https://raw.githubusercontent.com/uncat2310/CatViewer/main/macos/appcast.xml")
+        let publicKey = try XCTUnwrap(info["SUPublicEDKey"] as? String)
+        XCTAssertEqual(Data(base64Encoded: publicKey)?.count, 32)
+        for key in [
+            "SURequireSignedFeed", "SURequireFeedBundleIdentifier", "SUVerifyUpdateBeforeExtraction",
+            "SUEnableInstallerLauncherService",
+        ] {
+            XCTAssertEqual(info[key] as? Bool, true, key)
+        }
+        XCTAssertEqual(info["SUEnableAutomaticChecks"] as? Bool, false)
+        XCTAssertEqual(info["SUAutomaticallyUpdate"] as? Bool, false)
     }
 
     private func isolatedSessionDirectory() throws -> URL {

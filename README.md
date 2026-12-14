@@ -13,12 +13,12 @@
 
 | 平台 | 安装包 | 系统要求与安装方式 |
 | --- | --- | --- |
-| **macOS** | [v2.1.24 · 通用 DMG](https://github.com/uncat2310/CatViewer/releases/download/v2.1.24/CatViewer-macOS-Universal.dmg) | macOS 15+，支持 Apple 芯片与 Intel。打开磁盘映像，将 CatViewer 拖入「应用程序」。 |
+| **macOS** | [v2.1.25 · 通用 DMG](https://github.com/uncat2310/CatViewer/releases/download/v2.1.25/CatViewer-macOS-Universal.dmg) | macOS 15+，支持 Apple 芯片与 Intel。打开磁盘映像，将 CatViewer 拖入「应用程序」。 |
 | **Windows** | [v2.1.16 · 便携 EXE](https://github.com/uncat2310/CatViewer/releases/download/v2.1.16/CatViewer-Desktop_2.1.16_x64_portable.exe) | Windows 10 / 11 x64，需 WebView2。下载后直接运行。 |
 | **Android** | [v2.1.16 · APK](https://github.com/uncat2310/CatViewer/releases/download/v2.1.16/CatViewer-Android_2.1.16.apk) | Android 8.0+。在手机或平板上打开 APK 安装。 |
 | **iPhone / iPad** | [v2.1.17 · 通用 IPA](https://github.com/uncat2310/CatViewer/releases/download/v2.1.17/CatViewer-iOS_2.1.17.ipa) | iOS / iPadOS 17+。IPA 未签名，需自行签名安装。 |
 
-Mac 安装包使用本地签名，未经 Apple 公证。首次打开前请核对 [发布页的 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v2.1.24)。升级前先退出旧版，详见 [Mac 安装指引](macos/README.md)。
+Mac 安装包使用本地签名，未经 Apple 公证。首次打开前请核对 [发布页的 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v2.1.25)。从 2.1.24 或更早版本升级时，需退出旧版并手动替换一次。2.1.25 起，确认安装后应用会自动更新并重启。详见 [Mac 安装指引](macos/README.md)。
 
 ## 阅读与书库
 

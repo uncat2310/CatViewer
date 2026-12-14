@@ -87,7 +87,7 @@ final class MacModel {
             entries = await loaded
             ready = true
             if preferences.autoCheckUpdates {
-                Task { await updates.run(network: network, manual: false) }
+                updates.run(manual: false)
             }
             await queue.scan()
         }

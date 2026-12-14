@@ -1,0 +1,2 @@
+macos/appcast.xml -text
+macos/Scripts/*.sh text eol=lf

@@ -1,10 +1,14 @@
-# CatViewer for macOS · 2.1.24
+# CatViewer for macOS · 2.1.25
 
-独立的 SwiftUI + AppKit 应用，最低支持 macOS 15。通过 Xcode 工程直接引用同仓 iOS 端的模型、协议解析、缓存、预读、书库和 ZIP 写入器。无需安装第三方依赖。应用使用独立标识符 `org.ehviewer.macos` 和 macOS 沙盒。
+独立的 SwiftUI + AppKit 应用，最低支持 macOS 15。通过 Xcode 工程直接引用同仓 iOS 端的模型、协议解析、缓存、预读、书库和 ZIP 写入器。Xcode 通过 Swift Package Manager 解析 Sparkle 2.11.0。应用使用独立标识符 `org.ehviewer.macos` 和 macOS 沙盒。
 
 ## 安装和更新
 
-[下载 macOS 通用安装包](https://github.com/uncat2310/CatViewer/releases/download/v2.1.24/CatViewer-macOS-Universal.dmg)。打开 DMG，把 CatViewer 拖到「应用程序」，推出磁盘后从「应用程序」启动。升级前先按 ⌘Q 退出旧版本。软件会检查此项目的 macOS 正式版本，点击下载后由默认浏览器取得 DMG 或 ZIP，安装由你确认。
+[下载 macOS 通用安装包](https://github.com/uncat2310/CatViewer/releases/download/v2.1.25/CatViewer-macOS-Universal.dmg)。打开 DMG，把 CatViewer 拖到「应用程序」，推出磁盘后从「应用程序」启动。从 2.1.24 或更早版本升级时，先按 ⌘Q 退出旧版，再手动替换一次。
+
+从 2.1.25 开始，在「设置 → 通用」中开启「启动时检查更新」，或从 CatViewer 菜单选择「检查更新」。看到新版本后，先完成手头的操作，再点「安装更新」。应用会下载并验证安装包，退出、原位替换并重新启动。选择「稍后提醒我」可以继续阅读。
+
+请从可写位置启动应用，不要直接在 DMG 内运行。更新使用系统网络访问 GitHub 上的签名清单和安装包。若网络不可用，可稍后重试，或从「所有版本」下载 DMG。
 
 本地构建使用临时签名，未经 Apple 公证。若系统提示无法验证开发者，请先核对发布来源和 SHA-256。确认文件可信且完整后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置」→「隐私与安全性」中选择「仍要打开」。若提示文件已损坏、包含恶意软件或会损害电脑，请停止安装。无需关闭系统安全功能。
 
@@ -64,3 +68,17 @@ bash macos/Scripts/build-dmg.sh macos/DerivedData/Build/Products/Release/CatView
 ```
 
 Release 产物位于 `macos/DerivedData/Build/Products/Release/CatViewer.app`。默认使用本机临时签名。构建 DMG 会校验应用签名、安装指引和只读挂载后的文件内容。此流程不包含 Developer ID 签名或 Apple 公证。
+
+## 发布 Mac 更新
+
+1. 同时递增 Xcode 中的 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION`。构建通用版，运行测试，并按上面的步骤生成 DMG。
+2. 从 [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0) 获取发布工具，在持有原始更新密钥的 Mac 上执行以下命令。脚本会只读挂载 DMG、核对应用标识和公钥，并为安装包与清单分别签名和验签。
+
+   ```sh
+   export SPARKLE_BIN="/path/to/Sparkle/bin"
+   bash macos/Scripts/sign-update.sh CatViewer-macOS-Universal.dmg
+   ```
+
+3. 提交生成的 `macos/appcast.xml`，保留原始字节。先推送对应的版本标签并在 GitHub Release 上传同一份 DMG，确认下载校验值一致后再将清单推送到 `main`。仅发布 Mac 版时保留跨平台 Latest。只上传安装包不会通知已接入 Sparkle 的客户端。
+
+更新密钥保存在发布机钥匙串的 `org.ehviewer.macos` 账户中。妥善保管并安全备份，切勿提交私钥。已安装的客户端只信任内置公钥对应的签名。

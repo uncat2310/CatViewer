@@ -65,5 +65,23 @@
 			</dict>
 		</dict>
 	</array>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/uncat2310/CatViewer/main/macos/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>PjvqQ627Ewi8Yu/d/icWLKL4coM7k1Ts9LKKUN70UD8=</string>
+	<key>SUEnableInstallerLauncherService</key>
+	<true/>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SURequireFeedBundleIdentifier</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUAllowsAutomaticUpdates</key>
+	<false/>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
 </dict>
 </plist>
