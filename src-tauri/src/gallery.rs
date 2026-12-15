@@ -678,6 +678,85 @@ pub fn parse_catalog(base: &Url, source: &str) -> Result<Catalog, String> {
     })
 }
 
+pub fn folder_fields(html: &str, slot: u8, name: &str) -> Result<Vec<(String, String)>, String> {
+    if slot > 9 || name.is_empty() || name.encode_utf16().count() > 20 {
+        return Err("收藏夹名称须为 1–20 个字符。".into());
+    }
+    let bad = "未能读取完整的账号设置，已取消改名。";
+    let doc = Html::parse_document(html);
+    let form = doc
+        .select(sel!("form"))
+        .find(|f| {
+            f.attr("method")
+                .is_some_and(|v| v.eq_ignore_ascii_case("post"))
+                && f.select(sel!("input[name=favorite_0]")).next().is_some()
+        })
+        .ok_or(bad)?;
+    let mut result = Vec::new();
+    let target = format!("favorite_{slot}");
+    for field in form.select(sel!("input[name],select[name],textarea[name]")) {
+        let key = field.attr("name").unwrap_or_default();
+        let kind = field.attr("type").unwrap_or_default();
+        if key.is_empty()
+            || field.attr("disabled").is_some()
+            || (kind == "submit" && key != "apply")
+            || (matches!(kind, "radio" | "checkbox") && field.attr("checked").is_none())
+        {
+            continue;
+        }
+        let value = match field.value().name() {
+            "select" => {
+                let mut options = field.select(sel!("option:not([disabled])"));
+                let chosen = options
+                    .clone()
+                    .find(|o| o.attr("selected").is_some())
+                    .or_else(|| options.next())
+                    .ok_or(bad)?;
+                chosen
+                    .attr("value")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| clean_text(chosen))
+            }
+            "textarea" => field.text().collect(),
+            _ if key == target => name.to_owned(),
+            _ => field
+                .attr("value")
+                .unwrap_or(if matches!(kind, "checkbox" | "radio") {
+                    "on"
+                } else {
+                    ""
+                })
+                .to_owned(),
+        };
+        result.push((key.to_owned(), value));
+    }
+    for key in (0..10)
+        .map(|i| format!("favorite_{i}"))
+        .chain(["apply", "co", "xu"].map(String::from))
+    {
+        if result.iter().filter(|(k, _)| *k == key).count() != 1 {
+            return Err(bad.into());
+        }
+    }
+    Ok(result)
+}
+
+pub fn folder_saved(html: &str, slot: u8, name: &str) -> bool {
+    let target = format!("favorite_{slot}");
+    Html::parse_document(html)
+        .select(sel!("input"))
+        .any(|e| e.attr("name") == Some(&target) && e.attr("value") == Some(name))
+}
+
+pub fn comment_bodies(html: &str) -> (bool, Vec<String>) {
+    let doc = Html::parse_document(html);
+    let can_post = doc
+        .select(sel!("textarea[name=commenttext_new]"))
+        .next()
+        .is_some();
+    (can_post, doc.select(sel!(".c6")).map(clean_text).collect())
+}
+
 fn parse_fav_folders(root: ElementRef) -> Vec<CloudFavFolder> {
     let re = re!(r"favcat=(\d+)");
     let mut folders = BTreeMap::new();
@@ -695,7 +774,7 @@ fn parse_fav_folders(root: ElementRef) -> Vec<CloudFavFolder> {
             continue;
         };
 
-        let mut count = 0usize;
+        let mut count = None;
         let mut name = String::new();
         for div in fp.select(sel!("div")) {
             if div.children().any(|n| n.value().is_element()) {
@@ -705,9 +784,9 @@ fn parse_fav_folders(root: ElementRef) -> Vec<CloudFavFolder> {
             if t.is_empty() {
                 continue;
             }
-            if count == 0 && t.chars().all(|c| c.is_ascii_digit() || c == ',')
+            if count.is_none() && t.chars().all(|c| c.is_ascii_digit() || c == ',')
                 && let Ok(n) = t.replace(',', "").parse::<usize>() {
-                    count = n;
+                    count = Some(n);
                     continue;
                 }
             name = t;
@@ -720,12 +799,26 @@ fn parse_fav_folders(root: ElementRef) -> Vec<CloudFavFolder> {
             CloudFavFolder {
                 slot,
                 name,
-                count,
+                count: count.unwrap_or_default(),
                 color: fav_slot_color(slot).to_string(),
             },
         );
     }
 
+    for link in root.select(sel!("a[href*='favcat=']")) {
+        let href = link.attr("href").unwrap_or_default();
+        if ["next=", "prev=", "seek=", "jump=", "page=", "last="].iter().any(|p| href.contains(p)) {
+            continue;
+        }
+        if let Some(slot) = re.captures(href).and_then(|c| c[1].parse::<u8>().ok()).filter(|&s| s <= 9) {
+            let name = clean_text(link);
+            if !name.is_empty() {
+                folders.entry(slot).or_insert_with(|| CloudFavFolder {
+                    slot, name, count: 0, color: fav_slot_color(slot).to_string(),
+                });
+            }
+        }
+    }
     folders.into_values().collect()
 }
 

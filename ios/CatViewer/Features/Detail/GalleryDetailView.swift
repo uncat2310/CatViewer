@@ -15,6 +15,7 @@ struct GalleryDetailView: View {
     @State private var detailRevision = 0
     @State private var commentsExpanded: Bool = false
     @State private var showCloudSheet: Bool = false
+    @State private var writing = false
     @State private var confirmedFavorite: Bool?
     @State private var showArchiveSheet: Bool = false
     @State private var showClearProgressAlert: Bool = false
@@ -79,7 +80,7 @@ struct GalleryDetailView: View {
                                     from: seed.catalogTags, palette: appState.tagPalette.values(for: appState.session))
                             })
                     }
-                    if !detail.comments.isEmpty {
+                    if appState.session.connected || !detail.comments.isEmpty {
                         commentsSection(detail.comments)
                     }
                     if !detail.previews.isEmpty {
@@ -139,6 +140,13 @@ struct GalleryDetailView: View {
         }
         .onDisappear {
             warmupTask?.cancel()
+        }
+        .sheet(isPresented: $writing) {
+            CloudInputSheet { _, text in
+                try await appState.repository.postComment(gallery: gallery, text: text, session: appState.session)
+                commentsExpanded = true
+                await loadDetail(overview: overviewPage, forceFresh: true)
+            }
         }
         .sheet(isPresented: $showCloudSheet) {
             CloudFavoritesSheet(gallery: gallery) { saved in
@@ -413,6 +421,13 @@ struct GalleryDetailView: View {
             .accessibilityValue(commentsExpanded ? "已展开" : "已折叠")
 
             if commentsExpanded {
+                if appState.session.connected {
+                    Button("写评论", systemImage: "square.and.pencil") { writing = true }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                }
                 ForEach(comments) { comment in
                     Divider().padding(.leading, 14)
                     VStack(alignment: .leading, spacing: 4) {

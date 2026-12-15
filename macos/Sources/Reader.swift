@@ -519,13 +519,9 @@ struct ReaderView: View {
         .navigationSubtitle(reader.controls && reader.online ? reader.model.preferences.quality.label : "")
         .toolbar(reader.controls ? .visible : .hidden, for: .windowToolbar)
         .toolbar { if reader.controls { tools } }
-        .inspector(isPresented: $reader.showPages) {
-            // A hidden inspector must not track the current page, scroll its
-            // list or request new thumbnails during each turn.
-            if reader.showPages {
-                PageIndex(reader: reader).id(reader.online ? reader.model.networkRevision : 0)
-                    .inspectorColumnWidth(min: 120, ideal: 158, max: 240)
-            }
+        .stableInspector(isPresented: $reader.showPages) {
+            PageIndex(reader: reader).id(reader.online ? reader.model.networkRevision : 0)
+                .inspectorColumnWidth(min: 120, ideal: 158, max: 240)
         }
         .onChange(of: reader.model.networkRevision) { reader.refreshSource() }
         .onChange(of: reader.model.session) { before, after in

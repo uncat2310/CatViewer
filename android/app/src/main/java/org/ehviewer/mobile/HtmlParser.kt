@@ -120,10 +120,22 @@ object HtmlParser {
                 ?: pttLinks.firstNotNullOfOrNull { a -> if (a.text() == legacy) resolveLink(a) else null }
 
         val folders = if (base.encodedPath.endsWith("/favorites.php")) {
-            doc.select("a[href*=favcat]").mapNotNull {
-                val slot = base.resolve(it.attr("href"))?.queryParameter("favcat")?.toIntOrNull()
-                if (slot == null || slot !in 0..9) null else Folder(slot, it.text().ifBlank { "收藏夹 ${slot + 1}" })
-            }.distinctBy(Folder::slot).sortedBy(Folder::slot)
+            val bySlot = sortedMapOf<Int, Folder>()
+            val slotPattern = Regex("""[?&]favcat=(\d)(?!\d)""")
+            for (row in doc.select(".fp[onclick]")) {
+                val slot = slotPattern.find(row.attr("onclick"))?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                val label = row.select("div").lastOrNull()?.text().orEmpty()
+                if (label.isNotBlank()) bySlot[slot] = Folder(slot, label)
+            }
+            for (link in doc.select("a[href*=favcat]")) {
+                val url = base.resolve(link.attr("href")) ?: continue
+                if (url.host != base.host || url.encodedPath != "/favorites.php" ||
+                    url.queryParameterNames.any { it in setOf("next", "prev", "seek", "jump", "last", "page") }
+                ) continue
+                val slot = url.queryParameter("favcat")?.toIntOrNull() ?: continue
+                if (slot in 0..9 && link.text().isNotBlank()) bySlot.putIfAbsent(slot, Folder(slot, link.text()))
+            }
+            bySlot.values.toList()
         } else emptyList()
 
         return Catalog(

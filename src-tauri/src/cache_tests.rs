@@ -159,3 +159,70 @@ async fn switching_to_strict_quality_ignores_a_pending_standard_page() {
         .unwrap();
     assert_eq!(*page.bytes, [42]);
 }
+
+#[tokio::test]
+async fn queued_prefetch_does_not_claim_the_visible_page() {
+    let (_dir, cache) = fixture();
+    let url = "https://e-hentai.org/g/42/abcdef1234/";
+    cache.apply_concurrency(1);
+    let slot = cache.background_slots().unwrap().acquire_owned().await.unwrap();
+    let background = cache.get_page(url, 25, false, true);
+    tokio::pin!(background);
+    assert!(tokio::time::timeout(Duration::from_millis(30), &mut background).await.is_err());
+    assert!(cache.inflight_pages.lock().unwrap().is_empty());
+
+    // The foreground request must be able to finish before the queued task starts.
+    atomic_write_bytes(&cache.disk_page_path(42, 25, false), &[25]).unwrap();
+    let visible = tokio::time::timeout(Duration::from_secs(1), cache.get_page(url, 25, false, false))
+        .await.unwrap().unwrap();
+    drop(slot);
+    assert!(Arc::ptr_eq(&visible.bytes, &background.await.unwrap().bytes));
+}
+
+#[tokio::test]
+async fn preferred_fallback_is_reused_without_weakening_strict_original() {
+    let (_dir, cache) = fixture();
+    let url = "https://e-hentai.org/g/42/abcdef1234/";
+    let mut settings = cache.config.get_settings();
+    settings.image_quality = "prefer_original".into();
+    cache.config.save_settings(settings.clone()).unwrap();
+    cache.page_mem.lock().unwrap().insert(
+        "p:42:25:fallback".into(),
+        CachedImage { bytes: Arc::new(vec![1]), mime: "image/jpeg".into() },
+    );
+    assert_eq!(*cache.get_page(url, 25, false, false).await.unwrap().bytes, [1]);
+    settings.image_quality = "strict_original".into();
+    cache.config.save_settings(settings).unwrap();
+    atomic_write_bytes(&cache.disk_page_path(42, 25, true), &[2]).unwrap();
+    assert_eq!(*cache.get_page(url, 25, false, false).await.unwrap().bytes, [2]);
+}
+
+#[test]
+fn large_originals_limit_speculative_work() {
+    assert_eq!(PageQuality::Standard.lookahead(8), 6);
+    assert_eq!(PageQuality::PreferOriginal.lookahead(8), 2);
+    assert_eq!(PageQuality::StrictOriginal.lookahead(8), 1);
+    assert_eq!(PageQuality::PreferOriginal.lookahead(1), 1);
+}
+
+#[tokio::test]
+async fn original_predecode_excludes_standard_files_and_foreign_quality() {
+    let (_dir, cache) = fixture();
+    for (page, original) in [(1, false), (2, true)] {
+        atomic_write_bytes(&cache.disk_page_path(42, page, original), &[1]).unwrap();
+    }
+    atomic_write_bytes(&cache.download_page_path(42, 5), &[5]).unwrap();
+    for key in ["p:42:3", "p:42:4:fallback", "p:42:6:o"] {
+        cache.page_mem.lock().unwrap().insert(
+            key.to_owned(),
+            CachedImage { bytes: Arc::new(vec![42]), mime: "image/jpeg".into() },
+        );
+    }
+    let mut settings = cache.config.get_settings();
+    settings.image_quality = "prefer_original".into();
+    cache.config.save_settings(settings.clone()).unwrap();
+    assert_eq!(cache.cached_pages_list(42, 6), [2, 4, 5, 6]);
+    settings.image_quality = "strict_original".into();
+    cache.config.save_settings(settings).unwrap();
+    assert_eq!(cache.cached_pages_list(42, 6), [2, 5, 6]);
+}

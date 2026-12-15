@@ -128,6 +128,14 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
 
     var more by rememberSaveable(gallery.key) { mutableStateOf(false) }
     var commentsExpanded by rememberSaveable(gallery.key) { mutableStateOf(false) }
+    var writing by remember(gallery.key, session.cacheKey) { mutableStateOf(false) }
+    if (writing) {
+        CloudInputDialog(dismiss = { writing = false }) { _, text ->
+            vm.app.repository.postComment(gallery, text)
+            commentsExpanded = true
+            vm.loadDetail(0, refresh = true)
+        }
+    }
     var modal by rememberSaveable(gallery.key) { mutableStateOf("") }
     var archive by remember(gallery.key) { mutableStateOf(Load<ArchiveOptions>()) }
     var folderOptions by remember(gallery.key) { mutableStateOf(Load<FavoriteOptions>()) }
@@ -461,7 +469,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                             }
                         }
 
-                        if (latest.comments.isNotEmpty()) {
+                        if (session.connected || latest.comments.isNotEmpty()) {
                             InsetGroup {
                                 Row(
                                     Modifier
@@ -483,6 +491,11 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                     )
                                 }
                                 if (commentsExpanded) {
+                                    if (session.connected) {
+                                        androidx.compose.material3.TextButton(
+                                            onClick = { writing = true }, modifier = Modifier.padding(horizontal = 6.dp)
+                                        ) { Text("写评论") }
+                                    }
                                     latest.comments.forEach { comment ->
                                         InsetDivider()
                                         Column(
@@ -825,7 +838,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                                 ) {
                                                     CategoryDot(favoriteSlotColor(folder.slot), 8.dp)
                                                     Text(
-                                                        folder.label,
+                                                        folder.displayName,
                                                         style = MaterialTheme.typography.labelLarge.copy(
                                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                                                         ),

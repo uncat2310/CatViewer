@@ -29,8 +29,14 @@ export function shouldFinishTurn(progress: number, velocity: number) {
   return velocity > .75 || progress >= .22;
 }
 
+export const firstPaint = new WeakMap<HTMLElement, Promise<void>>();
+
+export function waitForSpread(spread: HTMLElement) {
+  return Promise.all(Array.from(spread.querySelectorAll<HTMLElement>('.reader-img-box'), box => firstPaint.get(box)));
+}
+
 function ready(node: HTMLElement) {
-  return Array.from(node.querySelectorAll('img')).every(i => i.complete && i.naturalWidth > 0);
+  return Array.from(node.querySelectorAll<HTMLElement>('.reader-img-box')).every(box => box.dataset.ready === 'true');
 }
 
 // Work in the peeling direction. Playing the same geometry backwards lays the
@@ -72,7 +78,7 @@ function paperBack(sheet: HTMLElement, width: number, height: number) {
   if (ctx) {
     ctx.scale(scale, scale);
     const rect = sheet.getBoundingClientRect();
-    for (const img of sheet.querySelectorAll('img')) {
+    for (const img of sheet.querySelectorAll<HTMLImageElement | HTMLCanvasElement>('.reader-img')) {
       const box = img.getBoundingClientRect();
       ctx.drawImage(img, box.left - rect.left, box.top - rect.top, box.width, box.height);
     }
@@ -92,7 +98,12 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
   old.className = 'reader-outgoing';
   old.inert = true;
   old.style.top = top + 'px';
-  stage.append(next);
+  // Clip only the sheets. The margins must remain clickable during a turn,
+  // including the first pointerdown of a second swipe.
+  const layer = document.createElement('div');
+  layer.className = 'reader-turn-layer';
+  layer.append(old, next);
+  stage.append(layer);
   stage.scrollTo(0, 0);
 
   const forward = direction > 0;
@@ -108,7 +119,7 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
     back.style.top = (sheet.top - stageBox.top) + 'px';
     shade.className = 'turn-shade';
     shade.style.height = sheet.height + 'px';
-    stage.append(back, shade);
+    layer.append(back, shade);
   }
   if (effect === 'cover') moving.classList.add('turn-cover');
   moving.style.zIndex = '1';
@@ -122,14 +133,11 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
     if (finished) return;
     finished = true;
     cancelAnimationFrame(frame);
-    back?.remove();
-    shade?.remove();
-    (accepted ? old : next).remove();
     const kept = accepted ? next : old;
+    layer.replaceWith(kept);
     kept.classList.remove('turn-cover');
     kept.style.zIndex = kept.style.clipPath = kept.style.transform = '';
     stage.classList.remove('turning');
-    stage.style.clipPath = '';
     if (!accepted) {
       old.className = 'reader-spread';
       old.inert = false;
@@ -137,12 +145,13 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
       stage.scrollTop = scrollTop;
     }
     done();
+    kept.dispatchEvent(new Event('turnend'));
   }
   function seek(value: number, startY?: number, dy = 0) {
     progress = Math.min(1, Math.max(0, value));
     const t = forward ? progress : 1 - progress;
     const layout = turnLayout(sheet.width, under.width, t);
-    stage.style.clipPath = 'inset(0 ' + Math.max(0, (stageBox.width - layout.span) / 2) + 'px)';
+    layer.style.clipPath = 'inset(0 ' + Math.max(0, (stageBox.width - layout.span) / 2) + 'px)';
     still.style.transform = shift(effect === 'slide' ? layout.slideIn : layout.coverIn);
     if (effect === 'slide') {
       moving.style.transform = shift(layout.slideOut);
@@ -217,8 +226,10 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
 
   function layout(spread = current()) {
     if (!spread) return;
-    const images = Array.from(spread.querySelectorAll('img'));
-    const sizes = images.map(img => ({ width: img.naturalWidth || 260, height: img.naturalHeight || 350 }));
+    const images = Array.from(spread.querySelectorAll<HTMLImageElement | HTMLCanvasElement>('.reader-img'));
+    const sizes = images.map(img => img instanceof HTMLCanvasElement
+      ? { width: img.width, height: img.height }
+      : { width: img.naturalWidth || 260, height: img.naturalHeight || 350 });
     const scale = pageScale(sizes, { width: stage.clientWidth, height: stage.clientHeight }, settings().fit_mode, zoom);
     images.forEach((img, i) => {
       img.style.width = Math.floor(scale * sizes[i].width) + 'px';
@@ -229,9 +240,6 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
   // content width, but don't cancel a drag when clipping temporarily hides that bar.
   const observer = new ResizeObserver(() => { if (!turn) layout(); });
   observer.observe(stage);
-  stage.addEventListener('load', event => {
-    if ((event.target as Element).closest('.reader-spread')) layout();
-  }, true);
 
   function setZoom(value: number, x = stage.clientWidth / 2, y = stage.clientHeight / 2) {
     const scale = clampZoom(value);
@@ -320,14 +328,17 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
       active.seek(Math.abs(d.dx) / d.width, d.y, d.dy);
     };
     if (ready(next)) show();
-    else void Promise.allSettled(Array.from(next.querySelectorAll('img'), img => img.decode())).then(show);
+    else void waitForSpread(next).then(show);
   }
 
   stage.addEventListener('pointerdown', e => {
     if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest('button')) return;
     moved = false;
+    // Completing the previous release here keeps a fresh press and its click
+    // on the same surface even if the outgoing image is about to disappear.
+    turn?.finish();
     const pan = zoom !== 1 || webtoon()
-      || (settings().fit_mode === 'original' && !turn && stage.scrollWidth > stage.clientWidth + 1);
+      || (settings().fit_mode === 'original' && stage.scrollWidth > stage.clientWidth + 1);
     drag = {
       id: e.pointerId, x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop,
       pan, width: Math.max(1, current()?.offsetWidth || stage.clientWidth), dx: 0, dy: 0,
@@ -419,6 +430,7 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
       if (!direction) interrupt();
       else turn?.hurry();
     },
+    refresh: () => { if (!turn) layout(); },
     reset: () => setZoom(1),
     zoomed: () => zoom !== 1,
     zoomBy: (factor: number) => setZoom(factor ? zoom * factor : 1),

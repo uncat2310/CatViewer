@@ -4,6 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class TagNavigationTest {
+    @Test fun compactLabelsPreserveStableColorPriority() {
+        val keys = listOf("plain", "second", "third", "fourth", "last")
+        assertEquals(keys.take(3), leadingCatalogTags(keys, emptyMap()))
+        assertEquals(listOf("second", "last", "plain"), leadingCatalogTags(keys, mapOf("last" to 1, "second" to 2)))
+        assertEquals(listOf("second", "third", "fourth"), leadingCatalogTags(keys, keys.drop(1).associateWith { 1 }))
+        assertEquals(emptyList<String>(), leadingCatalogTags(emptyList(), mapOf("last" to 1)))
+    }
+
     @Test
     fun profileSettingsDoNotShareAnonymousCatalogSnapshots() {
         val session = Session("11", "fixtureOnly")
@@ -115,8 +123,8 @@ class TagNavigationTest {
 
     @Test
     fun versionBumpIsRecognizedAsNewerForOtaUpgrade() {
-        assertEquals("3.1.6", CURRENT_APP_VERSION)
-        assertEquals(true, isNewerVersion("3.1.1", "v3.1.6"))
+        assertEquals("3.1.7", CURRENT_APP_VERSION)
+        assertEquals(true, isNewerVersion("3.1.1", "v3.1.7"))
         assertEquals(true, isNewerVersion("3.0.0", "v3.1.0"))
         assertEquals(true, isNewerVersion("2.1.8", "v2.1.9"))
         assertEquals(true, isNewerVersion("2.1.16", "v3.0.0"))

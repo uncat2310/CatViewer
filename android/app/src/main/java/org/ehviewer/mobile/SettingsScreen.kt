@@ -182,7 +182,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                if (session.connected) "ID ${session.member}" else "未登录账号",
+                                if (session.connected) "已登录" else "未登录账号",
                                 style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
                             )
                             Text(

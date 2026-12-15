@@ -430,3 +430,148 @@ struct TagSettingsLink: View {
         .accessibilityHint("在浏览器打开 E-Hentai 的 My Tags")
     }
 }
+
+extension FavoriteFolder {
+    var displayName: String {
+        label.isEmpty || label == "Favorites \(slot)" ? "收藏夹 \(slot + 1)" : label
+    }
+}
+
+struct CloudFoldersBar: View {
+    let folders: [FavoriteFolder]
+    let selected: Int?
+    let select: (Int?) -> Void
+    let repository: GalleryRepository
+    let session: Session
+    let refresh: () -> Void
+    @State private var remembered: [Int: String] = [:]
+    @State private var editing: FavoriteFolder?
+
+    private func label(_ slot: Int) -> String {
+        let raw = remembered[slot] ?? folders.first { $0.slot == slot }?.label
+        return FavoriteFolder(slot: slot, label: raw ?? "").displayName
+    }
+
+    private func chip(_ slot: Int?) -> some View {
+        let active = selected == slot
+        return Button { select(slot) } label: {
+            HStack(spacing: 6) {
+                if let slot {
+                    #if os(macOS)
+                    let palette: [Color] = [.gray, .red, .orange, .yellow, .green, .mint, .cyan, .blue, .purple, .pink]
+                    Circle().fill(palette[slot]).frame(width: 8, height: 8)
+                    #else
+                    CategoryDot(color: CatTheme.favoriteSlotColor(slot), size: 8)
+                    #endif
+                }
+                Text(slot.map(label) ?? "全部").lineLimit(1).frame(maxWidth: slot == nil ? nil : 160)
+            }
+            .font(.callout.weight(active ? .semibold : .regular))
+            #if os(macOS)
+            .padding(.horizontal, 4)
+            #endif
+            #if os(iOS)
+            .frame(minHeight: 30)
+            #endif
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered).buttonBorderShape(.capsule)
+        .tint(active ? Color.accentColor : .secondary)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .contextMenu {
+            if let slot { Button("重命名…") { editing = FavoriteFolder(slot: slot, label: label(slot)) } }
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            chip(nil)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(0..<10, id: \.self) { slot in chip(slot).id(slot) }
+                    }.padding(.vertical, 4)
+                }
+                .onChange(of: selected, initial: true) { _, value in
+                    if let value { proxy.scrollTo(value) } else { proxy.scrollTo(0, anchor: .leading) }
+                }
+            }
+            Menu {
+                ForEach(0..<10, id: \.self) { slot in
+                    Button { select(slot) } label: {
+                        if selected == slot { Label(label(slot), systemImage: "checkmark") }
+                        else { Text(label(slot)) }
+                    }
+                }
+                Divider()
+                Button("重命名收藏夹…") {
+                    let slot = selected ?? 0
+                    editing = FavoriteFolder(slot: slot, label: label(slot))
+                }
+            } label: { Label("管理收藏夹", systemImage: "folder").labelStyle(.iconOnly) }
+        }
+        .onChange(of: folders, initial: true) { _, loaded in
+            for folder in loaded { remembered[folder.slot] = folder.label }
+        }
+        .sheet(item: $editing) { folder in
+            CloudInputSheet(folder: folder, labels: (0..<10).map(label)) { slot, name in
+                try await repository.renameFolder(slot: slot, name: name, session: session)
+                remembered[slot] = name
+                refresh()
+            }
+        }
+    }
+}
+
+struct CloudInputSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var folder: FavoriteFolder? = nil
+    var labels: [String] = []
+    let submit: (Int, String) async throws -> Void
+    @State private var slot = 0
+    @State private var text = ""
+    @State private var busy = false
+    @State private var failure: String?
+    private var cleaned: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(folder == nil ? "发表评论" : "重命名收藏夹").font(.headline)
+            if folder != nil {
+                Picker("收藏夹", selection: $slot) {
+                    ForEach(labels.indices, id: \.self) { i in Text(labels[i]).tag(i) }
+                }.onChange(of: slot) { _, i in text = labels[i]; failure = nil }
+                TextField("新名称", text: $text)
+                Text("同步到站点 · \(text.utf16.count)/20").foregroundStyle(.secondary)
+            } else {
+                TextField("写下你的评论", text: $text, axis: .vertical).lineLimit(4...9)
+                Text("评论会以当前账号公开发表。").foregroundStyle(.secondary)
+            }
+            if let failure { Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(folder == nil ? "发表" : "保存") {
+                    guard !busy else { return }
+                    busy = true
+                    failure = nil
+                    Task {
+                        defer { busy = false }
+                        do { try await submit(slot, cleaned); dismiss() }
+                        catch { failure = error.userMessage }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(cleaned.isEmpty || (folder != nil && (cleaned.utf16.count > 20 || labels[slot] == cleaned)))
+            }
+        }
+        .disabled(busy).interactiveDismissDisabled(busy)
+        .overlay { if busy { ProgressView() } }
+        .textFieldStyle(.roundedBorder).padding(20)
+        #if os(macOS)
+        .frame(width: 420)
+        #else
+        .presentationDetents([.medium, .large])
+        #endif
+        .onAppear { if let folder { slot = folder.slot; text = folder.label } }
+    }
+}

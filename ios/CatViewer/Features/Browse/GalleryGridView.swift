@@ -291,7 +291,7 @@ private struct GalleryTagStrip: View {
     let tags: [CatalogTag]
 
     var body: some View {
-        let ordered = tags.filter { $0.color != nil } + tags.filter { $0.color == nil }
+        let ordered = Self.leadingTags(tags)
         ViewThatFits(in: .horizontal) {
             row(ordered, limit: 4)
             row(ordered, limit: 2)
@@ -299,6 +299,15 @@ private struct GalleryTagStrip: View {
         }
         .lineLimit(1)
         .font(.caption.weight(.medium))
+    }
+
+    // ViewThatFits displays at most four tags. Keep their order without sorting the entire gallery.
+    static func leadingTags(_ tags: [CatalogTag]) -> [CatalogTag] {
+        var leading = Array(tags.lazy.filter { $0.color != nil }.prefix(4))
+        if leading.count < 4 {
+            leading += tags.lazy.filter { $0.color == nil }.prefix(4 - leading.count)
+        }
+        return leading
     }
 
     private func row(_ ordered: [CatalogTag], limit: Int) -> some View {
@@ -311,8 +320,8 @@ private struct GalleryTagStrip: View {
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .background(paint?.background ?? CatTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 6))
             }
-            if ordered.count > limit {
-                Text("+\(ordered.count - limit)").foregroundStyle(CatTheme.inkSecondary).fixedSize()
+            if tags.count > limit {
+                Text("+\(tags.count - limit)").foregroundStyle(CatTheme.inkSecondary).fixedSize()
             }
         }
     }

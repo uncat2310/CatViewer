@@ -174,10 +174,15 @@ final class ImageCache: @unchecked Sendable {
         limit: Int = 25,
         maxPixelSize: CGFloat = 520
     ) {
-        let targets = galleries.prefix(limit).map(\.cover).filter { !$0.isEmpty }
-        guard !targets.isEmpty else { return }
+        let candidates = galleries.prefix(limit)
+        guard !candidates.isEmpty else { return }
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
+            var seen = Set<String>()
+            let targets = candidates.map(\.cover).filter {
+                !$0.isEmpty && seen.insert($0).inserted && self.cachedCover(urlString: $0, maxPixelSize: maxPixelSize) == nil
+            }
+            guard !targets.isEmpty else { return }
             var iterator = targets.makeIterator()
             await withTaskGroup(of: Void.self) { group in
                 func enqueueNext() {

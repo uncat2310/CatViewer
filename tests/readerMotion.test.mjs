@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clampZoom, crease, turnLayout, pageScale, shouldFinishTurn, turnDirection } from '../src/readerMotion.ts';
+import { clampZoom, crease, firstPaint, turnLayout, pageScale, shouldFinishTurn, turnDirection, waitForSpread } from '../src/readerMotion.ts';
 
 test('zoom bounds and reset', () => {
   assert.deepEqual([0, .75, 1, 6.1, NaN].map(clampZoom), [.35, .75, 1, 6, 1]);
@@ -59,4 +59,24 @@ test('reflection fixes the crease, preserves length and keeps corners inside the
       }
     }
   }
+});
+
+test('double-page turns wait for both first paints, not the full image downloads', async () => {
+  const boxes = [{}, {}];
+  const spread = {
+    querySelectorAll(selector) {
+      assert.equal(selector, '.reader-img-box');
+      return boxes;
+    },
+  };
+  const pages = boxes.map(() => Promise.withResolvers());
+  boxes.forEach((box, i) => firstPaint.set(box, pages[i].promise));
+  let shown = false;
+  const turn = waitForSpread(spread).then(() => { shown = true; });
+  pages[1].resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(shown, false);
+  pages[0].resolve();
+  await turn;
+  assert.equal(shown, true);
 });

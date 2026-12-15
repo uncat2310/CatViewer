@@ -1,14 +1,14 @@
 # CatViewer for iPhone and iPad
 
-**[下载 v3.1.6 通用 IPA](https://github.com/uncat2310/CatViewer/releases/download/v3.1.6/CatViewer-iOS_3.1.6.ipa)** · [全部平台](../README.md#下载与安装) · [English](#english)
+**[下载 v3.1.7 通用 IPA](https://github.com/uncat2310/CatViewer/releases/download/v3.1.7/CatViewer-iOS_3.1.7.ipa)** · [全部平台](../README.md#下载与安装) · [English](#english)
 
 ## 安装和更新
 
-iPhone 和 iPad 共用 `CatViewer-iOS_3.1.6.ipa`，需要 iOS 或 iPadOS 17 及以上。
+iPhone 和 iPad 共用 `CatViewer-iOS_3.1.7.ipa`，需要 iOS 或 iPadOS 17 及以上。
 
 **GitHub 提供的是未签名 IPA，下载后需自行签名安装。** 如果你使用 Xcode，也可以按下方步骤从源码运行到自己的设备。
 
-在「设置 → 软件更新」中检查版本。发现新版后，前往 [GitHub 发布页](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.6) 下载 IPA，按原来的签名方式安装。Mac 请使用[原生 macOS 版](../macos/README.md)。
+在「设置 → 软件更新」中检查版本。发现新版后，前往 [GitHub 发布页](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.7) 下载 IPA，按原来的签名方式安装。Mac 请使用[原生 macOS 版](../macos/README.md)。
 
 ## 阅读和下载
 
@@ -41,6 +41,6 @@ xcodebuild build -project CatViewer.xcodeproj -scheme CatViewer \
 
 ## English
 
-[Download the universal IPA](https://github.com/uncat2310/CatViewer/releases/download/v3.1.6/CatViewer-iOS_3.1.6.ipa) for iOS and iPadOS 17 or later. **The IPA is unsigned.** Sign it before installation or select your development team in Xcode and run the project on your device.
+[Download the universal IPA](https://github.com/uncat2310/CatViewer/releases/download/v3.1.7/CatViewer-iOS_3.1.7.ipa) for iOS and iPadOS 17 or later. **The IPA is unsigned.** Sign it before installation or select your development team in Xcode and run the project on your device.
 
 The SwiftUI client supports single pages, two-page spreads in either direction, vertical scrolling, offline reading and CBZ/ZIP export. The iPad layout supports split view and keyboard controls. [Build and test instructions](#构建和测试)

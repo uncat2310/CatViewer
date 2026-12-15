@@ -1,7 +1,6 @@
 package org.ehviewer.mobile
 
 import android.animation.ValueAnimator
-import android.os.Build
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
@@ -11,14 +10,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Numbers
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -36,7 +27,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -94,7 +84,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -212,7 +201,6 @@ fun BrowseScreen(
     var bookmarks by rememberSaveable { mutableStateOf(false) }
     var filters by rememberSaveable { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
-    val backdrop = rememberPagerBackdrop(prefs.continuousScroll, gridState)
     val scope = rememberCoroutineScope()
     var headerHeightPx by remember { mutableFloatStateOf(with(density) { 148.dp.toPx() }) }
     // Keep scroll offset in a state holder read ONLY in graphicsLayer / drawBehind (0 recompositions at 120Hz).
@@ -317,7 +305,6 @@ fun BrowseScreen(
         ) {
             GalleryGrid(
                 grid = gridState,
-                backdrop = backdrop,
                 rankingSite = state.request.site.takeIf { state.request.channel == Channel.Top },
                 compact = prefs.compactCatalog,
                 topPad = 0.dp,
@@ -574,7 +561,6 @@ fun BrowseScreen(
                     gridState.scrollToItem(if (page == 1) 0 else index)
                 }
             },
-            backdrop = backdrop,
             bottom = pagerBottom,
             onScrollTop = {
                 scope.launch {
@@ -841,7 +827,6 @@ fun ShelfScreen(
 
     val localGrid = rememberLazyGridState()
     val cloudGrid = rememberLazyGridState()
-    val backdrop = rememberPagerBackdrop(prefs.continuousScroll && shelf == Shelf.Cloud, cloudGrid)
     val scope = rememberCoroutineScope()
     val latestResume by vm.latestResume.collectAsStateWithLifecycle()
     val cloudLivePage = rememberContinuousCatalogPage(
@@ -941,6 +926,7 @@ fun ShelfScreen(
                 )
             }
         } else {
+            androidx.compose.runtime.key(session.cacheKey) { CloudFoldersBar(state, vm) }
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(dockScroll)) {
                 PullToRefreshBox(
                     isRefreshing = state.pullRefreshing,
@@ -949,7 +935,6 @@ fun ShelfScreen(
                 ) {
                     GalleryGrid(
                         grid = cloudGrid,
-                        backdrop = backdrop,
                         items = state.result.value?.galleries.orEmpty(),
                         onOpen = vm::showDetail,
                         onRemoveCloud = { pendingRemoval = it },
@@ -970,31 +955,6 @@ fun ShelfScreen(
                                     )
                                     CloudSortMenu(state.request.sortByPosted, vm::cloudSort)
                                 }
-                                val folders = state.result.value?.folders.orEmpty()
-                                if (folders.isNotEmpty()) {
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        FilterChip(
-                                            selected = state.request.folder == null,
-                                            onClick = { vm.cloudFolder(null) },
-                                            label = { Text("全部") },
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        folders.forEach { folder ->
-                                            FilterChip(
-                                                selected = state.request.folder == folder.slot,
-                                                onClick = { vm.cloudFolder(folder.slot) },
-                                                leadingIcon = { CategoryDot(favoriteSlotColor(folder.slot), 7.dp) },
-                                                label = { Text(folder.label, maxLines = 1) },
-                                                shape = RoundedCornerShape(10.dp)
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         },
                         footer = { full("cloud-footer") { CatalogFooter(state, vm, true, prefs.continuousScroll) } }
@@ -1013,7 +973,6 @@ fun ShelfScreen(
                         if (index == null) vm.jumpCatalog(true, page)
                         else scope.launch { cloudGrid.scrollToItem(if (page == 1) 0 else index) }
                     },
-                    backdrop = backdrop,
                     bottom = pagerBottom,
                     onScrollTop = {
                         scope.launch {
@@ -1067,7 +1026,6 @@ private fun CloudSortMenu(byPosted: Boolean, onSelect: (Boolean) -> Unit) {
 private fun GalleryGrid(
     grid: LazyGridState,
     items: List<Gallery>,
-    backdrop: PagerBackdrop? = null,
     rankingSite: Site? = null,
     onOpen: (Gallery) -> Unit,
     onRemoveCloud: ((Gallery) -> Unit)? = null,
@@ -1096,17 +1054,18 @@ private fun GalleryGrid(
         var prefetched = emptySet<String>()
         snapshotFlow {
             val last = grid.layoutInfo.visibleItemsInfo.lastOrNull { it.contentType == "gallery" }
-            val list = currentItems
-            val index = (last?.index ?: -1) - headerCount
-            if (index < 0 || list.getOrNull(index)?.key != last?.key) emptySet()
-            else buildSet {
+            // Observe the row boundary only. Pixel scroll offsets change every frame.
+            Triple(last?.index, last?.key, currentItems)
+        }.collectLatest { (lastIndex, key, list) ->
+            val index = (lastIndex ?: return@collectLatest) - headerCount
+            if (index < 0 || list.getOrNull(index)?.key != key) return@collectLatest
+            delay(80)
+            val upcoming = buildSet {
                 for (next in index + 1..minOf(list.lastIndex, index + 8)) {
                     val cover = list[next].cover
                     if (cover.isNotBlank()) add(cover)
                 }
             }
-        }.collectLatest { upcoming ->
-            delay(80)
             for (cover in upcoming - prefetched) {
                 context.imageLoader.enqueue(coverImageRequest(context, cover, compact))
             }
@@ -1117,7 +1076,7 @@ private fun GalleryGrid(
     LazyVerticalGrid(
         columns = if (compact) GridCells.Adaptive(340.dp) else GridCells.Adaptive(154.dp),
         state = grid,
-        modifier = Modifier.fillMaxSize().clipToBounds().recordForPager(backdrop),
+        modifier = Modifier.fillMaxSize().clipToBounds(),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topPad, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
         horizontalArrangement = Arrangement.spacedBy(11.dp)
@@ -1321,12 +1280,15 @@ private fun CompactGalleryCard(
 @Composable
 private fun CatalogTagStrip(gallery: Gallery) {
     val keys = remember(gallery.tagKeys, gallery.tagColors) {
-        gallery.tagKeys.sortedByDescending { it in gallery.tagColors }.take(3)
+        leadingCatalogTags(gallery.tagKeys, gallery.tagColors)
     }
     if (keys.isEmpty()) return
     val context = LocalContext.current.applicationContext
-    val labels by produceState(emptyMap<String, String>(), keys) {
-        value = withContext(Dispatchers.IO) { TagTools.translations(context, keys) }
+    val labels = androidx.compose.runtime.key(keys) {
+        val cached = remember { TagTools.cachedTranslations(keys) }
+        cached ?: produceState(emptyMap<String, String>()) {
+            value = withContext(Dispatchers.IO) { TagTools.translations(context, keys) }
+        }.value
     }
     val colors = MaterialTheme.colorScheme
     Row(
@@ -1642,31 +1604,6 @@ private fun rememberContinuousCatalogPage(
 internal fun loadedPageIndex(boundaries: List<PageBoundary>, page: Int, headerCount: Int): Int? =
     boundaries.firstOrNull { it.page == page }?.let { it.startIndex + headerCount }
 
-// Reuse the grid display list. Only the small clipped layer behind the controls is blurred.
-private class PagerBackdrop(val layer: GraphicsLayer, val grid: LazyGridState) {
-    var origin by mutableStateOf(Offset.Zero)
-}
-
-@Composable
-private fun rememberPagerBackdrop(enabled: Boolean, grid: LazyGridState): PagerBackdrop? {
-    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-    val layer = rememberGraphicsLayer()
-    return remember(layer, grid) { PagerBackdrop(layer, grid) }
-}
-
-private fun Modifier.recordForPager(backdrop: PagerBackdrop?): Modifier {
-    if (backdrop == null) return this
-    return onGloballyPositioned { backdrop.origin = it.positionInRoot() }.drawWithContent {
-        // Draw directly during flings. The pager uses its opaque material until scrolling stops.
-        if (backdrop.grid.isScrollInProgress) {
-            drawContent()
-        } else {
-            backdrop.layer.record { this@drawWithContent.drawContent() }
-            drawLayer(backdrop.layer)
-        }
-    }
-}
-
 @Composable
 private fun FloatingPagePill(
     visible: Boolean,
@@ -1677,7 +1614,6 @@ private fun FloatingPagePill(
     canScrollUp: Boolean,
     onJump: (Int) -> Unit,
     onScrollTop: () -> Unit,
-    backdrop: PagerBackdrop?,
     bottom: Dp,
     modifier: Modifier = Modifier
 ) {
@@ -1686,7 +1622,6 @@ private fun FloatingPagePill(
     val haptic = LocalHapticFeedback.current
     val animEnabled = ValueAnimator.areAnimatorsEnabled()
     val inset by animateDpAsState(bottom, if (animEnabled) tween(180) else snap(), label = "pagerInset")
-    var origin by remember { mutableStateOf(Offset.Zero) }
 
     AnimatedVisibility(
         visible = visible,
@@ -1697,18 +1632,10 @@ private fun FloatingPagePill(
         Box(
             Modifier.clip(CircleShape)
                 .border(BorderStroke(1.dp, extra.cardBorder), CircleShape)
-                .onGloballyPositioned { origin = it.positionInRoot() }
         ) {
-            val resting = backdrop?.takeUnless { it.grid.isScrollInProgress }
-            if (resting != null) {
-                Box(Modifier.matchParentSize().blur(16.dp).drawBehind {
-                    val delta = resting.origin - origin
-                    translate(delta.x, delta.y) { drawLayer(resting.layer) }
-                })
-            }
             CatalogPageMenu(state, page, vm, cloud, continuous = true, onJump = onJump) { expanded, open ->
                 Row(
-                    Modifier.background(extra.glassSurface.copy(alpha = if (resting != null) 0.89f else 0.97f)),
+                    Modifier.background(extra.glassSurface.copy(alpha = 0.97f)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(

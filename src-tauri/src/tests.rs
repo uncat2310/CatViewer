@@ -1127,3 +1127,46 @@ fn paste_preview_ignores_noise_and_does_not_echo_credentials() {
     assert!(crate::preview_cookie_input(raw + "; ipb_member_id=43").is_err());
     assert!(crate::preview_cookie_input("ipb_member_id=42; other=ipb_pass_hash=fixtureOnly".into()).is_err());
 }
+
+#[test]
+fn cloud_rename_preserves_other_preferences() {
+    use crate::gallery::{folder_fields, folder_saved};
+    let names: String = (0..10)
+        .map(|slot| format!("<input name='favorite_{slot}' value='A &amp; B'>"))
+        .collect();
+    let html = format!(
+        "<form method='post'>{names}
+         <input name='enabled' type='checkbox' checked><input name='off' type='checkbox'>
+         <input name='disabled' disabled><input name='token' type='hidden' value='kept'>
+         <select name='co'><option>one</option><option selected value='2'>two</option></select>
+         <textarea name='xu'>line &amp; next</textarea><input name='apply' type='submit' value='Apply'></form>"
+    );
+    let values: std::collections::HashMap<_, _> = folder_fields(&html, 9, "新名称")
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(values["favorite_9"], "新名称");
+    assert_eq!(values["favorite_0"], "A & B");
+    assert_eq!(values["enabled"], "on");
+    assert_eq!(values["co"], "2");
+    assert_eq!(values["xu"], "line & next");
+    assert_eq!(values["token"], "kept");
+    assert!(!values.contains_key("off"));
+    assert!(!values.contains_key("disabled"));
+    assert!(folder_saved(&html, 9, "A & B"));
+    assert!(!folder_saved(&html, 9, "新名称"));
+    assert!(folder_fields(&html.replace("favorite_5", "other"), 9, "新名称").is_err());
+    assert!(folder_fields(&html, 9, &"x".repeat(21)).is_err());
+}
+
+#[test]
+fn gallery_comment_requires_editor_and_reads_only_bodies() {
+    let html = "<div class='c6'>first &amp; last</div><p>unrelated</p>";
+    let (allowed, old) = crate::gallery::comment_bodies(html);
+    assert!(!allowed);
+    assert_eq!(old, ["first & last"]);
+    let page = format!("{html}<textarea name='commenttext_new'></textarea><div class='c6'>new</div>");
+    let (allowed, new) = crate::gallery::comment_bodies(&page);
+    assert!(allowed);
+    assert_eq!(new, ["first & last", "new"]);
+}

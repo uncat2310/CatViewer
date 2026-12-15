@@ -13,7 +13,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock, mpsc},
+    sync::{Arc, Mutex, RwLock, atomic::{AtomicU64, Ordering}, mpsc},
     time::{Duration, Instant},
 };
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore};
@@ -250,6 +250,16 @@ impl From<&str> for PageQuality {
     }
 }
 
+impl PageQuality {
+    fn lookahead(self, requested: usize) -> usize {
+        requested.min(match self {
+            Self::Standard => 6,
+            Self::PreferOriginal => 2,
+            Self::StrictOriginal => 1,
+        })
+    }
+}
+
 type InflightCell = Arc<OnceCell<Result<CachedImage, String>>>;
 type OverviewCell = Arc<OnceCell<Result<(), String>>>;
 type DetailCell = Arc<OnceCell<Result<Detail, String>>>;
@@ -299,6 +309,9 @@ pub struct ImageCacheEngine {
     active_slots: Arc<Semaphore>,
     /// Separate pool for background prefetching so it never starves active reads (hot-swappable on settings change)
     prefetch_slots: RwLock<Arc<Semaphore>>,
+    // A new turn supersedes queued work, but never cancels a shared transfer.
+    prefetch_epoch: AtomicU64,
+    read_ahead_slots: RwLock<Arc<Semaphore>>,
     download_metadata: Semaphore,
 }
 
@@ -360,14 +373,22 @@ impl ImageCacheEngine {
             thumb_slots: Arc::new(Semaphore::new(18)),
             active_slots: Arc::new(Semaphore::new(8)),
             prefetch_slots: RwLock::new(Arc::new(Semaphore::new(conc))),
+            prefetch_epoch: AtomicU64::new(0),
+            read_ahead_slots: RwLock::new(Arc::new(Semaphore::new(
+                PageQuality::from(settings.image_quality.as_str()).lookahead(conc),
+            ))),
             download_metadata: Semaphore::new(6),
         })
     }
 
     pub fn apply_concurrency(&self, concurrency: usize) {
         let conc = concurrency.clamp(1, 10);
+        self.prefetch_epoch.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut guard) = self.prefetch_slots.write() {
             *guard = Arc::new(Semaphore::new(conc));
+        }
+        if let Ok(mut guard) = self.read_ahead_slots.write() {
+            *guard = Arc::new(Semaphore::new(self.quality().lookahead(conc)));
         }
     }
 
@@ -487,6 +508,7 @@ impl ImageCacheEngine {
     }
 
     pub fn clear_metadata_caches(&self) {
+        self.prefetch_epoch.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut c) = self.catalog_cache.lock() {
             c.clear();
         }
@@ -517,7 +539,7 @@ impl ImageCacheEngine {
 
     /// Selectively invalidates favorites.php catalog entries and a specific gallery's detail cache
     /// so cloud favorite edits reflect immediately without flushing unrelated feed caches.
-    pub fn invalidate_cloud_favorite_caches(&self, gallery_url: &str) {
+    pub fn invalidate_folder_lists(&self) {
         self.evict_meta_matching(&self.catalog_cache, "c", |k| k.contains("favorites.php"));
         // Also clear default favorites.php disk files in case they were only on disk
         for base in [
@@ -535,6 +557,10 @@ impl ImageCacheEngine {
                 }
             }
         }
+    }
+
+    pub fn invalidate_cloud_favorite_caches(&self, gallery_url: &str) {
+        self.invalidate_folder_lists();
         self.evict_meta_matching(&self.detail_cache, "d", |k| k.starts_with(gallery_url));
         let _ = fs::remove_file(self.meta_disk_path("d", &self.metadata_key(gallery_url)));
     }
@@ -696,10 +722,15 @@ impl ImageCacheEngine {
         let cap = total.min(5000);
         let folder = gid.to_string();
         let mut found = vec![false; cap + 1];
-        for (page, _) in page_files(&self.downloads_dir.join(&folder), cap, false)
-            .chain(page_files(&self.cache_pages_dir.join(folder), cap, true))
-        {
+        // Report only pages load_page can serve without another network request.
+        let quality = self.quality();
+        for (page, _) in page_files(&self.downloads_dir.join(&folder), cap, false) {
             found[page] = true;
+        }
+        for (page, file) in page_files(&self.cache_pages_dir.join(folder), cap, true) {
+            if quality == PageQuality::Standard || file.file_name().to_string_lossy().ends_with("_orig.bin") {
+                found[page] = true;
+            }
         }
 
         // Also include hot RAM pages not yet flushed to disk
@@ -707,6 +738,8 @@ impl ImageCacheEngine {
         if let Ok(mem) = self.page_mem.lock() {
             for k in mem.map.keys() {
                 if let Some(rest) = k.strip_prefix(&prefix)
+                    && (quality == PageQuality::Standard || rest.ends_with(":o")
+                        || (quality == PageQuality::PreferOriginal && rest.ends_with(":fallback")))
                     && let Some(num_part) = rest.split(':').next()
                     && let Ok(p) = num_part.parse::<usize>()
                     && p >= 1
@@ -811,8 +844,19 @@ impl ImageCacheEngine {
         force_reload: bool,
         is_prefetch: bool,
     ) -> Result<CachedImage, String> {
+        // Never publish a page as in-flight while waiting behind speculative work.
+        // A visible page can then use the reader pool immediately.
+        let _slot = if is_prefetch {
+            Some(self.background_slots()?.acquire_owned().await.map_err(|_| "预读队列已关闭")?)
+        } else {
+            None
+        };
         let usage = if is_prefetch { PageUse::Prefetch } else { PageUse::Reader };
         self.load_page(gallery_url_str, page, force_reload, usage).await
+    }
+
+    fn background_slots(&self) -> Result<Arc<Semaphore>, String> {
+        self.prefetch_slots.read().map(|s| s.clone()).map_err(|_| "下载队列锁异常".into())
     }
 
     pub async fn download_page(
@@ -841,7 +885,12 @@ impl ImageCacheEngine {
             if force_reload {
                 mem.remove(&standard);
                 mem.remove(&original);
+                mem.remove(&format!("{standard}:fallback"));
             } else if let Some(hit) = mem.get(&original) {
+                return Ok(hit);
+            } else if usage != PageUse::Download && quality == PageQuality::PreferOriginal
+                && let Some(hit) = mem.get(&format!("{standard}:fallback"))
+            {
                 return Ok(hit);
             } else if !want_orig && let Some(hit) = mem.get(&standard) {
                 return Ok(hit);
@@ -916,18 +965,18 @@ impl ImageCacheEngine {
         quality: PageQuality,
         usage: PageUse,
     ) -> Result<CachedImage, String> {
-        let slots = if usage == PageUse::Reader {
-            self.active_slots.clone()
+        let slots = if usage == PageUse::Download {
+            self.background_slots()?
         } else {
-            self.prefetch_slots
-                .read()
-                .map_err(|_| "下载队列锁异常")?
-                .clone()
+            self.active_slots.clone()
         };
-        // Only standard offline downloads can resolve URLs ahead of an image slot.
         let overlap = usage == PageUse::Download && quality == PageQuality::Standard;
         let gate = if overlap { &self.download_metadata } else { slots.as_ref() };
-        let permit = gate.acquire().await.map_err(|_| "下载队列已关闭")?;
+        let permit = if usage == PageUse::Prefetch {
+            None // already admitted before creating the shared page cell
+        } else {
+            Some(gate.acquire().await.map_err(|_| "下载队列已关闭")?)
+        };
         let ptoken = self.resolve_ptoken(base, gid, page).await?;
         let page_url = make_page_url(base, gid, page, &ptoken);
         let is_private = base.host_str() == Some(PRIVATE);
@@ -941,7 +990,12 @@ impl ImageCacheEngine {
 
         // The first HTML request publishes its key before the next prefetch enters.
         if showkey.is_none() && !use_nl_immediately {
-            let _guard = gate.lock().await;
+            // Avoid serialising a foreground page behind a slow speculative HTML lookup.
+            let _guard = if usage == PageUse::Reader {
+                tokio::time::timeout(Duration::from_millis(350), gate.lock()).await.ok()
+            } else {
+                Some(gate.lock().await)
+            };
             showkey = rt.read().await.showkey.clone();
             if showkey.is_none() {
                 info = Some(self.html_image_info(&rt, &page_url, None).await?);
@@ -955,11 +1009,15 @@ impl ImageCacheEngine {
                 .ptokens
                 .get(&(page - 1))
                 .map(|pt| make_page_url(base, gid, page - 1, pt));
-            if let Ok(json) = self
-                .network
-                .showpage_api(is_private, gid, page, &ptoken, &sk, prev_url.as_ref())
-                .await
-            {
+            let api = self.network.showpage_api(is_private, gid, page, &ptoken, &sk, prev_url.as_ref());
+            let response = if usage == PageUse::Download {
+                api.await
+            } else {
+                tokio::time::timeout(Duration::from_secs(4), api)
+                    .await
+                    .unwrap_or_else(|_| Err("页面索引超时".into()))
+            };
+            if let Ok(json) = response {
                 info = parse_showpage_api(base, &json).ok();
             }
         }
@@ -984,7 +1042,7 @@ impl ImageCacheEngine {
 
         let _image_permit = if overlap {
             drop(permit);
-            slots.acquire().await.map_err(|_| "下载队列已关闭")?
+            Some(slots.acquire().await.map_err(|_| "下载队列已关闭")?)
         } else {
             permit
         };
@@ -996,21 +1054,28 @@ impl ImageCacheEngine {
         let mut downloaded_orig = None;
         let mut orig_err = String::new();
 
+        let interactive_preferred = quality == PageQuality::PreferOriginal && usage != PageUse::Download;
         if want_orig
             && let Some(orig_url) = info.origin_image_url.clone()
         {
-            match self
-                .network
-                .picture_with_timeout(orig_url.clone(), Some(&page_url), Duration::from_secs(28))
-                .await
-            {
+            let result = if interactive_preferred {
+                self.network.reader_original(orig_url.clone(), &page_url).await
+            } else {
+                self.network
+                    .picture_with_timeout(orig_url.clone(), Some(&page_url), Duration::from_secs(28))
+                    .await
+            };
+            match result {
                 Ok(ok) => downloaded_orig = Some(ok),
                 Err(first_orig_err) => {
                     // Single gentle backoff retry on transient/rate-limit errors (never hammer fullimg)
                     let is_hard_quota = first_orig_err.contains("509")
                         || first_orig_err.contains("配额上限")
                         || first_orig_err.contains("配额不足");
-                    if !is_hard_quota {
+                    if interactive_preferred && (first_orig_err.contains("HTTP 429") || first_orig_err.contains("HTTP 503") || first_orig_err.contains("（429）")) {
+                        return Err(first_orig_err);
+                    }
+                    if !interactive_preferred && !is_hard_quota {
                         tokio::time::sleep(Duration::from_millis(1600)).await;
                         match self
                             .network
@@ -1033,18 +1098,21 @@ impl ImageCacheEngine {
             return Err(format!("严格原图模式已阻止降级：{orig_err}"));
         } else {
             // Either standard mode, prefer_original fallback, or <img id="img"> is already original (no fullimg link)
-            let first_timeout = if want_orig {
+            let first_timeout = if want_orig && !interactive_preferred {
                 Duration::from_secs(22)
             } else if info.skip_hath_key.is_some() {
                 Duration::from_secs(7)
             } else {
                 Duration::from_secs(18)
             };
-            let ok = match self
-                .network
-                .picture_with_timeout(info.image_url.clone(), Some(&page_url), first_timeout)
-                .await
-            {
+            let image = if interactive_preferred && info.origin_image_url.is_none() {
+                self.network.reader_original(info.image_url.clone(), &page_url).await
+            } else {
+                self.network
+                    .picture_with_timeout(info.image_url.clone(), Some(&page_url), first_timeout)
+                    .await
+            };
+            let ok = match image {
                 Ok(ok) => ok,
                 Err(first_err) => {
                     let Some(nl) = info.skip_hath_key.as_deref() else {
@@ -1079,7 +1147,12 @@ impl ImageCacheEngine {
         };
 
         if let Ok(mut mem) = self.page_mem.lock() {
-            mem.insert(Self::mem_page_key(gid, page, stored_as_orig), cached.clone());
+            // A successful fallback is reusable in this session, never as a strict original.
+            let mut key = Self::mem_page_key(gid, page, stored_as_orig);
+            if !stored_as_orig && quality == PageQuality::PreferOriginal {
+                key.push_str(":fallback");
+            }
+            mem.insert(key, cached.clone());
         }
         // The download manager commits its own atomic copy. Don't queue another full disk write.
         if usage != PageUse::Download {
@@ -1166,6 +1239,8 @@ impl ImageCacheEngine {
         self: &Arc<Self>,
         gallery_url_str: String,
         targets: impl Iterator<Item = usize>,
+        resume: Option<usize>,
+        rapid: bool,
     ) {
         let Some(base) = Url::parse(&gallery_url_str).ok().and_then(gallery_url) else {
             return;
@@ -1175,6 +1250,7 @@ impl ImageCacheEngine {
         };
         let quality = self.quality();
         let orig = quality != PageQuality::Standard;
+        let epoch = self.prefetch_epoch.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         // Fast zero-syscall filter against hot RAM LRU and active inflight requests
         let pending: Vec<usize> = {
             let mem = self.page_mem.lock().ok();
@@ -1184,6 +1260,7 @@ impl ImageCacheEngine {
                     let in_mem = mem.as_ref().is_some_and(|m| {
                         m.contains(&Self::mem_page_key(gid, p, true))
                             || (!orig && m.contains(&Self::mem_page_key(gid, p, false)))
+                            || (quality == PageQuality::PreferOriginal && m.contains(&format!("p:{gid}:{p}:fallback")))
                     });
                     let in_flight = inflight
                         .as_ref()
@@ -1197,24 +1274,47 @@ impl ImageCacheEngine {
         }
         let engine = self.clone();
         tauri::async_runtime::spawn(async move {
+            // Supersede the old queue immediately, but let a burst of page turns
+            // settle before spending bandwidth on pages beyond the visible spread.
+            if rapid {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if engine.prefetch_epoch.load(Ordering::Relaxed) != epoch {
+                    return;
+                }
+            }
             let check = engine.clone();
             let Ok(missing) =
                 tokio::task::spawn_blocking(move || check.missing_pages(gid, pending, orig)).await
             else {
                 return;
             };
+            let Ok(slots) = engine.background_slots() else { return };
+            let Ok(budget) = engine.read_ahead_slots.read().map(|s| s.clone()) else { return };
             for page in missing {
+                if engine.prefetch_epoch.load(Ordering::Relaxed) != epoch {
+                    break;
+                }
+                let Ok(ahead) = budget.clone().acquire_owned().await else { break };
+                let Ok(permit) = slots.clone().acquire_owned().await else { break };
+                if engine.prefetch_epoch.load(Ordering::Relaxed) != epoch || engine.quality() != quality {
+                    break;
+                }
                 let e = engine.clone();
                 let u = gallery_url_str.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = e.get_page(&u, page, false, true).await;
-                });
+                let transfer = async move {
+                    let _permits = (ahead, permit);
+                    let _ = e.load_page(&u, page, false, PageUse::Prefetch).await;
+                };
+                if Some(page) == resume {
+                    transfer.await;
+                } else {
+                    tauri::async_runtime::spawn(transfer);
+                }
             }
         });
     }
 
-    /// Pre-warms the first few pages (e.g. resumePage..+3) the moment a gallery detail opens,
-    /// so clicking "开始阅读" shows Page 1 immediately from RAM cache!
+    /// Pre-warm the resume page when opening details.
     pub fn prewarm_gallery(
         self: &Arc<Self>,
         gallery_url_str: String,
@@ -1226,7 +1326,10 @@ impl ImageCacheEngine {
             return;
         }
         let start = start_page.clamp(1, total);
-        self.spawn_prefetch_pages(gallery_url_str, (start..=total).take(preload_count.min(4)));
+        // Warm the resume page first. Do not let several full-size downloads
+        // race the first page for the gallery key or the available bandwidth.
+        let count = preload_count.min(1 + self.quality().lookahead(3));
+        self.spawn_prefetch_pages(gallery_url_str, (start..=total).take(count), Some(start), false);
     }
 
     /// Spawns background prefetch tasks for [center+1 ..= center+ahead] and [center-1]
@@ -1235,6 +1338,7 @@ impl ImageCacheEngine {
         gallery_url_str: String,
         center_page: usize,
         total: usize,
+        rapid: bool,
     ) {
         let ahead = self.config.get_settings().preload_count;
         if ahead == 0 || total == 0 {
@@ -1245,6 +1349,8 @@ impl ImageCacheEngine {
         self.spawn_prefetch_pages(
             gallery_url_str,
             ahead_pages.chain((start > 1).then_some(start - 1)),
+            None,
+            rapid,
         );
     }
 

@@ -9,6 +9,44 @@ final class ReaderParityTests: XCTestCase {
     private let png = Data(
         base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
 
+    @MainActor
+    func testReaderPageInspectorSurvivesQuickReopen() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            UserDefaults.standard.removeObject(forKey: "page." + sha256Hex(folder.path))
+        }
+        for number in 1...6 { try png.write(to: folder.appendingPathComponent("\(number).png")) }
+        let reader = Reading(.file(folder), model: MacModel(), local: try LocalBook(url: folder))
+        reader.mode = .single
+        let panel = NSPanel(
+            contentRect: NSRect(x: -2800, y: 0, width: 980, height: 570),
+            styleMask: [.titled, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.contentViewController = NSHostingController(rootView: ReaderView(reader: reader))
+        panel.orderBack(nil)
+        defer { panel.close() }
+        func hasIndex(_ view: NSView) -> Bool {
+            if let list = view as? NSTableView { return list.numberOfRows == 6 && !list.isHiddenOrHasHiddenAncestor }
+            return view.subviews.contains(where: hasIndex)
+        }
+        let root = try XCTUnwrap(panel.contentView)
+        try await Task.sleep(for: .milliseconds(300))
+        reader.showPages = true
+        try await Task.sleep(for: .milliseconds(480))
+        XCTAssertTrue(hasIndex(root))
+        reader.showPages = false
+        try await Task.sleep(for: .milliseconds(80))
+        reader.showPages = true
+        try await Task.sleep(for: .milliseconds(760))
+        XCTAssertTrue(hasIndex(root))
+        reader.showPages = false
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertFalse(hasIndex(root))
+        XCTAssertEqual(reader.page, 1)
+    }
+
     func testSlideJoinsImageEdgesInBothDirections() throws {
         let viewport = CGSize(width: 940, height: 520)
         func makePage(_ w: CGFloat, _ color: CIColor) throws -> PageSurface {

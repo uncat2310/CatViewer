@@ -369,6 +369,10 @@ actor NetworkClient {
 
             if let payload = body, currentURL.host?.lowercased() == start.host?.lowercased() {
                 req.httpMethod = "POST"
+                if !isAPI, let host = start.host {
+                    req.setValue("https://\(host)", forHTTPHeaderField: "Origin")
+                    req.setValue(start.absoluteString, forHTTPHeaderField: "Referer")
+                }
                 req.httpBody = payload
                 if let contentType {
                     req.setValue(contentType, forHTTPHeaderField: "Content-Type")

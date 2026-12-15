@@ -2,7 +2,8 @@ import { readSearches, validSearch, tagColor, tagPaint, localTags, taggedGallery
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, localImage, pageSrc, thumbSrc } from './api';
-import { bindReaderMotion, turnDirection } from './readerMotion';
+import { bindReaderMotion, firstPaint, turnDirection, waitForSpread } from './readerMotion';
+import { ReaderPreviews } from './readerPreview';
 import appLogoUrl from './assets/app-logo.png';
 import {
   EH_CATEGORIES,
@@ -30,7 +31,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.6';
+const APP_VERSION = '3.1.7';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -344,7 +345,7 @@ let savedScroll = 0;
 let readerPage = 1;
 let readerHudHidden = false;
 let readerFullscreen = false;
-let readerCachedCount = 0;
+let readerCachedPages = new Set<number>();
 let readerReturnView: 'detail' | 'downloads' | 'list' = 'detail';
 let cancelCachePoll: (() => void) | null = null;
 let webtoonObserver: IntersectionObserver | null = null;
@@ -367,6 +368,12 @@ let settingsQueue = Promise.resolve();
 let draftField: HTMLInputElement | undefined;
 let draftTimer: number | undefined;
 const preparedPages = new Map<string, HTMLImageElement>();
+const decodedPages = new WeakSet<HTMLImageElement>();
+let previews: ReaderPreviews | undefined;
+let lastPagedTurn = -Infinity;
+let nextWarmup: number | undefined;
+let pendingFull: number | undefined;
+const deferredImages = new WeakMap<HTMLElement, () => void>();
 let slowPageTimer: number | undefined;
 
 function clearPageWait() {
@@ -1083,6 +1090,18 @@ async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
     (msg) => (detail ? `加载画廊预览失败：${msg}` : null),
     overviewPage === 0,
   );
+  // Use the time spent on details to decode the resume page in WebView2 too.
+  // This joins the native warm-up and reuses the same element on reader entry.
+  if (seq === requestSeq && view === 'detail' && detail && detail.total > 0 &&
+      overviewPage === 0 && settings.preload_count > 0 && settings.reader_mode !== 'webtoon') {
+    const page = entries.get(detail.gallery.url)?.page ?? 1;
+    const resume = page > 0 && page <= detail.total ? page : 1;
+    preparePage(detail.gallery.url, resume, detail.total);
+    if (Object.keys(detail.previews).length) {
+      previews = new ReaderPreviews(detail);
+      previews.warm(resume);
+    }
+  }
 }
 
 function applyTheme(theme: AppSettings['theme'], resolvedOverride?: 'light' | 'dark') {
@@ -1653,33 +1672,56 @@ function layoutButton() {
   return `<button type="button" class="icon-btn" data-action="toggle-layout" aria-label="${label}" title="${label}">${icon(listMode ? 'grid' : 'list', 16)}</button>`;
 }
 
+let rowTagObserver: IntersectionObserver | undefined;
+function stopRowTagObserver() {
+  rowTagObserver?.disconnect();
+  rowTagObserver = undefined;
+}
+
 function toggleGalleryLayout(button: HTMLElement) {
   const scroller = document.querySelector<HTMLElement>('#content-scroller');
   const grid = scroller?.querySelector<HTMLElement>('.gallery-grid');
-  const top = scroller?.getBoundingClientRect().top ?? 0;
+  const top = grid && scroller ? Math.max(scroller.getBoundingClientRect().top,
+    scroller.querySelector('.fav-folder-bar')?.getBoundingClientRect().bottom ??
+    document.querySelector('#toolbar-root')?.getBoundingClientRect().bottom ?? 0) : 0;
   const cards = grid?.children;
   const anchor = cards?.length ? cards[lastVisibleBoundary(cards.length,
     i => i === 0 || cards[i - 1].getBoundingClientRect().bottom <= top)] : null;
-  const offset = anchor ? Math.max(0, anchor.getBoundingClientRect().top - top) : 0;
+  const offset = anchor ? anchor.getBoundingClientRect().top - top : 0;
   listMode = !listMode;
   try { localStorage.setItem(layoutKey, listMode ? 'list' : 'grid'); } catch { /* session only */ }
+  // Keep the card DOM stable. Long feeds only need tag chips for the visible rows
+  // and a small look-ahead region. Stop watching when the grid is replaced.
+  stopRowTagObserver();
   if (grid && listMode) {
     const index = isFeedView(view) && catalog ? galleryByUrl(catalog.galleries) : null;
-    grid.querySelectorAll<HTMLElement>('.gallery-card[data-open]').forEach(card => {
-      const url = card.dataset.open!;
-      const item = index ? index.get(url) : entries.get(url)?.gallery;
-      if (!item) return;
-      const display = index ? item : localTags(item, activeTagPalette());
-      card.querySelector('.card-info')?.insertAdjacentHTML('beforeend', rowTags(display));
-    });
-  } else {
-    grid?.querySelectorAll('.row-tags').forEach(row => row.remove());
+    const observer = new IntersectionObserver(changes => {
+      if (observer !== rowTagObserver || !grid.isConnected) return;
+      for (const {target, isIntersecting} of changes) {
+        if (!isIntersecting) continue;
+        observer.unobserve(target);
+        const card = target as HTMLElement;
+        const url = card.dataset.open!;
+        const item = index ? index.get(url) : entries.get(url)?.gallery;
+        if (item && !card.querySelector('.row-tags')) {
+          const display = index ? item : localTags(item, activeTagPalette());
+          card.querySelector('.card-info')?.insertAdjacentHTML('beforeend', rowTags(display));
+        }
+        card.dataset.tagsReady = '';
+      }
+    }, { root: scroller, rootMargin: '440px 0px' });
+    rowTagObserver = observer;
+    grid.querySelectorAll('.gallery-card[data-open]:not([data-tags-ready])').forEach(card => observer.observe(card));
   }
   grid?.classList.toggle('gallery-list', listMode);
   button.title = layoutActionLabel();
   button.setAttribute('aria-label', button.title);
   button.innerHTML = icon(listMode ? 'grid' : 'list', 16);
-  if (anchor && scroller) scroller.scrollTop += anchor.getBoundingClientRect().top - top - offset;
+  if (anchor && scroller) {
+    const next = anchor.getBoundingClientRect();
+    const withinCard = Math.max(offset, 1 - next.height);
+    scroller.scrollTop += next.top - top - withinCard;
+  }
   updateLiveVisiblePageFromScroll();
   renderFloatingPager();
 }
@@ -1699,7 +1741,7 @@ function renderCardItemsHtml(
         entry && entry.page > 0 && item.pages > 0
           ? Math.min(100, Math.round((entry.page / item.pages) * 100))
           : 0;
-      const cardBtn = `<button type="button" class="gallery-card" data-open="${esc(item.url)}">
+      const cardBtn = `<button type="button" class="gallery-card" data-open="${esc(item.url)}"${listMode ? ' data-tags-ready' : ''}>
         <span class="cover-plate">
           ${coverTags(item)}
           ${imgUrl ? `<img src="${esc(imgUrl)}" alt="" ${loadAttr} decoding="async" />` : icon('book', 26)}
@@ -1715,6 +1757,7 @@ function renderCardItemsHtml(
             ${item.rating > 0 ? `<span class="card-rating">${icon('star', 11)}<span>${item.rating.toFixed(1)}</span></span>` : ''}
           </span>
           ${listMode ? rowTags(item) : ''}
+          ${!item.list_tags?.length && !item.tags?.length ? `<span class="row-caption">${esc([item.language, item.uploader, item.posted].filter(Boolean).join(' · '))}</span>` : ''}
         </span>
         <span class="row-stats">
           <span><span class="card-cat-dot" style="background:${catColor(item.category)}"></span>${esc(catLabel(item.category))}</span>
@@ -2107,21 +2150,25 @@ function renderCatalogView(): string {
     </div>`;
   }
 
-  const folderBarHtml =
-    section === 'cloud_favorites' && catalog && catalog.fav_folders.length > 0
-      ? `<div class="fav-folder-bar" role="tablist" aria-label="云端收藏分类">
-          <button type="button" role="tab" aria-selected="${cloudFavCat === null}" class="fav-folder-pill${cloudFavCat === null ? ' active' : ''}" data-fav-folder="all"><span>全部</span></button>
-          ${catalog.fav_folders
-            .map(
-              (f) => `<button type="button" role="tab" aria-selected="${cloudFavCat === f.slot}" class="fav-folder-pill${cloudFavCat === f.slot ? ' active' : ''}" data-fav-folder="${f.slot}">
-                <span class="card-cat-dot" style="background:${esc(f.color)}"></span>
-                <span>${esc(f.name)}</span>
-                <span class="fav-folder-count">${f.count}</span>
-              </button>`,
-            )
-            .join('')}
-        </div>`
-      : '';
+  const folderBarHtml = section === 'cloud_favorites'
+    ? `<div class="fav-folder-bar" role="group" aria-label="云端收藏分类">
+        <button type="button" aria-pressed="${cloudFavCat === null}" class="fav-folder-pill${cloudFavCat === null ? ' active' : ''}" data-fav-folder="all">全部</button>
+        <div class="fav-folder-scroll">
+          ${defaultCloudFavSlots().map(f => {
+            const count = catalog?.fav_folders.find(folder => folder.slot === f.slot)?.count;
+            return `<button type="button" aria-pressed="${cloudFavCat === f.slot}" class="fav-folder-pill${cloudFavCat === f.slot ? ' active' : ''}" data-fav-folder="${f.slot}">
+              <span class="card-cat-dot" style="background:${esc(f.color)}"></span>
+              <span>${esc(folderLabel(f))}</span>
+              ${!count ? '' : `<span class="fav-folder-count">${count}</span>`}
+            </button>`;
+          }).join('')}
+        </div>
+        <select class="ui-select folder-jump" aria-label="管理收藏夹">
+          <option value="" hidden selected>管理收藏夹</option>
+          <option value="rename">重命名收藏夹…</option>
+          ${defaultCloudFavSlots().map(f => `<option value="${f.slot}">${f.slot === cloudFavCat ? '✓ ' : ''}${esc(folderLabel(f))}</option>`).join('')}
+        </select>
+      </div>` : '';
 
   if (loading && !catalog) {
     const skeletons = Array.from(
@@ -2154,7 +2201,7 @@ function renderCloudButton(d: Detail): string {
   const saved = session.logged_in && d.cloud_fav_slot !== null;
   const title = saved ? `管理云端收藏 · ${d.cloud_fav_name}` : '添加到云端收藏';
   return `<button type="button" class="btn${saved ? ' fav-active' : ''}" data-action="open-cloud-fav"
-    title="${esc(title)}">${icon(saved ? 'cloudDone' : 'cloud', 15)}<span>${saved ? '已存云端' : '云端收藏'}</span></button>`;
+    aria-pressed="${saved}" title="${esc(title)}">${icon(saved ? 'cloudDone' : 'cloud', 15)}<span>${saved ? '已存云端' : '云端收藏'}</span></button>`;
 }
 
 function updateCloudButton(url: string, slot: number | null, name: string) {
@@ -2244,22 +2291,24 @@ function renderDetailView(): string {
           ${d.file_size ? `<span>${esc(d.file_size)}</span>` : ''}
           ${g.rating > 0 ? `<span class="meta-rating">${icon('star', 12)}<span>${g.rating.toFixed(2)}${d.rating_count ? ` (${esc(d.rating_count)})` : ''}</span></span>` : ''}
           ${d.favorited_count ? `<span>收藏 ${esc(d.favorited_count.replace(/\s*times$/i, ' 次'))}</span>` : ''}
-          ${g.posted ? `<span>${esc(g.posted)}</span>` : ''}
+        </div>
+        <div class="detail-byline"${g.uploader || g.posted ? '' : ' hidden'}>
           ${g.uploader ? `<span>上传者 <button type="button" class="meta-link" data-search-tag="uploader:&quot;${esc(g.uploader)}&quot;">${esc(g.uploader)}</button></span>` : ''}
+          ${g.posted ? `<span>${esc(g.posted)}</span>` : ''}
         </div>
         <div class="actions detail-actions-primary">
           ${d.total > 0 ? `<button type="button" class="btn prominent" data-read-page="${resumePage}">${icon('book', 15)}<span>${resumePage > 1 ? `继续阅读 · 第 ${resumePage} 页` : '开始阅读'}</span></button>` : ''}
           ${renderCloudButton(d)}
+          <button type="button" class="btn${entry?.favorite ? ' fav-active' : ''}" data-action="toggle-favorite" aria-pressed="${!!entry?.favorite}" title="仅保存在本机，支持离线查看">${icon('bookmark', 15)}<span>${entry?.favorite ? '已本地收藏' : '本地收藏'}</span></button>
           ${d.total > 0 ? dlButton : ''}
-          ${d.total > 0 ? `<button type="button" class="btn" data-action="open-archive-modal" title="通过 E-Hentai 官方归档直接下载整本原图压缩包">${icon('archive', 14)}<span>官方原包</span></button>` : ''}
         </div>
-        <div class="detail-actions-secondary">
-          ${resumePage > 1 ? `<button type="button" class="btn plain" data-read-page="1">从第 1 页读</button>` : ''}
-          <button type="button" class="btn plain${entry?.favorite ? ' fav-active' : ''}" data-action="toggle-favorite" title="仅保存在本机，支持离线查看">${icon('bookmark', 13)}<span>${entry?.favorite ? '已本地收藏' : '本地收藏'}</span></button>
-          ${dl && dl.completed > 0 ? `<button type="button" class="btn plain" data-action="export-zip" data-gid="${g.gid}">${icon('archive', 13)}<span>导出压缩包</span></button>` : ''}
-          <button type="button" class="btn plain" data-action="refresh-detail">${icon('refresh', 13)}<span>刷新详情</span></button>
-          <button type="button" class="btn plain" data-action="share-detail">${icon('share', 13)}<span>分享</span></button>
-          <button type="button" class="btn plain" data-open-external="${esc(g.url)}">${icon('globe', 13)}<span>在浏览器打开</span></button>
+        <div class="detail-actions-secondary" role="group" aria-label="更多画廊操作">
+          ${resumePage > 1 ? `<button type="button" class="btn plain" data-read-page="1">${icon('first', 15)}<span>从头阅读</span></button>` : ''}
+          ${d.total > 0 ? `<button type="button" class="btn plain" data-action="open-archive-modal" title="通过 E-Hentai 官方归档直接下载整本原图压缩包">${icon('archive', 15)}<span>官方原包</span></button>` : ''}
+          ${dl && dl.completed > 0 ? `<button type="button" class="btn plain" data-action="export-zip" data-gid="${g.gid}">${icon('archive', 15)}<span>导出压缩包</span></button>` : ''}
+          <button type="button" class="btn plain" data-action="refresh-detail">${icon('refresh', 15)}<span>刷新详情</span></button>
+          <button type="button" class="btn plain" data-action="share-detail">${icon('share', 15)}<span>分享</span></button>
+          <button type="button" class="btn plain" data-open-external="${esc(g.url)}">${icon('globe', 15)}<span>在浏览器打开</span></button>
         </div>
       </div>
     </article>
@@ -2288,8 +2337,9 @@ function renderDetailView(): string {
       </div>
     </section>` : ''}
 
-    ${d.comments.length ? `<details class="detail-section gallery-comments">
+    ${d.comments.length || (session.logged_in && !localBook) ? `<details class="detail-section gallery-comments">
       <summary>评论 · ${d.comments.length}</summary>
+      ${session.logged_in && !localBook ? '<button type="button" class="btn" data-action="write-comment">写评论</button>' : ''}
       ${d.comments.map((comment) => `<article>
         <strong>${esc(comment.author || '匿名')}</strong> <span>${esc(comment.posted)}</span>
         <p>${esc(comment.body)}</p>
@@ -2358,7 +2408,7 @@ function refreshLibraryPalette() {
         card.querySelector('.cover-tags')?.remove();
         card.querySelector('.cover-plate')?.insertAdjacentHTML('afterbegin', coverTags(g));
         card.querySelector('.row-tags')?.remove();
-        if (listMode) card.querySelector('.card-info')?.insertAdjacentHTML('beforeend', rowTags(g));
+        if (listMode || card.hasAttribute('data-tags-ready')) card.querySelector('.card-info')?.insertAdjacentHTML('beforeend', rowTags(g));
       });
     } else if (view === 'detail' && detail && detail.gallery.url === detailUrl) {
       const data = detail;
@@ -2498,7 +2548,7 @@ function renderSettingsView(): string {
     : `<span class="status-badge off">未登录</span>`;
   const exBadge =
     session.ex_status === 'unlocked'
-      ? `<span class="status-badge ok">${icon('check', 13)}<span>已解锁 (${esc(session.igneous_preview)})</span></span>`
+      ? `<span class="status-badge ok">${icon('check', 13)}<span>已解锁</span></span>`
       : session.ex_status === 'mystery'
         ? `<span class="status-badge warn">${icon('alert', 13)}<span>IP 受限</span></span>`
         : `<span class="status-badge off">未解锁</span>`;
@@ -3023,12 +3073,99 @@ async function runUpdateInstall() {
 }
 
 function defaultCloudFavSlots(): CloudFavSlot[] {
-  if (cloudFavSlotsCache && cloudFavSlotsCache.length === 10) return cloudFavSlotsCache;
-  return Array.from({ length: 10 }, (_, i) => ({
-    slot: i,
-    name: `Favorites ${i}`,
-    color: favSlotColor(i),
-  }));
+  return Array.from({ length: 10 }, (_, i) => cloudFavSlotsCache?.find(f => f.slot === i) ?? {
+    slot: i, name: `Favorites ${i}`, color: favSlotColor(i),
+  });
+}
+
+function folderLabel(f: CloudFavSlot): string {
+  return f.name && f.name !== `Favorites ${f.slot}` ? f.name : `收藏夹 ${f.slot + 1}`;
+}
+
+function cloudInput(opener: HTMLElement, comment: boolean) {
+  const target = comment ? detail?.gallery.url : undefined;
+  const member = session.member_id;
+  if (!session.logged_in || (comment && !target)) return;
+  const slots = defaultCloudFavSlots();
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('aria-labelledby', 'cloud-input-title');
+  dialog.innerHTML = `<h2 id="cloud-input-title">${comment ? '发表评论' : '重命名收藏夹'}</h2>
+    <form class="modal-form">
+      ${comment ? '' : `<label class="modal-field">收藏夹<select name="folder">
+        ${slots.map(f => `<option value="${f.slot}"${f.slot === (cloudFavCat ?? 0) ? ' selected' : ''}>${esc(folderLabel(f))}</option>`).join('')}
+      </select></label>`}
+      <label class="modal-field">${comment ? '评论内容' : '新名称'}
+        ${comment ? '<textarea rows="5" required></textarea>' : '<input type="text" maxlength="20" required />'}
+      </label>
+      <span class="modal-subtitle">${comment ? '评论会以当前账号公开发表。' : '同步到站点，最多 20 个字符。'}</span>
+      <div class="modal-error" role="alert"></div>
+      <div class="actions modal-form-actions">
+        <button type="button" class="btn">取消</button>
+        <button class="btn prominent" type="submit">${comment ? '发表' : '保存'}</button>
+      </div>
+    </form>`;
+  const form = dialog.querySelector('form')!;
+  const select = form.querySelector('select');
+  const field = form.querySelector<HTMLInputElement | HTMLTextAreaElement>('input,textarea')!;
+  const save = form.querySelector<HTMLButtonElement>('[type=submit]')!;
+  const cancel = form.querySelector<HTMLButtonElement>('[type=button]')!;
+  const message = form.querySelector<HTMLElement>('.modal-error')!;
+  const current = () => slots[Number(select?.value ?? 0)];
+  const validate = () => {
+    save.disabled = !field.value.trim() || (!comment && field.value.trim() === folderLabel(current()));
+  };
+  const fill = () => {
+    field.value = comment ? '' : folderLabel(current());
+    message.textContent = '';
+    validate();
+  };
+  select?.addEventListener('change', fill);
+  field.addEventListener('input', validate);
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = e => { if (field.disabled) e.preventDefault(); };
+  dialog.onclose = () => {
+    dialog.remove();
+    if (opener.isConnected) opener.focus({ preventScroll: true });
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (field.disabled || save.disabled || session.member_id !== member) return;
+    field.disabled = save.disabled = cancel.disabled = true;
+    if (select) select.disabled = true;
+    const value = field.value.trim();
+    const slot = current().slot;
+    message.textContent = '';
+    save.textContent = '提交中…';
+    try {
+      if (target) await api.comment(target, value);
+      else await api.renameFolder(slot, value);
+    } catch (err) {
+      message.textContent = errMsg(err);
+      field.disabled = save.disabled = cancel.disabled = false;
+      if (select) select.disabled = false;
+      save.textContent = comment ? '发表' : '保存';
+      return;
+    }
+    dialog.close();
+    if (session.member_id !== member) return;
+    if (target) {
+      showStatus('评论已发表');
+      if (view === 'detail' && detail?.gallery.url === target) {
+        await openDetail(target, 0, true);
+        const comments = document.querySelector<HTMLDetailsElement>('.gallery-comments');
+        if (comments && detail?.gallery.url === target) comments.open = true;
+      }
+    } else {
+      cloudFavSlotsCache = slots.map(f => f.slot === slot ? { ...f, name: value } : f);
+      if (section === 'cloud_favorites') await loadCatalog(null, true, 1);
+      showStatus('收藏夹已重命名');
+    }
+  };
+  document.body.append(dialog);
+  fill();
+  dialog.showModal();
+  field.focus();
+  field.select();
 }
 
 function ensureModalDialog(opts: {
@@ -3123,8 +3260,7 @@ function renderCloudFavDialogBody() {
             const selected = st.selectedSlot === s.slot;
             return `<button type="button" role="radio" aria-checked="${selected}" class="fav-slot-option${selected ? ' selected' : ''}" data-fav-slot-pick="${s.slot}"${st.saving ? ' disabled' : ''}>
               <span class="card-cat-dot" style="background:${esc(s.color)}"></span>
-              <span class="fav-slot-name">${esc(s.name)}</span>
-              <span class="fav-slot-idx">${s.slot}</span>
+              <span class="fav-slot-name">${esc(folderLabel(s))}</span>
             </button>`;
           })
           .join('')}
@@ -3545,13 +3681,13 @@ function renderShell(restoreScroll = false, animate = false) {
             ? renderLocalCollection(view)
             : renderCatalogView();
 
-  const acctName = session.logged_in ? `ID ${session.member_id}` : '登录账号';
+  const acctName = session.logged_in ? '已登录' : '登录账号';
   const dotClass = session.has_igneous ? 'unlocked' : session.logged_in ? 'logged' : '';
   const updateHint = updateInfo?.has_update ? ` · 发现新版本 v${updateInfo.latest_version}` : '';
   const acctTooltip = (session.logged_in
     ? session.has_igneous
-      ? `ID ${session.member_id} · 表站与里站均已解锁 · 打开账号与设置`
-      : `ID ${session.member_id} · 已登表站 · 点击解锁里站与设置`
+      ? `已登录 · 表站与里站均已解锁 · 打开账号与设置`
+      : `已登表站 · 点击解锁里站与设置`
     : '未登录 · 点击登录账号与设置') + updateHint;
 
   const renderNavBtn = (item: { id: Section; label: string; icon: string }) => {
@@ -3561,7 +3697,7 @@ function renderShell(restoreScroll = false, animate = false) {
         : '';
     const isCurrent =
       (section === item.id || (item.id === 'favorites' && section === 'cloud_favorites')) &&
-      view !== 'detail';
+      view !== 'detail' && view !== 'settings';
     return `<button type="button" class="nav-item" data-nav="${item.id}"${isCurrent ? ' aria-current="page"' : ''}>
       ${icon(item.icon, 16)}<span>${item.label}</span>${count}
     </button>`;
@@ -3664,7 +3800,24 @@ function renderShell(restoreScroll = false, animate = false) {
 
   const inner = document.querySelector<HTMLDivElement>('#content-inner');
   if (inner) {
+    stopRowTagObserver();
     inner.innerHTML = pageHtml;
+    const jump = inner.querySelector<HTMLSelectElement>('.folder-jump');
+    jump?.addEventListener('change', () => {
+      const choice = jump.value;
+      jump.value = '';
+      if (choice === 'rename') cloudInput(jump, false);
+      else inner.querySelector<HTMLButtonElement>(`[data-fav-folder="${choice}"]`)?.click();
+    });
+    const strip = inner.querySelector<HTMLElement>('.fav-folder-scroll');
+    const chosen = strip?.querySelector<HTMLElement>('.active');
+    if (strip && chosen) strip.scrollLeft = chosen.offsetLeft - (strip.clientWidth - chosen.offsetWidth) / 2;
+    strip?.addEventListener('wheel', event => {
+      if (!event.deltaY || event.deltaX || event.ctrlKey) return;
+      const before = strip.scrollLeft;
+      strip.scrollLeft += event.deltaY;
+      if (strip.scrollLeft !== before) event.preventDefault();
+    }, { passive: false });
     for (const img of inner.querySelectorAll<HTMLImageElement>('img')) {
       if (img.complete && img.naturalWidth) img.classList.add('img-ready');
     }
@@ -3737,8 +3890,14 @@ let hudTimer: number | undefined;
 
 function stopReaderTimers() {
   window.clearTimeout(hudTimer);
+  window.clearTimeout(nextWarmup);
+  window.clearTimeout(pendingFull);
+  lastPagedTurn = -Infinity;
   clearPageWait();
   preparedPages.clear();
+  readerCachedPages.clear();
+  previews?.dispose();
+  previews = undefined;
   motion?.dispose();
   motion = undefined;
   cancelCachePoll?.();
@@ -3746,23 +3905,44 @@ function stopReaderTimers() {
   stopWebtoonTrackers();
 }
 
+function preparePage(galleryUrl: string, page: number, total: number) {
+  const url = pageSrc(galleryUrl, page, total, settings.image_quality);
+  if (!preparedPages.has(url)) {
+    const img = readerImage(galleryUrl, page, total, 'low');
+    preparedPages.set(url, img);
+    void img.decode().then(() => decodedPages.add(img)).catch(() => {
+      if (preparedPages.get(url) === img) preparedPages.delete(url);
+    });
+  }
+  return url;
+}
+
 function predecodeUpcoming(galleryUrl: string, current: number, total: number) {
   const count = Math.min(2, Math.max(0, settings.preload_count));
   if (count <= 0) return;
-  if (!localBook) void api.prefetchPages(galleryUrl, current, total).catch(() => {});
+  const rapid = !!previews && settings.reader_mode !== 'webtoon' && performance.now() - lastPagedTurn < 550;
+  if (!localBook) void api.prefetchPages(galleryUrl, current, total, rapid).catch(() => {});
   if (settings.reader_mode === 'webtoon') return;
   // Retain the actual decoded elements, including no-store local images, for one upcoming spread.
   const start = current + readerStride(settings.reader_mode);
+  previews?.warm(start);
+  // Start the next contact sheet before the last visible row in this one.
+  if (detail && detail.page_size > 0) {
+    const boundary = Math.ceil(current / detail.page_size) * detail.page_size + 1;
+    if (boundary - current <= Math.min(settings.preload_count, 6)) previews?.warm(boundary);
+  }
+  const prepare = () => prepareUpcomingImages(galleryUrl, start, total, count);
+  if (rapid) nextWarmup = window.setTimeout(prepare, 300);
+  else prepare();
+}
+
+function prepareUpcomingImages(galleryUrl: string, start: number, total: number, count: number) {
   const wanted = new Set<string>();
   for (let page = start; page < start + count && page <= total; page++) {
-    const url = pageSrc(galleryUrl, page, total);
-    wanted.add(url);
-    if (preparedPages.has(url)) continue;
-    const img = readerImage(galleryUrl, page, total, 'low');
-    preparedPages.set(url, img);
-    void img.decode().catch(() => {
-      if (preparedPages.get(url) === img) preparedPages.delete(url);
-    });
+    // WebView2's fetchPriority does not change the native transfer pool. Let
+    // only the native scheduler fetch originals. Decode ahead once cached.
+    if (!localBook && settings.image_quality !== 'standard' && !readerCachedPages.has(page)) continue;
+    wanted.add(preparePage(galleryUrl, page, total));
   }
   for (const key of preparedPages.keys()) if (!wanted.has(key)) preparedPages.delete(key);
 }
@@ -3778,7 +3958,8 @@ function openReader(startPage: number, returnTo: 'detail' | 'downloads' | 'list'
   view = 'reader';
   readerPage = Math.max(1, Math.min(detail.total, startPage));
   readerHudHidden = false;
-  readerCachedCount = 0;
+  readerCachedPages.clear();
+  if (!localBook && !previews && Object.keys(detail.previews).length) previews = new ReaderPreviews(detail);
   pageReloadNonces.clear();
   mountReaderDom();
   updateReaderStage();
@@ -3799,16 +3980,21 @@ function startReaderCachePoll() {
     try {
       const pages = await api.cachedPages(gallery.url, total);
       if (stopped) return;
-      if (pages.length !== readerCachedCount) {
-        readerCachedCount = pages.length;
+      const previousCount = readerCachedPages.size;
+      readerCachedPages = new Set(pages);
+      if (settings.image_quality !== 'standard' && settings.reader_mode !== 'webtoon' && settings.preload_count > 0) {
+        const start = readerSpreadStart(readerPage, total, settings.reader_mode) + readerStride(settings.reader_mode);
+        prepareUpcomingImages(gallery.url, start, total, Math.min(2, settings.preload_count));
+      }
+      if (pages.length !== previousCount) {
         const text = document.querySelector('#reader-cache-text');
-        if (text) text.textContent = `${readerCachedCount}/${total}`;
-        document.querySelector('#reader-cache-dot')?.classList.toggle('ready', readerCachedCount >= total);
+        if (text) text.textContent = `${readerCachedPages.size}/${total}`;
+        document.querySelector('#reader-cache-dot')?.classList.toggle('ready', readerCachedPages.size >= total);
       }
     } catch {
       // A transient failure should not stop polling.
     }
-    if (!stopped && readerCachedCount < total) timer = window.setTimeout(refresh, 2000);
+    if (!stopped && readerCachedPages.size < total) timer = window.setTimeout(refresh, 2000);
   };
   void refresh();
 }
@@ -3826,6 +4012,7 @@ function mountReaderDom() {
   const hasPreviews = !!localBook || Object.keys(d.previews).length > 0;
   const backTip = localBook ? '关闭本地画册 (Esc)' : readerReturnView === 'downloads' ? '返回离线下载 (Esc)' : readerReturnView === 'list' ? '返回列表 (Esc)' : '返回详情 (Esc)';
 
+  stopRowTagObserver();
   app.innerHTML = `<div class="reader-root ${readerHudHidden ? 'hud-hidden' : ''}" id="reader-root">
     <div class="reader-top-scrim" aria-hidden="true"></div>
     <div class="reader-bottom-scrim" aria-hidden="true"></div>
@@ -3880,8 +4067,8 @@ function mountReaderDom() {
         <div class="reader-scrubber">
           <input id="reader-slider" class="reader-slider" type="range" min="1" max="${d.total}" value="${readerPage}" style="--pct:${pct}" aria-label="阅读进度" aria-valuetext="第 ${readerPage} 页，共 ${d.total} 页" />
           <span class="reader-cache-pill" ${localBook ? "hidden" : ""} title="已预加载页数">
-            <span class="reader-cache-dot${readerCachedCount >= d.total ? ' ready' : ''}" id="reader-cache-dot"></span>
-            已缓存 <span id="reader-cache-text">${readerCachedCount}/${d.total}</span>
+            <span class="reader-cache-dot${readerCachedPages.size >= d.total ? ' ready' : ''}" id="reader-cache-dot"></span>
+            已缓存 <span id="reader-cache-text">${readerCachedPages.size}/${d.total}</span>
           </span>
         </div>
         <button type="button" class="reader-hud-btn" id="reader-next-btn" data-action="reader-next" aria-label="下一页">${icon('right', 16)}</button>
@@ -3931,7 +4118,7 @@ function bindReaderPreviews(panel: HTMLElement, book: Detail, hasPreviews: boole
       grid.innerHTML = '<div class="spinner" role="status" aria-label="加载缩略图"></div>';
       try {
         const data = group === book.current_overview_page ? book
-          : group === last.current_overview_page ? last : await api.detail(book.gallery.url, group, false);
+          : group === last.current_overview_page ? last : await (previews?.group(group) ?? api.detail(book.gallery.url, group, false));
         if (!active()) return;
         if (data.current_overview_page !== group || !Object.keys(data.previews).length) throw new Error();
         last = data;
@@ -4040,13 +4227,13 @@ function readerImage(galleryUrl: string, pageNum: number, total: number, priorit
   img.draggable = false;
   img.alt = `第 ${pageNum} 页`;
   img.decoding = 'async';
-  const nonce = pageReloadNonces.get(pageNum);
+  const nonce = priority === 'low' ? undefined : pageReloadNonces.get(pageNum);
   if (nonce !== undefined) {
     img.addEventListener('load', () => {
       if (img.isConnected && pageReloadNonces.get(pageNum) === nonce) pageReloadNonces.delete(pageNum);
     }, { once: true });
   }
-  img.src = pageSrc(galleryUrl, pageNum, total, nonce);
+  img.src = pageSrc(galleryUrl, pageNum, total, settings.image_quality, nonce);
   return img;
 }
 
@@ -4060,30 +4247,70 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
   overlay.innerHTML = `<div class="spinner"></div><span>正在加载第 ${pageNum} 页…</span>`;
   box.appendChild(overlay);
 
-  const url = pageSrc(galleryUrl, pageNum, total);
+  const url = pageSrc(galleryUrl, pageNum, total, settings.image_quality);
   const prepared = pageReloadNonces.has(pageNum) ? undefined : preparedPages.get(url);
   preparedPages.delete(url);
-  const img = prepared ?? readerImage(galleryUrl, pageNum, total, 'high');
+  // During a rapid sequence, start a new full-size request only if this
+  // spread survives the next input. Never delay cache hits or explicit retries.
+  const defer = previews && !prepared && !readerCachedPages.has(pageNum)
+    && !pageReloadNonces.has(pageNum) && performance.now() - lastPagedTurn < 550;
+  const img = prepared ?? (defer ? new Image() : readerImage(galleryUrl, pageNum, total, 'high'));
   img.fetchPriority = 'high';
+  if (defer) {
+    img.decoding = 'async';
+    img.draggable = false;
+    img.alt = `第 ${pageNum} 页`;
+  }
   img.className = 'reader-img';
   img.style.opacity = '0';
-  const reveal = () => {
-    overlay.remove();
-    img.style.opacity = '1';
-  };
-  const failed = () => {
-    overlay.innerHTML = `<span class="reader-err-text">第 ${pageNum} 页加载失败${localBook ? "（文件损坏或缺少解码器）" : "（节点可能繁忙）"}</span>
-      <button type="button" class="btn prominent" data-reload-specific="${pageNum}">${localBook ? "重新读取" : "换源重试"}</button>`;
-  };
-  if (img.complete) {
-    if (img.naturalWidth) reveal();
-    else failed();
-  } else {
-    img.addEventListener('load', reveal, { once: true });
-    img.addEventListener('error', failed, { once: true });
-  }
-
   box.appendChild(img);
+  let painted!: () => void;
+  firstPaint.set(box, new Promise<void>(resolve => { painted = resolve; }));
+  let settled = false;
+  const present = (surface: HTMLImageElement | HTMLCanvasElement) => {
+    box.querySelector('.reader-img')?.replaceWith(surface);
+    box.dataset.ready = 'true';
+    if (box.isConnected) motion?.refresh();
+    painted();
+  };
+  const finish = (success: boolean) => {
+    settled = true;
+    const apply = () => {
+      if (success) {
+        overlay.remove();
+        img.style.opacity = '1';
+        if (box.isConnected) pageReloadNonces.delete(pageNum);
+        present(img);
+      } else {
+        overlay.classList.remove('preview-loading');
+        overlay.innerHTML = `<span class="reader-err-text">第 ${pageNum} 页加载失败${localBook ? "（文件损坏或缺少解码器）" : "（节点可能繁忙）"}</span>
+          <button type="button" class="btn prominent" data-reload-specific="${pageNum}">${localBook ? "重新读取" : "换源重试"}</button>`;
+        painted();
+      }
+    };
+    // Keep the sheet dimensions and the curl's backside stable throughout a gesture.
+    const layer = box.closest('.reader-turn-layer');
+    if (layer) box.parentElement!.addEventListener('turnend', apply, { once: true });
+    else apply();
+  };
+  if (decodedPages.has(img)) {
+    finish(true);
+  } else {
+    const load = () => {
+      if (defer) img.src = url;
+      void img.decode().then(() => finish(true), () => finish(false));
+    };
+    if (defer) deferredImages.set(box, load);
+    else load();
+    if (previews && !img.naturalWidth) {
+      void previews.draw(pageNum).then(canvas => {
+        if (!canvas || settled) return;
+        overlay.classList.add('preview-loading');
+        overlay.textContent = '预览 · 正在加载大图';
+        present(canvas);
+      }).catch(() => { /* Preview failure must not block the full page. */ });
+    }
+  }
   return box;
 }
 
@@ -4176,6 +4403,8 @@ function updateReaderStage(direction = 0, preview?: HTMLElement) {
 
   stopWebtoonTrackers();
   const revision = ++spreadRevision;
+  window.clearTimeout(nextWarmup);
+  window.clearTimeout(pendingFull);
   clearPageWait();
   motion?.prepare(direction, preview);
 
@@ -4301,28 +4530,38 @@ function updateReaderStage(direction = 0, preview?: HTMLElement) {
   }
 
   const spread = preview ?? readerSpread(d.gallery.url, readerPage, d.total);
-  const images = Array.from(spread.querySelectorAll('img'));
+  let committed = false;
   const commit = () => {
-    if (revision !== spreadRevision || !stage.isConnected) return;
+    if (committed || revision !== spreadRevision || !stage.isConnected) return;
+    committed = true;
     clearPageWait();
-    for (const img of images) {
-      if (img.complete && img.naturalWidth) {
-        img.style.opacity = '1';
-        img.previousElementSibling?.remove();
-        pageReloadNonces.delete(Number(img.parentElement?.dataset.page));
-      }
+    for (const box of spread.querySelectorAll<HTMLElement>('.reader-img-box')) {
+      if (box.querySelector('img')?.naturalWidth) pageReloadNonces.delete(Number(box.dataset.page));
     }
     motion?.commit(spread, direction);
-    predecodeUpcoming(d.gallery.url, readerSpreadStart(readerPage, d.total, mode), d.total);
+    const deferred = Array.from(spread.children, box => deferredImages.get(box as HTMLElement));
+    if (deferred.some(Boolean)) {
+      pendingFull = window.setTimeout(() => {
+        if (revision !== spreadRevision || !stage.isConnected) return;
+        for (const load of deferred) load?.();
+      }, 160);
+    }
   };
-  if (!spread.isConnected && stage.querySelector('.reader-spread img')) {
-    // Keep the current page visible until decode succeeds or the retry UI is ready.
-    slowPageTimer = window.setTimeout(() => {
-      document.getElementById('reader-counter-slot')?.setAttribute('aria-busy', 'true');
-    }, 300);
-    void Promise.allSettled(images.map(img => img.decode())).then(commit);
-  } else {
+  // Advance the prefetch window when navigation starts, even while a slow
+  // target is decoding. The last requested spread alone may update the screen.
+  predecodeUpcoming(d.gallery.url, readerSpreadStart(readerPage, d.total, mode), d.total);
+  lastPagedTurn = performance.now();
+  if (spread.isConnected || !stage.querySelector('.reader-spread') ||
+      Array.from(spread.children).every(box => box.hasAttribute('data-ready'))) {
     commit();
+  } else {
+    // The page number must never run seconds ahead of the visible sheet.
+    // Allow a brief cache hit, then show the actual target's loading state.
+    slowPageTimer = window.setTimeout(() => {
+      if (!localBook) commit();
+      else document.getElementById('reader-counter-slot')?.setAttribute('aria-busy', 'true');
+    }, localBook ? 300 : 120);
+    void waitForSpread(spread).then(commit);
   }
 }
 
@@ -4608,6 +4847,7 @@ async function toggleLocalFavorite(gallery: Gallery, total: number | null) {
       const btn = document.querySelector<HTMLButtonElement>('[data-action="toggle-favorite"]');
       if (btn) {
         btn.classList.toggle('fav-active', wanted);
+        btn.setAttribute('aria-pressed', String(wanted));
         const span = btn.querySelector('span');
         if (span) span.textContent = wanted ? '已本地收藏' : '本地收藏';
         return;
@@ -5096,6 +5336,9 @@ app.addEventListener('click', async (event) => {
       break;
     case 'back-list':
       returnFromDetail();
+      break;
+    case 'write-comment':
+      cloudInput(button, true);
       break;
     case 'refresh-detail':
       if (detail && !loading) void openDetail(detail.gallery.url, detail.current_overview_page, true);
@@ -5747,7 +5990,9 @@ async function bootstrap() {
   }
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
-      void api.showMainWindow().catch(() => {});
+      void api.showMainWindow().then(enabled => {
+        document.documentElement.classList.toggle('has-mica', enabled);
+      }).catch(() => {});
     });
   });
 

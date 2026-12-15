@@ -153,7 +153,7 @@ impl Network {
 
     pub async fn html(&self, url: Url) -> Result<String, String> {
         let bytes = self
-            .get_bytes(url, false, None, Duration::from_secs(15))
+            .get_bytes(url, false, None, Duration::from_secs(15), None)
             .await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -207,6 +207,12 @@ impl Network {
                 format!("{action_name}提交失败：{e}")
             }
         })?;
+        // These writes are always verified by a fresh GET. Never replay the POST on redirect.
+        if matches!(resp.status().as_u16(), 302 | 303)
+            && form_pairs.iter().any(|(key, _)| matches!(*key, "commenttext_new" | "favorite_0"))
+        {
+            return Ok(String::new());
+        }
         if !resp.status().is_success() {
             return Err(format!(
                 "站点返回 HTTP {}，{action_name}失败。",
@@ -233,7 +239,24 @@ impl Network {
         referer: Option<&Url>,
         timeout: Duration,
     ) -> Result<(Vec<u8>, &'static str), String> {
-        let bytes = self.get_bytes(url, true, referer, timeout).await?;
+        let bytes = self.get_bytes(url, true, referer, timeout, None).await?;
+        Self::checked_picture(bytes)
+    }
+
+    /// A large original can take longer than the stall budget even on a healthy
+    /// connection. Limit time to headers and between chunks, with a hard ceiling.
+    pub async fn reader_original(
+        &self,
+        url: Url,
+        referer: &Url,
+    ) -> Result<(Vec<u8>, &'static str), String> {
+        let bytes = self
+            .get_bytes(url, true, Some(referer), Duration::from_secs(45), Some(Duration::from_secs(8)))
+            .await?;
+        Self::checked_picture(bytes)
+    }
+
+    fn checked_picture(bytes: Vec<u8>) -> Result<(Vec<u8>, &'static str), String> {
         let mime = detect_image_mime(&bytes).ok_or_else(|| {
             let snippet = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
             if snippet.contains("509")
@@ -493,6 +516,7 @@ impl Network {
         is_image: bool,
         referer: Option<&Url>,
         timeout: Duration,
+        idle: Option<Duration>,
     ) -> Result<Vec<u8>, String> {
         let limit = if is_image { IMAGE_LIMIT } else { HTML_LIMIT };
         let mut session = self.session();
@@ -503,7 +527,7 @@ impl Network {
             self.with_profile(&mut session).await?;
         }
 
-        let mut response = self
+        let headers = self
             .send_with_redirects(
                 url,
                 6,
@@ -548,8 +572,8 @@ impl Network {
                 },
                 "站点返回了无效的跳转地址。",
                 "站点重定向次数过多。",
-            )
-            .await?;
+            );
+        let mut response = receive_progress(headers, idle).await??;
 
         if response.status() == StatusCode::TOO_MANY_REQUESTS
             || response.status() == StatusCode::SERVICE_UNAVAILABLE
@@ -583,9 +607,8 @@ impl Network {
                 .map(|n| n.min(6 * 1024 * 1024) as usize)
                 .unwrap_or(16 * 1024),
         );
-        while let Some(chunk) = response
-            .chunk()
-            .await
+        while let Some(chunk) = receive_progress(response.chunk(), idle)
+            .await?
             .map_err(|_| "下载数据时连接中断，请重试。".to_string())?
         {
             if bytes.len() + chunk.len() > limit {
@@ -594,6 +617,18 @@ impl Network {
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
+    }
+}
+
+async fn receive_progress<T>(
+    operation: impl Future<Output = T>,
+    idle: Option<Duration>,
+) -> Result<T, String> {
+    match idle {
+        Some(budget) => tokio::time::timeout(budget, operation)
+            .await
+            .map_err(|_| "图片传输停滞，请重试。".to_string()),
+        None => Ok(operation.await),
     }
 }
 
@@ -618,4 +653,23 @@ fn build_client_for_proxy(proxy_url: &str) -> Result<Client, String> {
     builder
         .build()
         .map_err(|e| format!("初始化网络客户端失败：{e}"))
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn slow_progress_is_not_a_stall() {
+        let budget = Duration::from_millis(120);
+        let start = tokio::time::Instant::now();
+        for _ in 0..5 {
+            receive_progress(tokio::time::sleep(Duration::from_millis(35)), Some(budget))
+                .await
+                .unwrap();
+        }
+        assert!(start.elapsed() > budget);
+        let result = receive_progress(std::future::pending::<()>(), Some(budget)).await;
+        assert!(result.is_err());
+    }
 }

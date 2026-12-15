@@ -598,12 +598,47 @@ class GalleryRepository(
         }
     }
 
-    private suspend fun invalidateCloudFavoriteCaches(gallery: Gallery, session: Session) {
+    suspend fun renameFolder(slot: Int, name: String) = withContext(Dispatchers.IO) {
+        val auth = sessions.awaitReady()
+        if (!auth.connected) throw ReaderFailure("请先登录。")
+        val url = "https://e-hentai.org/uconfig.php".toHttpUrl()
+        val fields = renameForm(network.html(url, session = auth), slot, name)
+        currentCoroutineContext().ensureActive()
+        if (sessions.value.cacheKey != auth.cacheKey) throw ReaderFailure("账号已变化，请重新打开。")
+        network.html(url, fields, auth)
+        val check = Jsoup.parse(network.html(url, session = auth))
+        if (check.selectFirst("input[name=favorite_$slot]")?.attr("value") != name) {
+            throw ReaderFailure("未能确认改名，请刷新云端收藏核对。")
+        }
+        invalidateCloudFavoriteCaches(null, auth)
+    }
+
+    suspend fun postComment(gallery: Gallery, text: String) = withContext(Dispatchers.IO) {
+        val auth = sessions.awaitReady()
+        if (!auth.connected || text.isBlank()) throw ReaderFailure("请先登录并填写评论。")
+        val url = galleryAddress(gallery.url)?.newBuilder()?.addQueryParameter("hc", "1")?.build()
+            ?: throw ReaderFailure("画廊地址无效。")
+        val page = Jsoup.parse(network.html(url, session = auth))
+        if (page.selectFirst("textarea[name=commenttext_new]") == null) {
+            throw ReaderFailure("当前页面不允许评论，请检查登录状态。")
+        }
+        val old = page.select(".c6").eachText()
+        val query = text.trim().replace(Regex("\\s+"), " ")
+        fun confirmed(html: String) = Jsoup.parse(html).select(".c6").eachText().any { it !in old && it.contains(query) }
+        currentCoroutineContext().ensureActive()
+        if (sessions.value.cacheKey != auth.cacheKey) throw ReaderFailure("账号已变化，请重新打开。")
+        val response = network.html(url, FormBody.Builder().add("commenttext_new", text).build(), auth)
+        if (!confirmed(response) && !confirmed(network.html(url, session = auth))) {
+            throw ReaderFailure("未能确认发表，请刷新评论核对，避免重复提交。")
+        }
+    }
+
+    private suspend fun invalidateCloudFavoriteCaches(gallery: Gallery?, session: Session) {
         catalogMemory.snapshot().keys.forEach { key ->
             if ("favorites.php" in key) catalogMemory.remove(key)
         }
         val scope = session.cacheKey
-        val root = galleryAddress(gallery.url)
+        val root = gallery?.let { galleryAddress(it.url) }
         if (root != null) {
             details.snapshot().keys.forEach { key ->
                 if (key.startsWith("$scope|$root|")) details.remove(key)
@@ -869,4 +904,38 @@ internal suspend fun submitFavorite(slot: Int?, note: String, fetch: suspend (Fo
     if (slot != null && confirmed.note != normalizedFavoriteNote(sentNote)) {
         throw ReaderFailure("收藏分类已确认，但备注与提交内容不一致，请重新打开查看。")
     }
+}
+
+internal fun renameForm(html: String, slot: Int, name: String): FormBody {
+    if (slot !in 0..9 || name.isBlank() || name.length > 20) throw ReaderFailure("名称须为 1–20 个字符。")
+    val invalid = "未能读取完整的账号设置，已取消改名。"
+    val form = Jsoup.parse(html).selectFirst("form[method=post]:has(input[name=favorite_0])")
+        ?: throw ReaderFailure(invalid)
+    val fields = FormBody.Builder()
+    for (input in form.select("input[name],textarea[name],select[name]")) {
+        val key = input.attr("name")
+        if (key.isEmpty() || input.hasAttr("disabled")) continue
+        val type = input.attr("type").lowercase()
+        if (type in listOf("radio", "checkbox") && !input.hasAttr("checked")) continue
+        if (type == "submit" && key != "apply") continue
+        val value = when {
+            key == "favorite_$slot" -> name
+            input.tagName() == "select" -> {
+                val options = input.select("option:not([disabled])")
+                val selected = options.firstOrNull { it.hasAttr("selected") } ?: options.firstOrNull()
+                    ?: throw ReaderFailure(invalid)
+                if (selected.hasAttr("value")) selected.attr("value") else selected.text()
+            }
+            input.tagName() == "textarea" -> input.wholeText()
+            type in listOf("checkbox", "radio") && !input.hasAttr("value") -> "on"
+            else -> input.attr("value")
+        }
+        fields.add(key, value)
+    }
+    val body = fields.build()
+    val names = (0 until body.size).map(body::name)
+    for (key in (0..9).map { "favorite_$it" } + listOf("apply", "xu", "co")) {
+        if (names.count { it == key } != 1) throw ReaderFailure(invalid)
+    }
+    return body
 }

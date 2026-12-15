@@ -65,6 +65,7 @@ struct CatalogView: View {
     #endif
     @Environment(\.openWindow) private var open
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var destination: Destination? = .history
     @State private var restoredShelf = false
     @AppStorage("catviewer.lastShelf") private var lastShelf: Shelf = .history
@@ -94,6 +95,7 @@ struct CatalogView: View {
     private var catalog: Catalog? { pages.catalog }
     @State private var revision = 0
     @State private var forced = false
+    @State private var displayedFreshKey: FeedKey?
     @State private var cursor: URL?
     @State private var targetPage = 1
     @State private var page = 1
@@ -106,7 +108,7 @@ struct CatalogView: View {
     @State private var tableSelection: Gallery.ID?
     @State private var filter = false
     @State private var local = [Gallery]()
-    @AppStorage("listMode") private var listMode = false
+    @State private var layout = CatalogLayoutPreference()
 
     private var place: Destination { destination ?? .history }
     private var online: Bool { if case .feed = place { true } else { false } }
@@ -169,7 +171,6 @@ struct CatalogView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 AccountButton(
                     connected: signedIn,
-                    member: model.session.member,
                     privateReady: model.privateVerified || model.session.privateReady,
                     settings: { showSettings(.account) },
                     action: showAccount
@@ -177,7 +178,7 @@ struct CatalogView: View {
                 .padding(.horizontal, 10).padding(.vertical, 6)
             }
         } detail: {
-            content
+            catalogPage
                 .navigationTitle(place.title)
                 .searchable(
                     text: Binding(
@@ -190,7 +191,7 @@ struct CatalogView: View {
                 )
                 .onSubmit(of: .search) { if online || galleryAddress(search) != nil { submit(search) } }
                 .toolbar { tools }
-                .inspector(isPresented: $inspecting) {
+                .stableInspector(isPresented: $inspecting) {
                     if let selected {
                         Inspector(
                             model: model,
@@ -342,6 +343,14 @@ struct CatalogView: View {
             .tag(value)
     }
 
+    private var catalogPage: some View {
+        ZStack {
+            content.transition(.opacity)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: place)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: scrollIdentity)
+    }
+
     @ViewBuilder private var content: some View {
         if place == .downloads {
             DownloadsView(model: model, query: search, onDetail: inspect)
@@ -381,10 +390,9 @@ struct CatalogView: View {
                     } else {
                         Spacer()
                     }
-                } else if listMode {
-                    table
                 } else {
-                    grid
+                    CatalogLayouts(layout: layout, grid: grid, table: table)
+                        .id(scrollIdentity)
                 }
                 if let appendError { recovery(appendError, appending: true) }
             }
@@ -400,22 +408,14 @@ struct CatalogView: View {
 
     private var cloudOptions: some View {
         HStack(spacing: 12) {
-            Picker(
-                "收藏夹",
-                selection: Binding(
-                    get: { request.folder },
-                    set: { folder in
-                        request.folder = folder
-                        reset()
-                    })
-            ) {
-                Text("全部收藏夹").tag(nil as Int?)
-                ForEach(0..<10, id: \.self) { slot in
-                    let name = catalog?.folders.first { $0.slot == slot }?.label ?? "收藏夹 \(slot + 1)"
-                    Text(name).tag(Optional(slot))
-                }
-            }.labelsHidden().frame(maxWidth: 230, alignment: .leading)
-            Spacer(minLength: 0)
+            CloudFoldersBar(
+                folders: catalog?.folders ?? [], selected: request.folder,
+                select: { slot in
+                    guard request.folder != slot else { return }
+                    request.folder = slot
+                    reset()
+                }, repository: model.repository, session: model.session, refresh: reload
+            ).id(model.session.cacheKey)
             Picker(
                 "排序方式",
                 selection: Binding(
@@ -638,18 +638,12 @@ struct CatalogView: View {
         }
         if place != .downloads && place != .files && (online || hasItems || selected != nil) {
             ToolbarItem {
-                Button(
-                    listMode ? "切换为封面网格" : "切换为详细列表",
-                    systemImage: listMode ? "square.grid.2x2" : "list.bullet"
-                ) {
-                    listMode.toggle()
-                }
-                .help(listMode ? "切换为封面网格" : "切换为详细列表")
+                CatalogLayoutButton(layout: layout)
             }
         }
         if selected != nil || online || ((place != .downloads && place != .files) && hasItems) {
             ToolbarItem {
-                Button("显示详情", systemImage: "sidebar.right") { inspecting.toggle() }
+                Button(inspecting ? "隐藏详情" : "显示详情", systemImage: "sidebar.right") { inspecting.toggle() }
                     .disabled(selected == nil).keyboardShortcut("i")
             }
         }
@@ -734,11 +728,11 @@ struct CatalogView: View {
                 .padding(.bottom, shouldShowFloatingPager ? 72 : CatalogLayout.inset)
         }
         .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.25) { indices in
-            guard let first = indices.min(), let last = indices.max() else { return }
+            guard !layout.listMode, let first = indices.min(), let last = indices.max() else { return }
             visibleItems(first: first, last: last, count: values.count)
         }
         // A new feed gets new visibility targets even if the previous feed had the same row indices.
-        .id(scrollIdentity)
+        .modifier(CatalogGridViewport(inspecting: inspecting))
     }
 
     private var scrollIdentity: String {
@@ -797,13 +791,12 @@ struct CatalogView: View {
             let end = max(start, Int((geometry.visibleRect.maxY / height).rounded(.up)))
             return start..<end
         } action: { _, range in
-            if !range.isEmpty {
+            if layout.listMode && !range.isEmpty {
                 visibleItems(first: range.lowerBound, last: range.upperBound - 1, count: values.count)
             }
         }
-        .id(scrollIdentity)
         .onChange(of: tableSelection) {
-            if let g = values.first(where: { $0.key == tableSelection }) { inspect(g) }
+            if layout.listMode, let g = values.first(where: { $0.key == tableSelection }) { inspect(g) }
         }
         .contextMenu(forSelectionType: String.self) { ids in
             if let g = values.first(where: { ids.contains($0.key) }) { actions(g) }
@@ -958,6 +951,8 @@ struct CatalogView: View {
             let hit = model.repository.cachedCatalog(url: request.url(), session: model.session)
         {
             pages.show(hit, page: 1, site: request.site)
+            displayedFreshKey = key
+            busy = false
         }
         forced = false
         failure = nil
@@ -1105,6 +1100,8 @@ struct CatalogView: View {
 
     private func fetch(_ token: FeedKey) async {
         guard !Task.isCancelled, token == key else { return }
+        // reset() has already rendered this exact fresh snapshot. Do not publish it twice.
+        if !forced, displayedFreshKey == token, catalog != nil { return }
         guard online, !needsLogin else {
             busy = false
             return
@@ -1155,6 +1152,94 @@ struct CatalogView: View {
         } catch {
             if !Task.isCancelled, token == key { failure = catalogFailure(error) }
         }
+    }
+}
+
+@MainActor @Observable
+private final class CatalogLayoutPreference {
+    var listMode = UserDefaults.standard.bool(forKey: "listMode") {
+        didSet { UserDefaults.standard.set(listMode, forKey: "listMode") }
+    }
+}
+
+private struct CatalogLayoutButton: View {
+    let layout: CatalogLayoutPreference
+
+    var body: some View {
+        let label = layout.listMode ? "切换为封面网格" : "切换为详细列表"
+        Button(label, systemImage: layout.listMode ? "square.grid.2x2" : "list.bullet") {
+            layout.listMode.toggle()
+        }
+        .help(label)
+    }
+}
+
+// Observe the preference here, so toggling it doesn't rebuild the split view and its toolbar.
+// Preserve each scroll position only for the current feed, and only after both have been used.
+private struct CatalogLayouts<Grid: View, Rows: View>: View {
+    let layout: CatalogLayoutPreference
+    let grid: Grid
+    let table: Rows
+    @State private var seenGrid = false
+    @State private var seenTable = false
+
+    var body: some View {
+        let list = layout.listMode
+        GeometryReader { viewport in
+            // Keep the scroll views attached. A zero opacity view is detached by AppKit,
+            // which can force the entire table to be laid out again on the next switch.
+            ZStack {
+                if !list || seenGrid {
+                    grid.offset(x: list ? -viewport.size.width : 0)
+                        .allowsHitTesting(!list).accessibilityHidden(list)
+                        .onAppear { seenGrid = true }
+                }
+                if list || seenTable {
+                    table.offset(x: list ? 0 : viewport.size.width)
+                        .allowsHitTesting(list).accessibilityHidden(!list)
+                        .onAppear { seenTable = true }
+                }
+            }
+            .animation(nil, value: list)
+        }
+        .clipped()
+    }
+}
+
+/// A native inspector animates the split view by proposing a different width
+/// every frame. Keep the scroll view alive and clip it at the moving divider;
+/// only give the adaptive grid the final width, never the intermediate columns.
+struct CatalogGridViewport: ViewModifier {
+    let inspecting: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settled: Sample?
+    @State private var expandedWidth: CGFloat?
+
+    private struct Sample: Equatable {
+        let inspecting: Bool
+        let width: CGFloat
+    }
+
+    func body(content: Content) -> some View {
+        GeometryReader { viewport in
+            let sample = Sample(inspecting: inspecting, width: viewport.size.width)
+            let closing = !inspecting && settled?.inspecting == true
+            let stable = closing ? expandedWidth ?? settled?.width : settled?.width
+            content
+                .frame(width: reduceMotion ? sample.width : stable ?? sample.width)
+                .task(id: sample) {
+                    guard sample.width > 0 else { return }
+                    if let settled, !reduceMotion {
+                        // A toggle can arrive before the first resize notification.
+                        if sample.width == settled.width && sample.inspecting != settled.inspecting { return }
+                        try? await Task.sleep(for: .milliseconds(65))
+                    }
+                    guard !Task.isCancelled else { return }
+                    if !inspecting { expandedWidth = sample.width }
+                    settled = sample
+                }
+        }
+        .clipped()
     }
 }
 
@@ -1320,11 +1405,15 @@ struct Cover: View {
     var allowRetry = false
     @State private var failed = false
     @State private var retry = 0
-    @State private var image: NSImage?
+    @State private var loaded: (key: String, image: NSImage)?
 
     var body: some View {
+        let key = "\(gallery.key)|\(gallery.cover)|\(pixels)"
+        let display =
+            (loaded?.key == key ? loaded?.image : nil)
+            ?? model.covers.cachedCover(urlString: gallery.cover, maxPixelSize: pixels)
         Rectangle().fill(.quaternary).overlay {
-            if let image = image ?? model.covers.cachedCover(urlString: gallery.cover, maxPixelSize: pixels) {
+            if let image = display {
                 Image(nsImage: image).resizable().scaledToFill()
             } else if failed && allowRetry {
                 Button("重试封面", systemImage: "arrow.clockwise") { retry += 1 }.labelStyle(.iconOnly)
@@ -1335,35 +1424,40 @@ struct Cover: View {
             .contentShape(Rectangle())
             .allowsHitTesting(allowRetry && failed)
             .onChange(of: model.sessionRevision) { if failed { retry += 1 } }
-            .task(id: "\(gallery.key)|\(gallery.cover)|\(pixels)|\(model.networkRevision)|\(retry)") {
-                failed = false
-                image = model.covers.cachedCover(urlString: gallery.cover, maxPixelSize: pixels)
-                if image != nil { return }
-                if let record = model.queue.records[gallery.key] {
-                    let file = model.files.pageFileURL(gallery: gallery, page: 1, quality: record.quality)
-                    let size = pixels
-                    let key = "offline:\(record.id):\(record.addedAt):\(Int(size))"
-                    if let cached = model.covers.memoryImage(for: key) {
-                        image = cached
-                        return
-                    }
-                    let result = await Task.detached { ImageCache.downsample(fileURL: file, maxPixelSize: size) }.value
-                    guard !Task.isCancelled else { return }
-                    if let result {
-                        model.covers.storeMemory(result, for: key)
-                        image = result
-                        return
-                    }
-                }
-                if !localOnly && !gallery.cover.isEmpty {
-                    let result = await model.covers.loadCover(
-                        urlString: gallery.cover, maxPixelSize: pixels, network: model.network, session: model.session)
-                    if !Task.isCancelled {
-                        failed = result == nil
-                        image = result
+            .background {
+                if display == nil {
+                    Color.clear.task(id: "\(key)|\(model.networkRevision)|\(retry)") {
+                        await load(key: key)
                     }
                 }
             }
+    }
+
+    private func load(key: String) async {
+        failed = false
+        if let record = model.queue.records[gallery.key] {
+            let file = model.files.pageFileURL(gallery: gallery, page: 1, quality: record.quality)
+            let size = pixels
+            let offlineKey = "offline:\(record.id):\(record.addedAt):\(Int(size))"
+            if let cached = model.covers.memoryImage(for: offlineKey) {
+                loaded = (key, cached)
+                return
+            }
+            let result = await Task.detached { ImageCache.downsample(fileURL: file, maxPixelSize: size) }.value
+            guard !Task.isCancelled else { return }
+            if let result {
+                model.covers.storeMemory(result, for: offlineKey)
+                loaded = (key, result)
+                return
+            }
+        }
+        if !localOnly && !gallery.cover.isEmpty {
+            let result = await model.covers.loadCover(
+                urlString: gallery.cover, maxPixelSize: pixels, network: model.network, session: model.session)
+            if !Task.isCancelled {
+                if let result { loaded = (key, result) } else { failed = true }
+            }
+        }
     }
 }
 
@@ -1409,14 +1503,13 @@ private struct SidebarActionStyle: ButtonStyle {
 
 struct AccountButton: View {
     let connected: Bool
-    var member: String = ""
     var privateReady: Bool = false
     var settings: (() -> Void)? = nil
     let action: () -> Void
 
     private var title: String {
         guard connected else { return "登录账号" }
-        return member.isEmpty ? "账号设置" : "ID \(member)"
+        return "已登录"
     }
 
     var body: some View {

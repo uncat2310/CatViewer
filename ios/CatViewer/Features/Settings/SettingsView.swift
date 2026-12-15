@@ -280,7 +280,7 @@ struct SettingsView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(session.connected ? "ID \(session.member)" : "未登录账号")
+                    Text(session.connected ? "已登录" : "未登录账号")
                         .font(.headline)
                         .monospacedDigit()
                         .foregroundStyle(CatTheme.inkPrimary)

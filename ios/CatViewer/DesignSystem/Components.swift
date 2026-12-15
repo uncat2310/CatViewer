@@ -362,15 +362,14 @@ struct CachedCoverView: View {
     var maxPixelSize: CGFloat = 520
     var allowRetryButton: Bool = false
 
-    @State private var image: UIImage?
-    @State private var loadedURL: String?
+    @State private var loaded: (url: String, pixels: CGFloat, image: UIImage)?
     @State private var failed = false
     @State private var reloadToken = 0
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let displayImage =
-            (loadedURL == urlString ? image : nil)
+            (loaded?.url == urlString && loaded?.pixels == maxPixelSize ? loaded?.image : nil)
             ?? appState.imageCache.cachedCover(urlString: urlString, maxPixelSize: maxPixelSize)
         // Decoding a cover must never change the size of an existing grid row.
         CatTheme.surfaceTertiary.overlay {
@@ -408,32 +407,18 @@ struct CachedCoverView: View {
         // Scaled-to-fill pixels outside the clip must never intercept a neighboring card.
         .contentShape(Rectangle())
         .allowsHitTesting(allowRetryButton && failed)
-        .task(id: "\(urlString)#\(reloadToken)") {
-            if loadedURL != urlString {
-                loadedURL = urlString
-                image = nil
-                failed = false
-            }
-            guard !urlString.isEmpty else {
-                image = nil
-                failed = false
-                return
-            }
-            if let hit = appState.imageCache.cachedCover(urlString: urlString, maxPixelSize: maxPixelSize) {
-                image = hit
-                failed = false
-                return
-            }
-            let loaded = await appState.imageCache.loadCover(
-                urlString: urlString,
-                maxPixelSize: maxPixelSize,
-                network: appState.network,
-                session: appState.session,
-                priority: .userInitiated
-            )
-            if !Task.isCancelled {
-                image = loaded
-                failed = (loaded == nil)
+        .background {
+            // A warm tile needs no task or state mutation when switching layouts.
+            if displayImage == nil && !urlString.isEmpty {
+                Color.clear.task(id: "\(urlString)#\(maxPixelSize)#\(reloadToken)") {
+                    failed = false
+                    let image = await appState.imageCache.loadCover(
+                        urlString: urlString, maxPixelSize: maxPixelSize, network: appState.network,
+                        session: appState.session, priority: .userInitiated
+                    )
+                    guard !Task.isCancelled else { return }
+                    if let image { loaded = (urlString, maxPixelSize, image) } else { failed = true }
+                }
             }
         }
     }

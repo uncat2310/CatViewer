@@ -1,6 +1,55 @@
 import SwiftUI
 
 extension View {
+    func stableInspector<Pane: View>(
+        isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Pane
+    ) -> some View {
+        modifier(StableInspector(requested: isPresented, pane: content))
+    }
+}
+
+/// AppKit ignores a second split-view collapse while it is still expanding.
+/// Keep the latest intent independent of the native transition, and retain
+/// outgoing thumbnails only until the split view has finished sliding away.
+private struct StableInspector<Pane: View>: ViewModifier {
+    @Binding var requested: Bool
+    let pane: () -> Pane
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var presented = false
+    @State private var moving = false
+
+    func body(content: Content) -> some View {
+        content
+            .inspector(
+                isPresented: Binding(
+                    get: { presented },
+                    set: { value in
+                        guard !moving else { return }
+                        presented = value
+                        requested = value
+                    })
+            ) {
+                if presented || moving { pane() }
+            }
+            .onChange(of: requested, initial: true) {
+                guard !moving, requested != presented else { return }
+                moving = true
+                presented = requested
+            }
+            .task(id: presented) {
+                guard moving else { return }
+                if !reduceMotion { try? await Task.sleep(for: .milliseconds(320)) }
+                guard !Task.isCancelled else { return }
+                if requested == presented {
+                    moving = false
+                } else {
+                    presented = requested
+                }
+            }
+    }
+}
+
+extension View {
     func pageMenuStyle() -> some View {
         menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     }

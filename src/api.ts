@@ -38,6 +38,7 @@ export function pageSrc(
   galleryUrl: string,
   index: number,
   total: number,
+  quality: AppSettings['image_quality'],
   reloadNonce?: number,
 ): string {
   if (galleryUrl.startsWith('local:')) {
@@ -47,6 +48,7 @@ export function pageSrc(
     url: galleryUrl,
     index: String(index),
     total: String(total),
+    quality,
   });
   if (reloadNonce) {
     params.set('reload', '1');
@@ -56,6 +58,8 @@ export function pageSrc(
 }
 
 export const api = {
+  renameFolder: (slot: number, name: string) => invoke<void>('rename_cloud_folder', { slot, name }),
+  comment: (url: string, text: string) => invoke<void>('post_gallery_comment', { url, text }),
   localOpen: (kind: string) => invoke<LocalBook | null>('local_open', { kind }),
   localRecent: (clear = false) => invoke<LocalBook[]>('local_recent', { clear }),
   localClose: (id: string) => invoke<void>('local_close', { id }),
@@ -97,8 +101,8 @@ export const api = {
 
   prefetchDetail: (url: string) => invoke<void>('prefetch_detail', { url }),
 
-  prefetchPages: (url: string, page: number, total: number) =>
-    invoke<void>('prefetch_pages', { url, page, total }),
+  prefetchPages: (url: string, page: number, total: number, rapid: boolean) =>
+    invoke<void>('prefetch_pages', { url, page, total, rapid }),
 
   cachedPages: (url: string, total: number) =>
     invoke<number[]>('cached_pages', { url, total }),
@@ -161,7 +165,7 @@ export const api = {
   saveSettings: (settings: AppSettings) =>
     invoke<AppSettings>('save_settings', { settings }),
 
-  showMainWindow: () => invoke<void>('show_main_window'),
+  showMainWindow: () => invoke<boolean>('show_main_window'),
 
   cacheStats: () => invoke<CacheStats>('cache_stats'),
 

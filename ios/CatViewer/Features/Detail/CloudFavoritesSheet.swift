@@ -36,7 +36,7 @@ struct CloudFavoritesSheet: View {
                                 ForEach(options.folders) { folder in
                                     HStack {
                                         CategoryDot(color: CatTheme.favoriteSlotColor(folder.slot), size: 9)
-                                        Text(folder.label)
+                                        Text(folder.displayName)
                                     }
                                     .tag(folder.slot)
                                 }

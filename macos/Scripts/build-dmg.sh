@@ -21,6 +21,7 @@ work=$(mktemp -d "$dest_dir/.catviewer-dmg.XXXXXX")
 raw="$work/writable.dmg"
 image="$work/package.dmg"
 mountpoint="$work/disk"
+source "$scripts/attach-image.sh"
 modern=false
 if diskutil image create blank --help 2>&1 | grep 'volumeName' >/dev/null; then modern=true; fi
 
@@ -32,7 +33,7 @@ unmount() {
 cleanup() {
     if mount | grep -F " on $mountpoint (" >/dev/null; then unmount || return; fi
     rm -f "$raw" "$image" "$work/guide" "$work/layout"
-    rmdir "$mountpoint" 2>/dev/null || true
+    rmdir "$work/disk" 2>/dev/null || true
     rmdir "$work"
 }
 trap cleanup EXIT
@@ -44,7 +45,7 @@ trap 'exit 143' TERM
 size_mb=$(( $(du -skA "$app" | cut -f1) / 1024 + 128 ))
 if $modern; then
     diskutil image create blank --size "$((size_mb * 1048576))" --fs APFS --volumeName "CatViewer $version" "$raw"
-    diskutil image attach --nobrowse --mountPoint "$mountpoint" "$raw" >/dev/null
+    mountpoint=$(attach_image "$raw")
 else
     hdiutil create -quiet -size "${size_mb}m" -fs APFS -volname "CatViewer $version" "$raw"
     hdiutil attach -quiet -nobrowse -mountpoint "$mountpoint" "$raw"
@@ -92,7 +93,7 @@ fi
 
 hdiutil verify -quiet "$image"
 if $modern; then
-    diskutil image attach --readOnly --nobrowse --mountPoint "$mountpoint" "$image" >/dev/null
+    mountpoint=$(attach_image --readOnly "$image")
 else
     hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mountpoint" "$image"
 fi

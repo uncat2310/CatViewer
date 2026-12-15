@@ -120,6 +120,7 @@ struct Inspector: View {
     @State private var archiving = false
     @State private var clearing = false
     @State private var loadedOverview = 0
+    @State private var writing = false
     @State private var busy = false
     private var book: Gallery { detail?.gallery ?? gallery }
 
@@ -169,7 +170,7 @@ struct Inspector: View {
                     Button("重试") { reload += 1 }
                 }
                 if let detail {
-                    if !detail.tags.isEmpty || !detail.comments.isEmpty {
+                    if model.session.connected || !detail.tags.isEmpty || !detail.comments.isEmpty {
                         VStack(alignment: .leading, spacing: 0) {
                             if !detail.tags.isEmpty {
                                 DisclosureGroup("标签") {
@@ -182,8 +183,11 @@ struct Inspector: View {
                                         search: search)
                                 }
                             }
-                            if !detail.comments.isEmpty {
+                            if model.session.connected || !detail.comments.isEmpty {
                                 DisclosureGroup("评论（\(detail.comments.count)）") {
+                                    if model.session.connected {
+                                        Button("写评论", systemImage: "square.and.pencil") { writing = true }
+                                    }
                                     ForEach(detail.comments) { comment in
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(comment.author).font(.headline)
@@ -213,6 +217,12 @@ struct Inspector: View {
         }
         .onChange(of: model.sessionRevision) {
             if error != nil { reload += 1 }
+        }
+        .sheet(isPresented: $writing) {
+            CloudInputSheet { _, text in
+                try await model.repository.postComment(gallery: book, text: text, session: model.session)
+                reload += 1
+            }
         }
         .sheet(isPresented: $editing) { CloudEditor(model: model, gallery: book, changed: favoriteChanged) }
         .sheet(isPresented: $archiving) { ArchiveSheet(model: model, gallery: book, archiveURL: detail?.archive) }
@@ -452,7 +462,7 @@ struct CloudEditor: View {
             Text(gallery.title).lineLimit(2).foregroundStyle(.secondary)
             if let options, loadedMember == model.session.member {
                 Picker("收藏夹", selection: $slot) {
-                    ForEach(options.folders) { folder in Text(folder.label).tag(folder.slot) }
+                    ForEach(options.folders) { folder in Text(folder.displayName).tag(folder.slot) }
                 }
                 TextField("备注", text: $note, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
                     .onChange(of: note) { if note.count > 200 { note = String(note.prefix(200)) } }

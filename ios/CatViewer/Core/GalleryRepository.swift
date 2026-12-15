@@ -803,7 +803,7 @@ actor GalleryRepository {
         }
     }
 
-    func invalidateCloudFavoriteCaches(for gallery: Gallery, session: Session) async {
+    func invalidateCloudFavoriteCaches(for gallery: Gallery?, session: Session) async {
         catalogMemoryCache.withLock { entries in entries = entries.filter { !$0.key.contains("favorites.php") } }
         let snapDir = snapshotsDir
         let metaDir = metadataDir
@@ -813,7 +813,7 @@ actor GalleryRepository {
             "https://exhentai.org/favorites.php"
         ]
         var keysToRemove: [String] = []
-        if let root = galleryAddress(gallery.url) {
+        if let gallery, let root = galleryAddress(gallery.url) {
             let detailKey = "\(scope)|\(root.absoluteString)"
             detailsCache = detailsCache.filter { !$0.key.hasPrefix(detailKey + "|") }
             keysToRemove.append(detailKey)
@@ -971,5 +971,82 @@ actor GalleryRepository {
             recentReads.removeValue(forKey: path)
         }
         isTrimming = false
+    }
+}
+
+extension GalleryRepository {
+    static func renameFields(html: String, slot: Int, name: String) throws -> [(String, String)] {
+        let bad = CatError("未能读取完整的账号设置，已取消改名。")
+        guard (0...9).contains(slot), !name.isEmpty, name.utf16.count <= 20 else {
+            throw CatError("收藏夹名称须为 1–20 个字符。")
+        }
+        let doc = HTMLDocument.parse(html)
+        guard let form = doc.all(tag: "form").first(where: {
+            $0.all(tag: "input").contains { $0.attr("name") == "favorite_0" }
+        }), form.attr("method").lowercased() == "post" else { throw bad }
+        var fields: [(String, String)] = []
+        for input in form.all(where: { ["input", "select", "textarea"].contains($0.tag) }) {
+            let key = input.attr("name")
+            if key.isEmpty || input.hasAttr("disabled") { continue }
+            let type = input.attr("type").lowercased()
+            if ["radio", "checkbox"].contains(type) && !input.hasAttr("checked") { continue }
+            var value = input.attr("value")
+            if input.tag == "select" {
+                let options = input.all(tag: "option").filter { !$0.hasAttr("disabled") }
+                guard let option = options.first(where: { $0.hasAttr("selected") }) ?? options.first else { throw bad }
+                value = option.hasAttr("value") ? option.attr("value") : option.text
+            } else if input.tag == "textarea" {
+                value = input.children.map(\.textContent).joined()
+            } else if ["radio", "checkbox"].contains(type) && !input.hasAttr("value") {
+                value = "on"
+            } else if type == "submit" && key != "apply" { continue }
+            fields.append((key, key == "favorite_\(slot)" ? name : value))
+        }
+        for key in (0...9).map({ "favorite_\($0)" }) + ["apply", "xu", "co"] {
+            guard fields.filter({ $0.0 == key }).count == 1 else { throw bad }
+        }
+        return fields
+    }
+
+    func renameFolder(slot: Int, name: String, session: Session) async throws {
+        guard session.connected else { throw CatError.loginRequired }
+        let url = URL(string: "https://e-hentai.org/uconfig.php")!
+        let html = try await network.fetchHTML(url, session: session)
+        let fields = try Self.renameFields(html: html, slot: slot, name: name)
+        try Task.checkCancellation()
+        _ = try await network.fetchHTML(url, form: fields, session: session)
+        let check = try await network.fetchHTML(url, session: session)
+        guard HTMLDocument.parse(check).all(tag: "input").contains(where: {
+            $0.attr("name") == "favorite_\(slot)" && $0.attr("value") == name
+        }) else { throw CatError("未能确认改名，请刷新云端收藏核对。") }
+        await invalidateCloudFavoriteCaches(for: nil, session: session)
+    }
+
+    func postComment(gallery: Gallery, text: String, session: Session) async throws {
+        guard session.connected, let base = galleryAddress(gallery.url) else { throw CatError.loginRequired }
+        let url = base.appendingQueryItem(name: "hc", value: "1")
+        try await Self.submitComment(text: text) { form in
+            try await network.fetchHTML(url, form: form, session: session)
+        }
+    }
+
+    static func submitComment(
+        text: String, fetch: ([(String, String)]?) async throws -> String
+    ) async throws {
+        let before = HTMLDocument.parse(try await fetch(nil))
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              before.all(tag: "textarea").contains(where: { $0.attr("name") == "commenttext_new" })
+        else { throw CatError("当前页面不允许评论，请检查登录状态。") }
+        let old = before.all(class: "c6").map(\.text)
+        try Task.checkCancellation()
+        let response = try await fetch([("commenttext_new", text)])
+        let query = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        func confirmed(_ html: String) -> Bool {
+            HTMLDocument.parse(html).all(class: "c6").contains { !old.contains($0.text) && $0.text.contains(query) }
+        }
+        if !confirmed(response) {
+            let check = try await fetch(nil)
+            guard confirmed(check) else { throw CatError("未能确认发表，请刷新评论核对，避免重复提交。") }
+        }
     }
 }

@@ -225,7 +225,11 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         var url = start
         var post = form
         val baseClient = client()
-        val effectiveClient = if (quickTimeout) quickClient(baseClient) else baseClient
+        val effectiveClient = when {
+            form is FormBody -> baseClient.newBuilder().retryOnConnectionFailure(false).build()
+            quickTimeout -> quickClient(baseClient)
+            else -> baseClient
+        }
         repeat(6) {
             val apiRequest = pageApiReferer != null && url == start && url.encodedPath == "/api.php" && post != null
             if (!apiRequest && !url.isSite() && (!allowImages || !isMediaUrl(url))) throw ReaderFailure("站点返回了无法使用的链接。")
@@ -239,7 +243,13 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
                         header("Origin", "https://${referer.host}")
                         header("Referer", referer.toString())
                     }
-                    if (post != null && url.host == start.host) post(requireNotNull(post))
+                    if (post != null && url.host == start.host) {
+                        if (post is FormBody) {
+                            header("Origin", "https://"+url.host)
+                            header("Referer", start.toString())
+                        }
+                        post(requireNotNull(post))
+                    }
                 }.build()
             val call = effectiveClient.newCall(request)
             if (callTimeoutMs > 0) call.timeout().timeout(callTimeoutMs, TimeUnit.MILLISECONDS)

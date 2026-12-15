@@ -5,15 +5,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>CatViewer for macOS</title>
     <sparkle:bundleIdentifier>org.ehviewer.macos</sparkle:bundleIdentifier>
     <item>
-      <title>CatViewer 3.1.6</title>
-      <sparkle:version>30108</sparkle:version>
-      <sparkle:shortVersionString>3.1.6</sparkle:shortVersionString>
+      <title>CatViewer 3.1.7</title>
+      <sparkle:version>30109</sparkle:version>
+      <sparkle:shortVersionString>3.1.7</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>确认安装后，CatViewer 将自动下载更新、退出并重新启动。请先完成正在进行的操作。</description>
-      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.6/CatViewer-macOS-Universal.dmg" length="6469632" type="application/octet-stream" sparkle:edSignature="gPYUCJybvXN8EHbpzSBryUIXhOzVWwHrJVt36S/+XwcRSKSpw7PiMpypjPwU63h1foFYfR/9RvGWdc2ySyDuCQ=="></enclosure>
+      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.7/CatViewer-macOS-Universal.dmg" length="6627840" type="application/octet-stream" sparkle:edSignature="U3Hr/e88pyNG6ewPXakz9B2QfxlPtZMcnT3Y2ncBDFoOHFKpK/4s4cV8fLWaHgsRfeSkHdzTk57Bs+M/+APSCA=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: oK7CG7tf0SDCEEMyxLhLmDZBIqgXLMWyWIhDv0aYm4tAs6FafIDhByX/Jc1iNIX7xZj9W8BMnbtl31EVnsPXCA==
+edSignature: JX66JNzQtwVqCaJn6xiukyTMbOR2vu4hWKI4TixBtBaKFo+v/tESyJFStEmLbu7McnRHHWWRl79t5vOTmunQCg==
 length: 1209
 -->

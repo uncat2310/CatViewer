@@ -15,7 +15,10 @@ internal object TagTools {
 
     fun key(namespace: String, raw: String) = namespace.lowercase() + ":" + raw.trim().replace('_', ' ').lowercase()
 
-    private var names: JSONObject? = null
+    // The dictionary is immutable after publication. Never wait on asset I/O during composition.
+    @Volatile private var names: JSONObject? = null
+
+    fun cachedTranslations(keys: List<String>): Map<String, String>? = names?.let { labels(it, keys) }
 
     fun translations(context: Context, tags: Map<String, List<String>>): Map<String, String> =
         translations(context, tags.flatMap { (namespace, values) -> values.map { key(namespace, it) } })
@@ -25,10 +28,26 @@ internal object TagTools {
         val db = names ?: runCatching {
             context.assets.open("TagTranslations.json").bufferedReader().use { JSONObject(it.readText()) }
         }.getOrElse { JSONObject() }.also { names = it }
-        return buildMap {
-            for (key in keys) {
-                db.optString(key).takeIf { it.isNotEmpty() }?.let { put(key, it) }
-            }
+        return labels(db, keys)
+    }
+
+    private fun labels(db: JSONObject, keys: List<String>): Map<String, String> = buildMap {
+        for (key in keys) {
+            db.optString(key).takeIf { it.isNotEmpty() }?.let { put(key, it) }
+        }
+    }
+}
+
+internal fun leadingCatalogTags(keys: List<String>, colors: Map<String, Int>): List<String> {
+    if (colors.isEmpty()) return keys.take(3)
+    return buildList(3) {
+        for (key in keys) {
+            if (key in colors) add(key)
+            if (size == 3) return@buildList
+        }
+        for (key in keys) {
+            if (key !in colors) add(key)
+            if (size == 3) break
         }
     }
 }

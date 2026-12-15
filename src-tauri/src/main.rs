@@ -53,6 +53,21 @@ mod win_chrome {
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
     const DWMWCP_ROUND: u32 = 2;
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    const DWMSBT_MAINWINDOW: u32 = 2;
+
+    // Let DWM choose the user's Mica material. Unsupported versions keep the opaque WebView.
+    pub fn enable_mica(window: &tauri::WebviewWindow) -> bool {
+        let Ok(hwnd) = window.hwnd() else { return false };
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&DWMSBT_MAINWINDOW as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            ) >= 0
+        }
+    }
 
     pub fn apply(window: &tauri::WebviewWindow, dark: bool) {
         let Ok(hwnd) = window.hwnd() else { return };
@@ -96,9 +111,9 @@ mod win_chrome {
     }
 }
 
-fn apply_window_theme(app: &AppHandle, theme_pref: &str) -> bool {
+fn apply_window_theme(app: &AppHandle, theme_pref: &str) -> (bool, bool) {
     let Some(win) = app.get_webview_window("main") else {
-        return false;
+        return (false, false);
     };
     let tauri_theme = match theme_pref {
         "light" => Some(Theme::Light),
@@ -119,11 +134,20 @@ fn apply_window_theme(app: &AppHandle, theme_pref: &str) -> bool {
     } else {
         tauri::window::Color(246, 245, 242, 255)
     };
-    let _ = win.set_background_color(Some(bg));
+    #[cfg(target_os = "windows")]
+    let mica = win_chrome::enable_mica(&win);
+    #[cfg(not(target_os = "windows"))]
+    let mica = false;
+    let bg = if mica {
+        tauri::window::Color(0, 0, 0, 0)
+    } else {
+        bg
+    };
+    let applied = win.set_background_color(Some(bg)).is_ok();
     if theme_pref == "system" {
         let _ = app.emit("os-theme-changed", if is_dark { "dark" } else { "light" });
     }
-    is_dark
+    (is_dark, applied && mica)
 }
 
 struct AppState {
@@ -467,15 +491,6 @@ async fn load_detail_inner(
         .clone()?
     };
 
-    let previews = parsed
-        .previews
-        .values()
-        .filter_map(|p| p.thumb_url.as_deref());
-    state.cache.prewarm_thumbs(
-        parsed.gallery.cover.as_deref().into_iter().chain(previews),
-        &parsed.gallery.url,
-    );
-
     if prewarm_pages && overview_page == 0 && parsed.total > 0 {
         let resume_page = state
             .library
@@ -487,6 +502,15 @@ async fn load_detail_inner(
             .cache
             .prewarm_gallery(parsed.gallery.url.clone(), resume_page, parsed.total);
     }
+
+    let previews = parsed
+        .previews
+        .values()
+        .filter_map(|p| p.thumb_url.as_deref());
+    state.cache.prewarm_thumbs(
+        parsed.gallery.cover.as_deref().into_iter().chain(previews),
+        &parsed.gallery.url,
+    );
 
     Ok(parsed)
 }
@@ -520,11 +544,12 @@ async fn prefetch_pages(
     url: String,
     page: usize,
     total: usize,
+    rapid: bool,
 ) -> Result<(), String> {
     let base = checked_gallery(&url)?;
     state
         .cache
-        .prefetch_around(base.into(), page, total);
+        .prefetch_around(base.into(), page, total, rapid);
     Ok(())
 }
 
@@ -682,6 +707,81 @@ fn gallery_fav_popup_url(config: &ConfigStore, url: &str) -> Result<(Url, Url), 
     ))
     .map_err(|_| "无效的云端收藏请求地址。")?;
     Ok((canonical, popup_url))
+}
+
+#[tauri::command]
+async fn rename_cloud_folder(
+    state: State<'_, AppState>,
+    slot: u8,
+    name: String,
+) -> Result<(), String> {
+    require_logged_in(&state.config, "请先登录。")?;
+    let member = state.config.get_session().ipb_member_id;
+    let url = Url::parse("https://e-hentai.org/uconfig.php").expect("settings URL");
+    let name = name.trim();
+    let html = state.network.html(url.clone()).await?;
+    let fields = gallery::folder_fields(&html, slot, name)?;
+    let form: Vec<_> = fields
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    if state.config.get_session().ipb_member_id != member {
+        return Err("账号已变化，请重新打开。".into());
+    }
+    state
+        .network
+        .post_form(url.clone(), &form, Some(&url), "收藏夹改名")
+        .await?;
+    let check = state.network.html(url).await?;
+    if !gallery::folder_saved(&check, slot, name) {
+        return Err("未能确认改名，请刷新云端收藏核对。".into());
+    }
+    state
+        .catalog_prefetch_gen
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    state.cache.invalidate_folder_lists();
+    Ok(())
+}
+
+#[tauri::command]
+async fn post_gallery_comment(
+    state: State<'_, AppState>,
+    url: String,
+    text: String,
+) -> Result<(), String> {
+    require_logged_in(&state.config, "请先登录。")?;
+    let member = state.config.get_session().ipb_member_id;
+    let mut page = checked_gallery(&url)?;
+    page.query_pairs_mut().append_pair("hc", "1");
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("请输入评论。".into());
+    }
+    let before = state.network.html(page.clone()).await?;
+    let (allowed, old) = gallery::comment_bodies(&before);
+    if !allowed || member != state.config.get_session().ipb_member_id {
+        return Err("当前页面不允许评论，请检查登录状态。".into());
+    }
+    let result = state
+        .network
+        .post_form(
+            page.clone(),
+            &[("commenttext_new", text)],
+            Some(&page),
+            "发表评论",
+        )
+        .await?;
+    let query = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let confirmed = |html: &str| {
+        gallery::comment_bodies(html)
+            .1
+            .into_iter()
+            .any(|s| !old.contains(&s) && s.contains(&query))
+    };
+    if !confirmed(&result) && !confirmed(&state.network.html(page).await?) {
+        return Err("未能确认发表，请刷新评论核对，避免重复提交。".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -982,7 +1082,7 @@ async fn install_update(
 #[tauri::command]
 fn apply_theme_now(app: AppHandle, theme: String) -> String {
     // Runs immediately with zero disk fsync so DWM titlebar flips in the exact same frame as CSS
-    let is_dark = apply_window_theme(&app, &theme);
+    let (is_dark, _) = apply_window_theme(&app, &theme);
     if is_dark {
         "dark".to_string()
     } else {
@@ -1013,7 +1113,7 @@ fn save_settings(
     if saved.theme != old.theme {
         let _ = apply_window_theme(&app, &saved.theme);
     }
-    if saved.concurrency != old.concurrency {
+    if saved.concurrency != old.concurrency || saved.image_quality != old.image_quality || saved.preload_count != old.preload_count {
         state.cache.apply_concurrency(saved.concurrency);
     }
     if saved.mem_cache_mb != old.mem_cache_mb {
@@ -1040,13 +1140,14 @@ async fn prune_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
 }
 
 #[tauri::command]
-fn show_main_window(app: AppHandle, state: State<'_, AppState>) {
+fn show_main_window(app: AppHandle, state: State<'_, AppState>) -> bool {
     let theme_pref = state.config.get_settings().theme;
-    apply_window_theme(&app, &theme_pref);
+    let (_, mica) = apply_window_theme(&app, &theme_pref);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.set_focus();
     }
+    mica
 }
 
 #[tauri::command]
@@ -1455,6 +1556,8 @@ fn main() {
             check_update,
             install_update,
             cloud_favorite_options,
+            rename_cloud_folder,
+            post_gallery_comment,
             cloud_favorite_update,
             apply_theme_now,
             save_settings,

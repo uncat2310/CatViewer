@@ -2,6 +2,59 @@ import XCTest
 @testable import CatViewer
 
 final class CatViewerCoreTests: XCTestCase {
+    func testCloudCommentVerifiesReadbackWithoutRetrying() async throws {
+        let before = "<textarea name='commenttext_new'></textarea><div class='c6'>first</div>"
+        var requests = [String]()
+        try await GalleryRepository.submitComment(text: "more\ntext") { form in
+            requests.append(form == nil ? "GET" : "POST")
+            if let form {
+                XCTAssertEqual(form.count, 1)
+                XCTAssertEqual(form.first?.0, "commenttext_new")
+                XCTAssertEqual(form.first?.1, "more\ntext")
+                return ""
+            }
+            return requests.count == 1 ? before : "<div class='c6'>first<br>more text</div>"
+        }
+        XCTAssertEqual(requests, ["GET", "POST", "GET"])
+        for page in [before, "<div class='c6'>first</div>"] {
+            var writes = 0
+            do {
+                try await GalleryRepository.submitComment(text: "first") { form in
+                    if form != nil { writes += 1 }
+                    return page
+                }
+                XCTFail("Existing text must not confirm publication")
+            } catch {
+                XCTAssertEqual(writes, page == before ? 1 : 0)
+            }
+        }
+    }
+
+    func testCloudRenamePreservesOtherPreferences() throws {
+        let names = (0...9).map { "<input name='favorite_\($0)' value='A &amp; B'>" }.joined()
+        let html = """
+            <form method='post'>\(names)
+            <input name='enabled' type='checkbox' checked><input name='off' type='checkbox'>
+            <input name='disabled' disabled><input name='token' type='hidden' value='kept'>
+            <select name='co'><option>one</option><option selected value='2'>two</option></select>
+            <textarea name='xu'>line &amp; next</textarea><input name='apply' type='submit' value='Apply'></form>
+            """
+        let fields = try GalleryRepository.renameFields(html: html, slot: 9, name: "新名称")
+        let values = Dictionary(uniqueKeysWithValues: fields)
+        XCTAssertEqual(values["favorite_9"], "新名称")
+        XCTAssertEqual(values["favorite_0"], "A & B")
+        XCTAssertEqual(values["enabled"], "on")
+        XCTAssertEqual(values["co"], "2")
+        XCTAssertEqual(values["xu"], "line & next")
+        XCTAssertEqual(values["token"], "kept")
+        XCTAssertNil(values["off"])
+        XCTAssertNil(values["disabled"])
+        let incomplete = html.replacingOccurrences(of: "favorite_5", with: "other")
+        XCTAssertThrowsError(try GalleryRepository.renameFields(html: incomplete, slot: 9, name: "新名称"))
+        let tooLong = String(repeating: "x", count: 21)
+        XCTAssertThrowsError(try GalleryRepository.renameFields(html: html, slot: 9, name: tooLong))
+    }
+
     func testWholeCookiePaste() throws {
         let junk = String(repeating: "event=123; other=foo; ", count: 250)
         let raw = "\u{feff}Cookie：IPB_MEMBER_ID=42； ipb_pass_hash=fixtureOnly; " + junk + "sk=test_key; sk=test_key"

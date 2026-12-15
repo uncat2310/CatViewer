@@ -12,6 +12,7 @@ tools="$SPARKLE_BIN"
 work=$(mktemp -d "$root/.appcast.XXXXXX")
 volume="$work/volume"
 feed="$work/appcast.xml"
+source "$root/Scripts/attach-image.sh"
 modern=false
 if diskutil image create blank --help 2>&1 | grep 'volumeName' >/dev/null; then modern=true; fi
 unmount() {
@@ -21,7 +22,7 @@ unmount() {
 cleanup() {
     if mount | grep -F " on $volume (" >/dev/null; then unmount; fi
     rm -f "$feed"
-    rmdir "$volume" 2>/dev/null || true
+    rmdir "$work/volume" 2>/dev/null || true
     rmdir "$work"
 }
 trap cleanup EXIT
@@ -29,7 +30,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if $modern; then
-    diskutil image attach --readOnly --nobrowse --mountPoint "$volume" "$dmg" >/dev/null
+    volume=$(attach_image --readOnly "$dmg")
 else
     hdiutil attach -quiet -readonly -nobrowse -mountpoint "$volume" "$dmg"
 fi

@@ -177,23 +177,6 @@ struct LibraryView: View {
                     VStack(spacing: 12) {
                         Color.clear.frame(height: 0).id("cloud-top")
 
-                        // Folder Filter Chips (0-9)
-                        if let folders = cloud.result.value?.folders, !folders.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    folderChip(slot: nil, label: "全部", color: CatTheme.accent)
-                                    ForEach(folders) { folder in
-                                        folderChip(
-                                            slot: folder.slot,
-                                            label: folder.label,
-                                            color: CatTheme.favoriteSlotColor(folder.slot)
-                                        )
-                                    }
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        }
-
                         CatalogContentView(
                             result: cloud.result,
                             appendingMore: cloud.appendingMore,
@@ -217,6 +200,18 @@ struct LibraryView: View {
                     }
                     .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
                     .padding(.vertical, 10)
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    CloudFoldersBar(
+                        folders: cloud.result.value?.folders ?? [], selected: cloud.request.folder,
+                        select: appState.selectCloudFolder, repository: appState.repository,
+                        session: appState.session,
+                        refresh: { appState.loadCatalog(cloud.request, fresh: true) }
+                    )
+                    .id(appState.session.cacheKey)
+                    .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
+                    .padding(.vertical, 5)
+                    .background(.bar)
                 }
                 .onCatalogVisibilityChange(scrolledPastTop: $cloudScrolledPastTop) { index in
                     guard appState.libraryPath.isEmpty, appState.readerRequest == nil else { return }
@@ -263,28 +258,6 @@ struct LibraryView: View {
                 proxy.scrollTo("cloud-top", anchor: .top)
             }
         }
-    }
-
-    private func folderChip(slot: Int?, label: String, color: Color) -> some View {
-        let selected = cloud.request.folder == slot
-        return Button {
-            appState.selectCloudFolder(slot)
-        } label: {
-            HStack(spacing: 6) {
-                if slot != nil {
-                    CategoryDot(color: color, size: 8)
-                }
-                Text(label)
-                    .font(.footnote.weight(selected ? .semibold : .medium))
-                    .lineLimit(1)
-            }
-            .frame(minHeight: 30)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .tint(selected ? CatTheme.accent : .secondary)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder
