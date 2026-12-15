@@ -125,6 +125,7 @@ pub struct AppSettings {
     pub reader_mode: String,
     /// "contain" | "width" | "original"
     pub fit_mode: String,
+    pub page_turn: String,
     /// "dark" | "light" | "system"
     pub theme: String,
     /// Disk cache size cap in MB
@@ -151,6 +152,7 @@ impl Default for AppSettings {
             concurrency: 6,
             reader_mode: "single".to_string(),
             fit_mode: "contain".to_string(),
+            page_turn: "slide".to_string(),
             theme: "system".to_string(),
             cache_limit_mb: 1024,
             mem_cache_mb: 96,
@@ -231,6 +233,9 @@ impl ConfigStore {
         if !matches!(data.fit_mode.as_str(), "contain" | "width" | "original") {
             data.fit_mode = "contain".to_string();
         }
+        if !matches!(data.page_turn.as_str(), "slide" | "cover" | "curl" | "none") {
+            data.page_turn = "slide".to_string();
+        }
         if !matches!(data.theme.as_str(), "dark" | "light" | "system") {
             data.theme = "system".to_string();
         }
@@ -273,10 +278,7 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
     if let Err(e) = fs::write(&tmp_path, bytes) {
@@ -288,4 +290,38 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+#[test]
+fn reader_effect_is_backward_compatible() {
+    let settings: AppSettings =
+        serde_json::from_str(r#"{"reader_mode":"double-rtl","theme":"light"}"#).unwrap();
+    assert_eq!(settings.page_turn, "slide");
+    assert_eq!(settings.reader_mode, "double-rtl");
+    assert_eq!(settings.theme, "light");
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::open(dir.path()).unwrap();
+    let saved = store
+        .save_settings(AppSettings {
+            page_turn: "curl".into(),
+            ..settings
+        })
+        .unwrap();
+    assert_eq!(
+        ConfigStore::open(dir.path())
+            .unwrap()
+            .get_settings()
+            .page_turn,
+        "curl"
+    );
+    assert_eq!(
+        store
+            .save_settings(AppSettings {
+                page_turn: "unknown".into(),
+                ..saved
+            })
+            .unwrap()
+            .page_turn,
+        "slide"
+    );
 }

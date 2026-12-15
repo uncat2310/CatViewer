@@ -15,6 +15,7 @@ import type {
   ExProbeResult,
   Gallery,
   ImageQuotaInfo,
+  LocalBook,
   SessionSummary,
   Site,
   UpdateInfo,
@@ -22,6 +23,10 @@ import type {
 
 // On Windows WebView2, Tauri 2 serves custom protocols via http://<scheme>.localhost/<path>
 const EHIMG_BASE = 'http://ehimg.localhost';
+
+export function localImage(id: string, page: number, preview = false): string {
+  return `${EHIMG_BASE}/local?id=${encodeURIComponent(id)}&index=${page}${preview ? '&preview=1' : ''}`;
+}
 
 export function thumbSrc(url: string, referer?: string): string {
   const params = new URLSearchParams({ url });
@@ -35,6 +40,9 @@ export function pageSrc(
   total: number,
   reloadNonce?: number,
 ): string {
+  if (galleryUrl.startsWith('local:')) {
+    return localImage(galleryUrl.slice(6), index) + (reloadNonce ? `&t=${reloadNonce}` : '');
+  }
   const params = new URLSearchParams({
     url: galleryUrl,
     index: String(index),
@@ -48,6 +56,9 @@ export function pageSrc(
 }
 
 export const api = {
+  localOpen: (kind: string) => invoke<LocalBook | null>('local_open', { kind }),
+  localRecent: (clear = false) => invoke<LocalBook[]>('local_recent', { clear }),
+  localClose: (id: string) => invoke<void>('local_close', { id }),
   catalog: (args: {
     site: Site;
     feed?: string;
@@ -147,9 +158,6 @@ export const api = {
 
   saveSettings: (settings: AppSettings) =>
     invoke<AppSettings>('save_settings', { settings }),
-
-  syncReaderChrome: (readerActive: boolean) =>
-    invoke<void>('sync_reader_chrome', { readerActive }),
 
   showMainWindow: () => invoke<void>('show_main_window'),
 

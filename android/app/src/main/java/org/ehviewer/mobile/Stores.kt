@@ -150,6 +150,7 @@ class PreferencesStore(context: Context) {
     }
 }
 
+private val cookieNames = setOf("ipb_member_id", "ipb_pass_hash", "igneous", "sk")
 private val memberIdRegex = Regex("[0-9]{1,20}")
 private val passHashRegex = Regex("[a-zA-Z0-9_-]{8,256}")
 private val cookieTokenRegex = Regex("[a-zA-Z0-9_-]{1,256}")
@@ -183,19 +184,24 @@ data class Session(val member: String = "", val hash: String = "", val pass: Str
 
     companion object {
         fun fromCookies(raw: String): Session {
-            val fields = raw.split(';', '\n', '\r').mapNotNull { line ->
-                val pair = line.trim().split('=', limit = 2)
-                if (pair.size == 2) pair[0].trim() to pair[1].trim() else null
-            }.toMap()
+            val fields = buildMap {
+                for (line in raw.split(';', '；', '\n', '\r')) {
+                    val part = line.trim().removePrefix("\uFEFF")
+                    val field = if (part.startsWith("Cookie:", ignoreCase = true)) part.drop(7).trim() else part
+                    val index = field.indexOfAny(charArrayOf('=', ':', '：'))
+                    if (index <= 0) continue
+                    val key = field.substring(0, index).trim().lowercase()
+                    if (key in cookieNames) put(key, field.substring(index + 1).trim().removeSurrounding("\""))
+                }
+            }
             val member = fields["ipb_member_id"].orEmpty()
             val hash = fields["ipb_pass_hash"].orEmpty()
             val pass = fields["igneous"].orEmpty()
             val accessKey = fields["sk"].orEmpty()
-            if (!memberIdRegex.matches(member) ||
-                !passHashRegex.matches(hash) ||
-                (pass.isNotEmpty() && !cookieTokenRegex.matches(pass)) ||
-                (accessKey.isNotEmpty() && !validProfileKey(accessKey))
-            ) throw ReaderFailure("请检查 ipb_member_id、ipb_pass_hash 和 igneous 的格式。")
+            if (member == "0" || !memberIdRegex.matches(member)) throw ReaderFailure("ipb_member_id 需要填写有效的数字账号。")
+            if (!passHashRegex.matches(hash)) throw ReaderFailure("ipb_pass_hash 缺失或格式不正确，请复制完整值。")
+            if (pass.isNotEmpty() && !cookieTokenRegex.matches(pass)) throw ReaderFailure("请检查 igneous 的格式。")
+            if (accessKey.isNotEmpty() && !validProfileKey(accessKey)) throw ReaderFailure("请检查 sk 的格式。")
             return Session(member, hash, pass, accessKey)
         }
     }

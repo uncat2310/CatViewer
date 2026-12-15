@@ -4,6 +4,21 @@ import XCTest
 @testable import CatViewer
 
 final class CatalogParityTests: XCTestCase {
+    func testDetailColorFallbackAndPastedCookieHeader() throws {
+        let list = try XCTUnwrap(CatalogTag("other:full_color", color: 0x3377cc))
+        let group = TagGroup(namespace: "other", tags: ["full color", "sample"], colors: ["sample": 0])
+        let shown = group.fillingMissingColors(from: [list], palette: ["other:sample": 0xabcdef])
+        XCTAssertEqual(shown.colors["full color"], 0x3377cc)
+        XCTAssertEqual(shown.colors["sample"], 0)
+        XCTAssertTrue(TagGroup(namespace: "artist", tags: ["full color"]).fillingMissingColors(from: [list]).colors.isEmpty)
+        let session = try Session.fromCookies("Cookie: ipb_member_id=123;\nCookie: ipb_pass_hash=\"abcde123\"; sk=key12")
+        XCTAssertEqual(session.member, "123")
+        XCTAssertEqual(session.hash, "abcde123")
+        XCTAssertEqual(session.accessKey, "key12")
+        XCTAssertThrowsError(try Session.fromCookies("ipb_member_id=0; ipb_pass_hash=abcde123"))
+        XCTAssertTrue(PictureQuality.standard.subtitle.contains("站点"))
+    }
+
     @MainActor
     func testSavedSearchPanelAndAccountColorsInNativeControls() async throws {
         let suite = UUID().uuidString

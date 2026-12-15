@@ -1,7 +1,8 @@
 import { readSearches, validSearch, tagColor, tagPaint, localTags, taggedGallery, type SavedSearch } from './savedSearch';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { api, pageSrc, thumbSrc } from './api';
+import { api, localImage, pageSrc, thumbSrc } from './api';
+import { bindReaderMotion, turnDirection } from './readerMotion';
 import appLogoUrl from './assets/app-logo.png';
 import {
   EH_CATEGORIES,
@@ -16,6 +17,7 @@ import {
   type Detail,
   type DownloadItem,
   type Gallery,
+  type LocalBook,
   type ImageQuotaInfo,
   type PreviewItem,
   type Section,
@@ -28,7 +30,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.2';
+const APP_VERSION = '3.1.3';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -64,10 +66,11 @@ const LIBRARY_ITEMS: Array<{ id: Section; label: string; icon: string }> = [
 
 // Unified 1.7px SF-Symbol-inspired vector icon set
 const ICONS: Record<string, string> = {
+  folderOpen: '<path d="M3 18V5a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v3M3 19h16l3-9H6l-3 9Z"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
   list: '<path d="M8 5h13M8 12h13M8 19h13"/><circle cx="3" cy="5" r="1"/><circle cx="3" cy="12" r="1"/><circle cx="3" cy="19" r="1"/>',
   grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
-  flame: '<path d="M12 2.5c.6 4-3 6-3 9.7a5 5 0 0 0 10 0c0-3.1-1.9-5.3-3.1-6.8-.2 1.7-1.4 2.9-2.5 3.1.2-1.9-.1-4.3-1.4-6Z"/>',
+  flame: '<path d="M12 2.5c.6 4-3 6-3 9.7a5 5 0 0 0 10 0c0-3.1-1.9-5.3-3.1-6.8-.2 1.7-1.4 2.9-2.5 3.1.3-1.9-.1-4.3-1.4-6Z"/>',
   eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/>',
   bookmark: '<path d="M6.5 4.5h11v15.5l-5.5-3.8-5.5 3.8V4.5Z"/>',
   account: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1"/>',
@@ -197,6 +200,7 @@ let settings: AppSettings = {
   concurrency: 6,
   reader_mode: 'single',
   fit_mode: 'contain',
+  page_turn: 'slide',
   theme: 'system',
   cache_limit_mb: 1024,
   mem_cache_mb: 96,
@@ -1050,6 +1054,7 @@ async function openDetail(url: string, overviewPage = 0, forceRefresh = false) {
     savedScroll = document.querySelector('#content-scroller')?.scrollTop ?? 0;
   }
   detailUrl = url;
+  refreshLibraryPalette();
   if (overviewPage === 0 && (!forceRefresh || detail?.gallery.url !== url)) detail = null;
   view = 'detail';
   await runWithDeferredSkeleton(
@@ -1138,6 +1143,13 @@ function flushReadProgress(): Promise<void> {
   const job = pendingProgress;
   if (!job) return progressQueue;
   pendingProgress = null;
+  if (job.gallery.url.startsWith('local:')) {
+    try {
+      const key = 'reader.page.' + job.gallery.url;
+      if (localStorage.getItem(key) !== String(job.page)) localStorage.setItem(key, String(job.page));
+    } catch { /* Reading is available even when storage is full. */ }
+    return progressQueue;
+  }
   progressQueue = progressQueue.then(async () => {
     try {
       const updated = await api.libraryUpdate({
@@ -1176,24 +1188,64 @@ function openOfflineReader(item: DownloadItem, returnTo: 'downloads' | 'list' = 
   const entry = entries.get(item.gallery.url);
   const startPage = entry && entry.page > 0 && entry.page <= item.total ? entry.page : 1;
   detailUrl = item.gallery.url;
-  detail = {
-    gallery: item.gallery,
-    original_title: '',
-    file_size: '',
-    rating_count: '',
-    favorited_count: '',
-    total: item.total,
-    page_size: 20,
-    tag_groups: [],
-    comments: [],
-    previews: {},
-    current_overview_page: 0,
-    total_overview_pages: 1,
-    cloud_fav_slot: null,
-    cloud_fav_name: '',
-    archiver_url: null,
-  };
+  detail = fileDetail(item.gallery, item.total);
   openReader(startPage, returnTo);
+}
+
+let localBook: LocalBook | null = null;
+let localOrigin: { view: View; detail: Detail | null; scroll: number } | null = null;
+let openingLocal = false;
+
+async function openLocal(kind: string): Promise<boolean> {
+  if (openingLocal) return false;
+  openingLocal = true;
+  document.getElementById('local-files')?.hidePopover();
+  try {
+    const book = await api.localOpen(kind);
+    if (!book) return false;
+    void flushReadProgress();
+    if (!localOrigin) {
+      localOrigin = {
+        view: view === 'reader' ? (readerReturnView === 'list' ? section : readerReturnView) : view,
+        detail, scroll: document.getElementById('content-scroller')?.scrollTop ?? savedScroll,
+      };
+    }
+    let start = 1;
+    try { start = Number(localStorage.getItem('reader.page.local:' + book.id)) || 1; } catch { /* optional */ }
+    stopReaderTimers();
+    localBook = book;
+    detail = fileDetail({
+      url: 'local:' + book.id, title: book.title, pages: book.total, gid: 0, token: '',
+      category: '', cover: null, posted: '', rating: 0, uploader: '', language: '', tags: [],
+    }, book.total);
+    openReader(Number.isInteger(start) && start <= book.total ? start : 1, 'list');
+    return true;
+  } catch (error) {
+    showStatus(errMsg(error));
+    return false;
+  } finally {
+    openingLocal = false;
+  }
+}
+
+function bindLocalMenu(panel: HTMLElement) {
+  panel.ontoggle = async () => {
+    if (!panel.matches(':popover-open')) return;
+    const recent = panel.querySelector<HTMLElement>('.recent-books')!;
+    const books = await api.localRecent().catch(() => []);
+    if (!panel.isConnected) return;
+    recent.innerHTML = books.length ? `<header>最近打开<button type="button" data-local-clear>清空列表</button></header>` +
+      books.map(book => `<button type="button" data-local-open="${esc(book.id)}" title="${esc(book.title)}">${esc(book.title)}</button>`).join('') : '';
+  };
+}
+
+function fileDetail(gallery: Gallery, total: number): Detail {
+  return {
+    gallery, total, original_title: '', file_size: '', rating_count: '', favorited_count: '',
+    page_size: 20, tag_groups: [], comments: [], previews: {},
+    current_overview_page: 0, total_overview_pages: 1,
+    cloud_fav_slot: null, cloud_fav_name: '', archiver_url: null,
+  };
 }
 
 async function handleExportZip(gid: number) {
@@ -1636,6 +1688,9 @@ const READER_MODE_OPTIONS: ReadonlyArray<readonly [AppSettings['reader_mode'], s
 const FIT_MODE_OPTIONS: ReadonlyArray<readonly [AppSettings['fit_mode'], string]> = [
   ['contain', '适应窗口'], ['width', '适应宽度'], ['original', '原始尺寸'],
 ];
+const TURN_OPTIONS: ReadonlyArray<readonly [AppSettings['page_turn'], string]> = [
+  ['slide', '平移'], ['cover', '覆盖'], ['curl', '仿真'], ['none', '无动画'],
+];
 const META_TTL_OPTIONS: ReadonlyArray<readonly [number, string]> = [
   [5, '5 分钟'], [15, '15 分钟（推荐）'], [30, '30 分钟'], [60, '60 分钟'],
 ];
@@ -2048,6 +2103,29 @@ function updateCloudButton(url: string, slot: number | null, name: string) {
   if (button) button.outerHTML = renderCloudButton(detail);
 }
 
+function renderPreviews(d: Detail): string {
+  const g = d.gallery;
+  const renderPreview = (item: PreviewItem, idx: number) => {
+    let media = icon('book', 22);
+    if (item.thumb_url) {
+      const tUrl = thumbSrc(item.thumb_url, g.url);
+      if (item.sprite_x !== null && item.sprite_y !== null && item.width && item.height) {
+        const scale = Math.min(100 / item.width, 144 / item.height, 1);
+        media = `<span class="preview-sprite" style="width:${item.width}px;height:${item.height}px;background-image:url('${esc(tUrl)}');background-position:${item.sprite_x}px ${item.sprite_y}px;--preview-scale:${scale}"></span>`;
+      } else {
+        const loadAttr = idx < 20 ? 'loading="eager"' : 'loading="lazy"';
+        media = `<img src="${esc(tUrl)}" alt="第 ${item.page} 页" ${loadAttr} decoding="async" />`;
+      }
+    }
+    return `<button type="button" class="preview-tile" aria-label="阅读第 ${item.page} 页" data-read-page="${item.page}">
+      <span class="preview-box">${media}</span>
+      <span class="preview-index">${item.page}</span>
+    </button>`;
+  };
+
+  return Object.values(d.previews).sort((a, b) => a.page - b.page).map(renderPreview).join('');
+}
+
 function renderDetailView(): string {
   if (loading && !detail) {
     return `<div class="centered-column detail-col"><div class="detail-hero" role="status" aria-label="正在加载画廊详情">
@@ -2080,7 +2158,6 @@ function renderDetailView(): string {
   const dl = downloads.get(g.gid);
   const resumePage = entry && entry.page > 0 && entry.page <= d.total ? entry.page : 1;
   const coverUrl = g.cover ? thumbSrc(g.cover, g.url) : '';
-  const previewsList = Object.values(d.previews).sort((a, b) => a.page - b.page);
 
   const dlButton = !dl
     ? `<button type="button" class="btn" data-action="start-download">${icon('download', 15)}<span>离线下载全本</span></button>`
@@ -2089,24 +2166,6 @@ function renderDetailView(): string {
       : dl.status === 'completed'
         ? `<button type="button" class="btn" disabled>${icon('check', 15)}<span>已离线保存 (${dl.total} 页)</span></button>`
         : `<button type="button" class="btn" data-action="start-download">${icon('download', 15)}<span>继续下载 (${dl.completed}/${dl.total})</span></button>`;
-
-  const renderPreview = (item: PreviewItem, idx: number) => {
-    let media = icon('book', 22);
-    if (item.thumb_url) {
-      const tUrl = thumbSrc(item.thumb_url, g.url);
-      if (item.sprite_x !== null && item.sprite_y !== null && item.width && item.height) {
-        const scale = Math.min(100 / item.width, 144 / item.height, 1);
-        media = `<span class="preview-sprite" style="width:${item.width}px;height:${item.height}px;background-image:url('${esc(tUrl)}');background-position:${item.sprite_x}px ${item.sprite_y}px;--preview-scale:${scale}"></span>`;
-      } else {
-        const loadAttr = idx < 20 ? 'loading="eager"' : 'loading="lazy"';
-        media = `<img src="${esc(tUrl)}" alt="第 ${item.page} 页" ${loadAttr} decoding="async" />`;
-      }
-    }
-    return `<button type="button" class="preview-tile" aria-label="阅读第 ${item.page} 页" data-read-page="${item.page}">
-      <span class="preview-box">${media}</span>
-      <span class="preview-index">${item.page}</span>
-    </button>`;
-  };
 
   return `<div class="centered-column detail-col"><article class="detail-hero">
       <div class="detail-cover">
@@ -2182,7 +2241,7 @@ function renderDetailView(): string {
           ${d.current_overview_page + 1 < d.total_overview_pages ? `<button type="button" class="btn" data-overview-page="${d.current_overview_page + 1}">下一组</button>` : ''}
         </div>
       </div>
-      <div class="preview-grid">${previewsList.map(renderPreview).join('')}</div>
+      <div class="preview-grid">${renderPreviews(d)}</div>
     </section></div>`;
 }
 
@@ -2238,9 +2297,16 @@ function refreshLibraryPalette() {
         card.querySelector('.row-tags')?.remove();
         if (listMode) card.querySelector('.card-info')?.insertAdjacentHTML('beforeend', rowTags(g));
       });
-    } else if (view === 'detail' && detail && !isFeedSection(section)) {
-      detail.gallery = taggedGallery(detail.gallery, detail.tag_groups, undefined, colors);
-      renderShell(false, false);
+    } else if (view === 'detail' && detail && detail.gallery.url === detailUrl) {
+      const data = detail;
+      const seed = isFeedSection(section) && catalog && galleryByUrl(catalog.galleries).get(data.gallery.url);
+      data.gallery = taggedGallery(data.gallery, data.tag_groups, seed || undefined, colors);
+      const tags = data.tag_groups.flatMap(group => group.tags.map(tag => tagColor(group, tag, data.gallery.list_tags)));
+      document.querySelectorAll<HTMLElement>('.tag-chip[data-search-tag]').forEach((chip, i) => {
+        const paint = tagPaint(tags[i]);
+        chip.style.background = paint?.background ?? '';
+        chip.style.color = paint?.foreground ?? '';
+      });
     }
   }).catch(() => { if (request === paletteRequest) paletteTime = 0; });
 }
@@ -2475,6 +2541,13 @@ function renderSettingsView(): string {
           </div>
           <div class="inset-row">
             <div class="row-copy">
+              <label class="row-title" for="s-turn">翻页效果</label>
+              <span class="row-desc">单页与双页阅读时生效，遵循系统的减少动态效果设置</span>
+            </div>
+            <select id="s-turn" name="page_turn" class="ui-select w-md">${renderSelectOptions(TURN_OPTIONS, settings.page_turn)}</select>
+          </div>
+          <div class="inset-row">
+            <div class="row-copy">
               <label class="row-title" for="s-proxy">自定义代理</label>
               <span class="row-desc">留空跟随系统代理 / TUN，支持 HTTP 与 SOCKS5</span>
             </div>
@@ -2623,7 +2696,7 @@ function renderSettingsView(): string {
     <form id="cookie-import-form" class="modal-form">
       <div class="modal-field">
         <label for="c-raw">整行粘贴（推荐）</label>
-        <textarea id="c-raw" name="raw" rows="2" autofocus placeholder="ipb_member_id=...; ipb_pass_hash=...; igneous=..."></textarea>
+        <textarea id="c-raw" name="raw" rows="2" autofocus placeholder="ipb_member_id=12345; ipb_pass_hash=你的密钥; igneous=可选值; sk=可选值"></textarea>
       </div>
       <div class="modal-field"><label for="c-id">ipb_member_id</label><input id="c-id" name="memberId" type="text" autocomplete="off" /></div>
       <div class="modal-field">
@@ -2679,7 +2752,7 @@ function wireDialogFallbacks() {
 // Image events don't bubble. Capture them once instead of wiring every card on every render.
 function revealImage(event: Event) {
   const img = event.target;
-  if (img instanceof HTMLImageElement && img.closest('#content-inner')) img.classList.add('img-ready');
+  if (img instanceof HTMLImageElement && img.closest('#content-inner, #reader-previews')) img.classList.add('img-ready');
 }
 app.addEventListener('load', revealImage, true);
 app.addEventListener('error', revealImage, true);
@@ -3078,7 +3151,7 @@ function imageQualityDesc(q: AppSettings['image_quality']): string {
   if (q === 'prefer_original') {
     return '自动拉取无损原图并温和防限流，单张受限时平滑回退标准图';
   }
-  return '跟随账号画质（已解锁「原始之力」自动直出原图，普通账号高速省配额）';
+  return '使用站点按账号设置返回的图片，实际尺寸取决于图源';
 }
 
 function syncQualityUiInPlace() {
@@ -3432,6 +3505,12 @@ function renderShell(restoreScroll = false, animate = false) {
           <img class="brand-logo-img" src="${appLogoUrl}" alt="" draggable="false" />
         </button>
         <button type="button" class="icon-btn" data-action="toggle-sidebar" aria-label="显示或隐藏侧边栏" aria-expanded="${!sidebarCollapsed}" title="切换侧边栏 (Ctrl+B)">${icon('sidebar', 17)}</button>
+        <button type="button" class="icon-btn" popovertarget="local-files" aria-label="打开本地画册" title="打开本地画册 (Ctrl+O)">${icon('folderOpen', 17)}</button>
+        <div id="local-files" popover="auto">
+          <button type="button" data-local-open="file">打开图片或压缩包…<kbd>Ctrl+O</kbd></button>
+          <button type="button" data-local-open="folder">打开图片文件夹…<kbd>Ctrl+Shift+O</kbd></button>
+          <div class="recent-books"></div>
+        </div>
         ${view === 'detail' ? `<button type="button" class="icon-btn" data-action="back-list" aria-label="返回上一页" title="返回 (Alt+←)">${icon('left', 18)}</button>` : ''}
       </div>
 
@@ -3482,6 +3561,7 @@ function renderShell(restoreScroll = false, animate = false) {
     const searchActive = document.activeElement?.id === 'search-input';
     if (tb && !searchActive) tb.innerHTML = toolbarHtml;
   }
+  bindLocalMenu(document.getElementById('local-files')!);
 
   if (!canFilterCats) hideFilterPopoverIfOpen();
 
@@ -3555,7 +3635,13 @@ function stopWebtoonTrackers() {
   }
 }
 
+let motion: ReturnType<typeof bindReaderMotion> | undefined;
+let hudTimer: number | undefined;
+
 function stopReaderTimers() {
+  window.clearTimeout(hudTimer);
+  motion?.dispose();
+  motion = undefined;
   cancelCachePoll?.();
   cancelCachePoll = null;
   stopWebtoonTrackers();
@@ -3564,6 +3650,9 @@ function stopReaderTimers() {
 function predecodeUpcoming(galleryUrl: string, current: number, total: number) {
   const count = Math.min(2, Math.max(0, settings.preload_count));
   if (count <= 0) return;
+  // Local files are already on disk. A speculative no-store request would read and
+  // decompress each page twice, and webtoon mode already has a bounded live window.
+  if (localBook) return;
   void api.prefetchPages(galleryUrl, current, total).catch(() => {});
   for (let offset = 1; offset <= count; offset++) {
     const p = current + offset;
@@ -3590,10 +3679,9 @@ function openReader(startPage: number, returnTo: 'detail' | 'downloads' | 'list'
   readerHudHidden = false;
   readerCachedCount = 0;
   pageReloadNonces.clear();
-  void api.syncReaderChrome(true).catch(() => {});
   mountReaderDom();
   updateReaderStage();
-  startReaderCachePoll();
+  if (!localBook) startReaderCachePoll();
 }
 
 function startReaderCachePoll() {
@@ -3633,7 +3721,9 @@ function mountReaderDom() {
   if (!detail) return;
   const d = detail;
   const pct = sliderPct(readerPage, d.total);
-  const backTip = readerReturnView === 'downloads' ? '返回离线下载 (Esc)' : readerReturnView === 'list' ? '返回列表 (Esc)' : '返回详情 (Esc)';
+  const tm = themeButtonMeta();
+  const hasPreviews = !!localBook || Object.keys(d.previews).length > 0;
+  const backTip = localBook ? '关闭本地画册 (Esc)' : readerReturnView === 'downloads' ? '返回离线下载 (Esc)' : readerReturnView === 'list' ? '返回列表 (Esc)' : '返回详情 (Esc)';
 
   app.innerHTML = `<div class="reader-root ${readerHudHidden ? 'hud-hidden' : ''}" id="reader-root">
     <div class="reader-top-scrim" aria-hidden="true"></div>
@@ -3649,11 +3739,14 @@ function mountReaderDom() {
 
       <div class="reader-hud-right">
         <div class="glass-capsule">
+          <button type="button" class="reader-hud-btn" popovertarget="reader-previews" aria-keyshortcuts="Control+2" aria-label="页面导航" title="${hasPreviews ? '页面缩略图' : '页面导航'} (Ctrl+2)">${icon('grid', 15)}</button>
+          <span class="capsule-sep" aria-hidden="true"></span>
           <select id="reader-mode-sel" name="reader_mode" class="reader-select" aria-label="阅读模式">${renderSelectOptions(READER_MODE_OPTIONS, settings.reader_mode)}</select>
           <span class="capsule-sep" aria-hidden="true"></span>
           <select id="reader-fit-sel" name="fit_mode" class="reader-select" aria-label="缩放模式">${renderSelectOptions(FIT_MODE_OPTIONS, settings.fit_mode)}</select>
           <span class="capsule-sep" aria-hidden="true"></span>
-          <button type="button" class="reader-hud-btn" data-action="reload-page" aria-label="换源重载当前页" title="换源重载 (R)">${icon('refresh', 14)}</button>
+          <button type="button" class="reader-hud-btn" data-action="cycle-theme" title="${esc(tm.title)}" aria-label="${esc(tm.label)}">${icon(tm.iconName, 15)}</button>
+          <button type="button" class="reader-hud-btn" data-action="reload-page" aria-label="重新加载当前页" title="${localBook ? "重新读取" : "换源重载"} (R)">${icon('refresh', 14)}</button>
           <button type="button" class="reader-hud-btn" data-action="toggle-fullscreen" aria-label="切换全屏" title="全屏 (F)">${icon('expand', 14)}</button>
         </div>
 
@@ -3662,16 +3755,33 @@ function mountReaderDom() {
     </div>
 
     <div class="reader-stage" id="reader-stage"></div>
+    <aside id="reader-previews" popover="auto" aria-label="页面导航"></aside>
 
+    <span class="glass-capsule" id="zoom-slot">
+      <button type="button" class="reader-counter-btn" popovertarget="zoom-panel" aria-label="缩放与翻页效果" title="缩放与翻页效果 (Ctrl+滚轮)">
+        ${icon('search', 14)}<span id="zoom-percent">100%</span>
+      </button>
+    </span>
+    <aside id="zoom-panel" popover="auto" aria-label="缩放与翻页效果">
+      <div><strong>缩放</strong><button type="button" id="zoom-reset" title="还原缩放 (Ctrl+0)">还原</button></div>
+      <div>
+        <button type="button" class="reader-hud-btn" id="zoom-minus" aria-label="缩小" title="缩小 (Ctrl+−)">${icon('minus', 15)}</button>
+        <input id="reader-zoom" type="range" min="35" max="600" value="100" aria-label="缩放百分比" />
+        <button type="button" class="reader-hud-btn" id="zoom-plus" aria-label="放大" title="放大 (Ctrl++)">${icon('plus', 15)}</button>
+      </div>
+      <div><label for="reader-turn">翻页效果</label>
+        <select id="reader-turn" class="reader-select">${renderSelectOptions(TURN_OPTIONS, settings.page_turn)}</select>
+      </div>
+    </aside>
     <span id="reader-counter-slot" class="glass-capsule">
-      <button type="button" class="reader-counter-btn" id="reader-counter" data-action="reader-open-jump" title="点击输入页码跳转">${readerPage} / ${d.total}</button>
+      <button type="button" class="reader-counter-btn" id="reader-counter" data-action="reader-open-jump" aria-keyshortcuts="Control+g" aria-description="点击或按 Ctrl+G 跳页">${readerPage} / ${d.total}</button>
     </span>
     <div class="reader-hud-bottom">
-      <div class="glass-capsule reader-bottom-capsule" title="方向键 / 滚轮翻页 · Home/End 首尾页 · H 隐藏栏 · R 换源 · F 全屏">
+      <div class="glass-capsule reader-bottom-capsule" title="方向键 / 滚轮翻页 · Ctrl+G 跳页 · Ctrl+2 页面导航 · H 隐藏栏 · F 全屏">
         <button type="button" class="reader-hud-btn" id="reader-prev-btn" data-action="reader-prev" aria-label="上一页">${icon('left', 16)}</button>
         <div class="reader-scrubber">
           <input id="reader-slider" class="reader-slider" type="range" min="1" max="${d.total}" value="${readerPage}" style="--pct:${pct}" aria-label="阅读进度" aria-valuetext="第 ${readerPage} 页，共 ${d.total} 页" />
-          <span class="reader-cache-pill" title="已预加载页数">
+          <span class="reader-cache-pill" ${localBook ? "hidden" : ""} title="已预加载页数">
             <span class="reader-cache-dot${readerCachedCount >= d.total ? ' ready' : ''}" id="reader-cache-dot"></span>
             <span id="reader-cache-text">${readerCachedCount}/${d.total}</span>
           </span>
@@ -3680,15 +3790,94 @@ function mountReaderDom() {
       </div>
     </div>
   </div>`;
+  motion = bindReaderMotion(document.getElementById('reader-stage')!, () => settings, stepReader, releaseWebtoonAnchor);
+  bindReaderPreviews(document.getElementById('reader-previews')!, d, hasPreviews);
+}
+
+function bindReaderPreviews(panel: HTMLElement, book: Detail, hasPreviews: boolean) {
+  // Offline readers have no preview sheets. Never fetch entire pages just for navigation.
+  const perGroup = hasPreviews ? Math.max(1, book.page_size) : 40;
+  const local = localBook;
+  const groups = Math.max(1, !local && hasPreviews ? book.total_overview_pages : Math.ceil(book.total / perGroup));
+  let request = 0;
+  let last = book;
+  panel.innerHTML = `<header>
+    <strong>${hasPreviews ? '缩略图' : '页码'}</strong>
+    <button type="button" class="reader-hud-btn" aria-label="上一组">${icon('left', 16)}</button>
+    <span aria-live="polite"></span>
+    <button type="button" class="reader-hud-btn" aria-label="下一组">${icon('right', 16)}</button>
+    <button type="button" class="reader-hud-btn" popovertarget="reader-previews" popovertargetaction="hide" aria-label="关闭页面导航">${icon('winClose', 14)}</button>
+  </header><div class="preview-grid${hasPreviews ? '' : ' page-numbers'}"></div>`;
+  const [prev, next] = panel.querySelectorAll<HTMLButtonElement>('header button');
+  const status = panel.querySelector('header span')!;
+  const grid = panel.querySelector<HTMLElement>('.preview-grid')!;
+
+  async function show(group: number) {
+    const seq = ++request;
+    const active = () => seq === request && panel.isConnected && panel.matches(':popover-open');
+    prev.disabled = group <= 0;
+    next.disabled = group >= groups - 1;
+    prev.onclick = () => void show(group - 1);
+    next.onclick = () => void show(group + 1);
+    status.textContent = `${group + 1} / ${groups}`;
+    grid.scrollTop = 0;
+    if (local) {
+      const offset = group * perGroup;
+      grid.innerHTML = Array.from({ length: Math.min(perGroup, book.total - offset) }, (_, i) => {
+        const page = offset + i + 1;
+        return `<button type="button" class="preview-tile" aria-label="阅读第 ${page} 页" data-read-page="${page}">
+          <span class="preview-box"><img loading="lazy" decoding="async" alt="" src="${esc(localImage(local.id, page, true))}"></span>
+          <span class="preview-index">${page}</span></button>`;
+      }).join('');
+    } else if (hasPreviews) {
+      grid.innerHTML = '<div class="spinner" role="status" aria-label="加载缩略图"></div>';
+      try {
+        const data = group === book.current_overview_page ? book
+          : group === last.current_overview_page ? last : await api.detail(book.gallery.url, group, false);
+        if (!active()) return;
+        if (data.current_overview_page !== group || !Object.keys(data.previews).length) throw new Error();
+        last = data;
+        grid.innerHTML = renderPreviews(data);
+      } catch {
+        if (!active()) return;
+        grid.innerHTML = '<button type="button" class="btn">加载失败，点击重试</button>';
+        grid.querySelector('button')!.onclick = () => void show(group);
+        return;
+      }
+    } else {
+      const offset = group * perGroup;
+      grid.innerHTML = Array.from({ length: Math.min(perGroup, book.total - offset) }, (_, i) =>
+        `<button type="button" class="reader-hud-btn" data-read-page="${offset + i + 1}">${offset + i + 1}</button>`
+      ).join('');
+    }
+    const current = grid.querySelector<HTMLElement>(`[data-read-page="${readerPage}"]`);
+    current?.setAttribute('aria-current', 'page');
+    current?.scrollIntoView({ block: 'nearest' });
+  }
+  panel.addEventListener('toggle', () => {
+    if (panel.matches(':popover-open')) {
+      void show(Math.min(groups - 1, Math.floor((readerPage - 1) / perGroup)));
+    } else {
+      request++;
+      grid.replaceChildren();
+    }
+  });
 }
 
 function openReaderInlineJump() {
   if (!detail) return;
   const slot = document.querySelector<HTMLSpanElement>('#reader-counter-slot');
-  if (!slot) return;
+  if (!slot || slot.querySelector('input')) return;
   const total = detail.total;
-  slot.innerHTML = `<input id="reader-jump-input" class="reader-jump-input" type="number" required step="1" min="1" max="${total}" value="${readerPage}" aria-label="跳转页码" />`;
-  const input = slot.querySelector<HTMLInputElement>('#reader-jump-input')!;
+  const input = document.createElement('input');
+  input.className = 'reader-jump-input';
+  input.type = 'number';
+  input.required = true;
+  input.min = '1';
+  input.max = String(total);
+  input.value = String(readerPage);
+  input.setAttribute('aria-label', `跳转页码，共 ${total} 页`);
+  slot.append(input);
   input.focus();
   input.select();
 
@@ -3697,7 +3886,7 @@ function openReaderInlineJump() {
     if (finished || (commit && !input.reportValidity())) return;
     finished = true;
     const target = commit ? input.valueAsNumber : readerPage;
-    slot.innerHTML = `<button type="button" class="reader-counter-btn" id="reader-counter" data-action="reader-open-jump" title="点击输入页码跳转">${readerPage} / ${total}</button>`;
+    input.remove();
     if (commit && target !== readerPage) {
       jumpReaderTo(target);
     } else {
@@ -3750,6 +3939,7 @@ function updateReaderHud() {
 function readerImage(galleryUrl: string, pageNum: number, total: number, priority: RequestPriority = 'auto') {
   const img = new Image();
   img.fetchPriority = priority;
+  img.draggable = false;
   img.alt = `第 ${pageNum} 页`;
   img.decoding = 'async';
   const nonce = pageReloadNonces.get(pageNum);
@@ -3780,8 +3970,8 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
     img.style.opacity = '1';
   });
   img.addEventListener('error', () => {
-    overlay.innerHTML = `<span class="reader-err-text">第 ${pageNum} 页加载失败（节点可能繁忙）</span>
-      <button type="button" class="btn prominent" data-reload-specific="${pageNum}">换源重试</button>`;
+    overlay.innerHTML = `<span class="reader-err-text">第 ${pageNum} 页加载失败${localBook ? "（文件损坏或缺少解码器）" : "（节点可能繁忙）"}</span>
+      <button type="button" class="btn prominent" data-reload-specific="${pageNum}">${localBook ? "重新读取" : "换源重试"}</button>`;
   });
 
   box.appendChild(img);
@@ -3818,7 +4008,7 @@ function loadWebtoonSlotImage(
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn prominent';
-    btn.textContent = `第 ${pageNum} 页加载失败 · 换源重试`;
+    btn.textContent = `第 ${pageNum} 页加载失败 · ${localBook ? "重新读取" : "换源重试"}`;
     btn.dataset.reloadSpecific = String(pageNum);
     slot.appendChild(btn);
   });
@@ -3836,7 +4026,7 @@ function reloadReaderPages(pages: number[], label: string) {
   } else {
     updateReaderStage();
   }
-  showStatus(`正在为${label}切换 H@H 节点重新加载…`);
+  showStatus(localBook ? `正在重新读取${label}…` : `正在为${label}切换 H@H 节点重新加载…`);
 }
 
 function reloadReaderPage(pageNum: number) {
@@ -3854,7 +4044,7 @@ function reloadActiveReaderSpread() {
   reloadReaderPages(pages, label);
 }
 
-function updateReaderStage() {
+function updateReaderStage(direction = 0) {
   if (!detail) return;
   const d = detail;
   const stage = document.querySelector<HTMLDivElement>('#reader-stage');
@@ -3874,6 +4064,8 @@ function updateReaderStage() {
   updateReaderHud();
   saveReadProgress(d.gallery, readerPage, d.total);
 
+  stage.classList.toggle('zoomed', !!motion?.zoomed());
+  document.querySelector<HTMLSelectElement>('#reader-turn')!.disabled = mode === 'webtoon';
   if (mode === 'webtoon') {
     stage.classList.add('webtoon-mode');
     stage.innerHTML = '';
@@ -3989,8 +4181,7 @@ function updateReaderStage() {
   }
   const commit = () => {
     if (revision !== spreadRevision || !stage.isConnected) return;
-    stage.replaceChildren(spread);
-    stage.scrollTo(0, 0);
+    motion?.commit(spread, direction);
     for (const img of spread.querySelectorAll('img')) {
       if (img.complete && img.naturalWidth) {
         img.style.opacity = '1';
@@ -4016,6 +4207,7 @@ function jumpReaderTo(page: number) {
   if (!detail) return;
   const next = Math.max(1, Math.min(detail.total, Math.floor(page) || 1));
   if (next === readerPage) return;
+  const previous = readerPage;
   readerPage = next;
   if (settings.reader_mode === 'webtoon') {
     // Crossing cold slots with smooth scrolling loads intermediate pages and invalidates
@@ -4035,7 +4227,8 @@ function jumpReaderTo(page: number) {
     saveReadProgress(detail.gallery, readerPage, detail.total);
     predecodeUpcoming(detail.gallery.url, readerPage, detail.total);
   } else {
-    updateReaderStage();
+    const start = (p: number) => readerSpreadStart(p, detail!.total, settings.reader_mode);
+    updateReaderStage(turnDirection(start(next) - start(previous), settings.reader_mode));
   }
 }
 
@@ -4069,6 +4262,27 @@ async function exitReader() {
       // ignore
     }
   }
+  if (localBook && localOrigin) {
+    void flushReadProgress();
+    void api.localClose(localBook.id).catch(() => {});
+    const origin = localOrigin;
+    localOrigin = localBook = null;
+    view = origin.view;
+    detail = origin.detail;
+    savedScroll = origin.scroll;
+    if (isFeedSection(section) && view === section && !catalog) {
+      loading = true;
+      renderShell();
+      void loadCatalog(null, false, 1);
+    }
+    else if (view === 'detail' && !detail) void openDetail(detailUrl);
+    else {
+      renderShell(false, true);
+      const scroller = document.getElementById('content-scroller');
+      if (scroller) scroller.scrollTop = origin.scroll;
+    }
+    return;
+  }
   if (readerReturnView === 'downloads') {
     section = 'downloads';
     view = 'downloads';
@@ -4078,11 +4292,6 @@ async function exitReader() {
     view = 'detail';
   }
   await flushReadProgress();
-  try {
-    await api.syncReaderChrome(false);
-  } catch {
-    // ignore
-  }
   renderShell(readerReturnView !== 'detail', true);
 }
 
@@ -4157,6 +4366,10 @@ function openSettingsPage() {
 }
 
 function resetSessionDerivedState(opts: { clearBrowserSync?: boolean; loggedOut?: boolean } = {}) {
+  ++paletteRequest;
+  paletteColors = {};
+  paletteMember = '';
+  paletteTime = 0;
   if (opts.clearBrowserSync) browserSync = null;
   if (opts.loggedOut) {
     cloudFavCat = null;
@@ -4170,7 +4383,7 @@ function resetSessionDerivedState(opts: { clearBrowserSync?: boolean; loggedOut?
   ++requestSeq;
   clearSkeletonTimer();
   catalog = null;
-  detail = null;
+  if (view !== 'reader') detail = null;
   tabStates.clear();
 }
 
@@ -4340,6 +4553,7 @@ app.addEventListener('submit', async (event) => {
         concurrency: Number(fd.get('concurrency') ?? 6),
         reader_mode: String(fd.get('reader_mode') ?? 'single') as AppSettings['reader_mode'],
         fit_mode: String(fd.get('fit_mode') ?? 'contain') as AppSettings['fit_mode'],
+        page_turn: String(fd.get('page_turn') ?? 'slide') as AppSettings['page_turn'],
         cache_limit_mb: Number(fd.get('cache_limit_mb') ?? 1024),
         mem_cache_mb: Number(fd.get('mem_cache_mb') ?? 96),
         meta_cache_minutes: Number(fd.get('meta_cache_minutes') ?? 15),
@@ -4398,13 +4612,18 @@ app.addEventListener('change', (event) => {
     invalidateCloudTabs();
     catalog = null;
     void loadCatalog(null, true, 1);
+  } else if (el.id === 'reader-turn') {
+    el.blur();
+    void persistSettingPatch({ page_turn: (el as HTMLSelectElement).value as AppSettings['page_turn'] });
   } else if (el.id === 'reader-mode-sel') {
+    motion?.reset();
     el.blur();
     void persistSettingPatch({
       reader_mode: (el as HTMLSelectElement).value as AppSettings['reader_mode'],
     });
     updateReaderStage();
   } else if (el.id === 'reader-fit-sel') {
+    motion?.reset();
     el.blur();
     const nextFit = (el as HTMLSelectElement).value as AppSettings['fit_mode'];
     void persistSettingPatch({ fit_mode: nextFit });
@@ -4461,19 +4680,15 @@ app.addEventListener('click', async (event) => {
     if (!interactive) {
       const stage = document.querySelector('#reader-stage');
       if (stage && stage.contains(targetEl)) {
-        if (settings.reader_mode === 'webtoon') {
-          readerHudHidden = !readerHudHidden;
-          document.querySelector('#reader-root')?.classList.toggle('hud-hidden', readerHudHidden);
-          return;
-        }
         const rect = stage.getBoundingClientRect();
         const relX = (event.clientX - rect.left) / rect.width;
         const isRtl = settings.reader_mode === 'double-rtl';
-        if (relX < 0.32) stepReader(isRtl ? 1 : -1);
-        else if (relX > 0.68) stepReader(isRtl ? -1 : 1);
-        else {
-          readerHudHidden = !readerHudHidden;
-          document.querySelector('#reader-root')?.classList.toggle('hud-hidden', readerHudHidden);
+        window.clearTimeout(hudTimer);
+        if (event.detail >= 2 && (motion?.zoomed() || (relX >= .32 && relX <= .68))) return;
+        if (settings.reader_mode !== 'webtoon' && !motion?.zoomed() && (relX < .32 || relX > .68)) {
+          stepReader((relX < .32 ? -1 : 1) * (isRtl ? -1 : 1));
+        } else {
+          hudTimer = window.setTimeout(toggleReaderHud, 200);
         }
         return;
       }
@@ -4513,7 +4728,21 @@ app.addEventListener('click', async (event) => {
     void openExternalUrl(button.dataset.openExternal);
     return;
   }
+  if (button.dataset.localOpen) {
+    await openLocal(button.dataset.localOpen);
+    return;
+  }
+  if (button.hasAttribute('data-local-clear')) {
+    document.getElementById('local-files')?.hidePopover();
+    await api.localRecent(true).catch(error => showStatus(errMsg(error)));
+    return;
+  }
   if (button.dataset.readPage) {
+    if (view === 'reader') {
+      button.closest<HTMLElement>('#reader-previews')?.hidePopover();
+      jumpReaderTo(Number(button.dataset.readPage));
+      return;
+    }
     openReader(Number(button.dataset.readPage), 'detail');
     return;
   }
@@ -5017,16 +5246,38 @@ app.addEventListener('click', async (event) => {
   }
 });
 
+function toggleReaderHud() {
+  readerHudHidden = !readerHudHidden;
+  document.querySelector('#reader-root')?.classList.toggle('hud-hidden', readerHudHidden);
+}
+
 // Mouse wheel page turning in Single / Double reader modes
 let lastWheelFlipAt = 0;
+let lastHorizontalAt = 0;
+let horizontalDistance: number | null = 0;
 app.addEventListener(
   'wheel',
   (event) => {
     if (view !== 'reader' || settings.reader_mode === 'webtoon') return;
-    if (event.ctrlKey || Math.abs(event.deltaY) < 4) return;
+    if (event.ctrlKey || motion?.zoomed()) return;
     const stage = document.querySelector<HTMLDivElement>('#reader-stage');
     if (!stage || !stage.contains(event.target as Node)) return;
 
+    if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+      if (stage.scrollWidth > stage.clientWidth) return;
+      event.preventDefault();
+      const now = performance.now();
+      if (now - lastHorizontalAt > 180) horizontalDistance = 0;
+      lastHorizontalAt = now;
+      if (horizontalDistance === null) return;
+      horizontalDistance += event.deltaX;
+      if (Math.abs(horizontalDistance) >= 64) {
+        stepReader(Math.sign(horizontalDistance) * (settings.reader_mode === 'double-rtl' ? -1 : 1));
+        horizontalDistance = null;
+      }
+      return;
+    }
+    if (Math.abs(event.deltaY) < 4) return;
     const canScrollVert = stage.scrollHeight > stage.clientHeight + 6;
     const atTop = stage.scrollTop <= 4;
     const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 4;
@@ -5051,6 +5302,16 @@ document.addEventListener('keydown', (event) => {
   const activeTag = (event.target as HTMLElement | null)?.tagName;
   const inInput = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
 
+  if (view === 'reader' && event.ctrlKey && !event.altKey && ['+', '=', '-', '0'].includes(event.key)) {
+    event.preventDefault();
+    motion?.zoomBy(event.key === '0' ? 0 : event.key === '-' ? .8 : 1.25);
+    return;
+  }
+  if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'o') {
+    event.preventDefault();
+    if (!event.repeat) void openLocal(event.shiftKey ? 'folder' : 'file');
+    return;
+  }
   if (event.ctrlKey && event.key === ',') {
     event.preventDefault();
     if (view === 'reader') void exitReader().then(() => openSettingsPage());
@@ -5084,14 +5345,30 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
+  if (view === 'reader' && !inInput && event.ctrlKey && !event.altKey && !event.metaKey && event.key === '2') {
+    event.preventDefault();
+    document.getElementById('reader-previews')?.togglePopover();
+    return;
+  }
+  if (view === 'reader' && event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'g') {
+    event.preventDefault();
+    document.querySelector<HTMLElement>('#reader-previews:popover-open')?.hidePopover();
+    openReaderInlineJump();
+    return;
+  }
   if (view !== 'reader' || inInput || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (document.querySelector('#reader-previews:popover-open, #zoom-panel:popover-open')) return;
+  if (event.key === ' ' && (event.target as HTMLElement)?.closest('button')) return;
   if (document.querySelector('#ctx-menu:popover-open')) return;
 
   const isRtl = settings.reader_mode === 'double-rtl';
   switch (event.key) {
     case 'Escape':
       event.preventDefault();
-      if (readerFullscreen) void toggleFullscreen();
+      if (readerHudHidden) {
+        readerHudHidden = false;
+        document.querySelector('#reader-root')?.classList.remove('hud-hidden');
+      } else if (readerFullscreen) void toggleFullscreen();
       else void exitReader();
       break;
     case 'Home':
@@ -5136,8 +5413,7 @@ document.addEventListener('keydown', (event) => {
     case 'h':
     case 'H':
       event.preventDefault();
-      readerHudHidden = !readerHudHidden;
-      document.querySelector('#reader-root')?.classList.toggle('hud-hidden', readerHudHidden);
+      toggleReaderHud();
       break;
     case 'f':
     case 'F':
@@ -5181,7 +5457,9 @@ async function bootstrap() {
   }
 
   // Overlap the first request with local storage. Render the result with its badges ready.
-  const firstCatalog = loadCatalog(null, false, 1, Promise.all([libraryPromise, downloadsPromise]));
+  await getCurrentWindow().listen('local-drop', () => { void openLocal('pending'); }).catch(() => {});
+  const openedFile = await openLocal('pending');
+  const firstCatalog = openedFile ? Promise.resolve() : loadCatalog(null, false, 1, Promise.all([libraryPromise, downloadsPromise]));
 
   // 3. Register all Tauri window & event listeners concurrently in parallel
   const win = getCurrentWindow();
@@ -5276,7 +5554,7 @@ async function bootstrap() {
       osTheme = event.payload === 'dark' ? 'dark' : 'light';
       if (settings.theme === 'system') {
         applyTheme('system');
-        if (view !== 'reader') syncThemeUiInPlace();
+        syncThemeUiInPlace();
       }
     }),
     listen<UpdateProgressEvent>('update-progress', (event) => {
@@ -5297,7 +5575,7 @@ async function bootstrap() {
     osTheme = ev.matches ? 'dark' : 'light';
     if (settings.theme === 'system') {
       applyTheme('system');
-      if (view !== 'reader') syncThemeUiInPlace();
+      syncThemeUiInPlace();
     }
   });
 
@@ -5332,7 +5610,7 @@ async function bootstrap() {
     firstCatalog,
     new Promise<void>((resolve) => window.setTimeout(resolve, 160)),
   ]);
-  if (!document.querySelector('.app-shell')) {
+  if (!document.querySelector('.app-shell, .reader-root')) {
     loading = true;
     renderShell(false, false);
   }
@@ -5342,7 +5620,7 @@ async function bootstrap() {
     });
   });
 
-  if (settings.auto_check_updates) {
+  if (!openedFile && settings.auto_check_updates) {
     window.setTimeout(() => {
       void runUpdateCheck(true);
     }, 3200);
@@ -5433,7 +5711,6 @@ function showContextMenu(
   y: number,
   label: string,
   specs: CtxItemSpec[],
-  darkSurface = false,
   opener: HTMLElement | null = null,
 ) {
   const { anchor, menu } = ensureContextMenuDom();
@@ -5450,7 +5727,6 @@ function showContextMenu(
     })
     .join('');
 
-  menu.classList.toggle('ctx-dark', darkSurface);
   const menuRoleAttr = supportsFocusgroup ? '' : ' role="menu"';
   menu.innerHTML = `<div class="ctx-list" focusgroup="menu nomemory"${menuRoleAttr} aria-label="${esc(label)}">${rowsHtml}</div>`;
 
@@ -5485,9 +5761,18 @@ function initContextMenu() {
     if (view === 'reader' && detail) {
       event.preventDefault();
       const d = detail;
+      if (target.closest('#reader-previews')) return;
       const pageEl = target.closest<HTMLElement>('[data-page]');
       const parsedPage = pageEl ? Number(pageEl.dataset.page) : NaN;
       const targetPage = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : readerPage;
+      if (localBook) {
+        showContextMenu(event.clientX, event.clientY, '本地画册', [
+          { kind: 'cmd', label: '跳转到指定页…', iconName: 'grid', run: openReaderInlineJump },
+          { kind: 'cmd', label: `重新读取第 ${targetPage} 页`, iconName: 'refresh', run: () => reloadReaderPage(targetPage) },
+          { kind: 'cmd', label: '打开本地画册…', iconName: 'folderOpen', run: () => { void openLocal('file'); } },
+        ], target);
+        return;
+      }
       const dl = downloads.get(d.gallery.gid);
       const specs: CtxItemSpec[] = [
         {
@@ -5527,7 +5812,7 @@ function initContextMenu() {
           },
         );
       }
-      showContextMenu(event.clientX, event.clientY, '阅读器操作', specs, true, target);
+      showContextMenu(event.clientX, event.clientY, '阅读器操作', specs, target);
       return;
     }
 
@@ -5648,7 +5933,7 @@ function initContextMenu() {
         );
       }
 
-      showContextMenu(event.clientX, event.clientY, '画廊快捷操作', specs, false, card);
+      showContextMenu(event.clientX, event.clientY, '画廊快捷操作', specs, card);
       return;
     }
 

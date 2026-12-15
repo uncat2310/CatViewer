@@ -639,22 +639,19 @@ pub async fn import_cookies(
     let mut sk = String::new();
 
     if let Some(raw) = raw_cookie.filter(|s| !s.trim().is_empty()) {
-        let cleaned = raw.trim();
-        let cleaned = if cleaned.len() >= 7 && cleaned[..7].eq_ignore_ascii_case("cookie:") {
-            &cleaned[7..]
-        } else {
-            cleaned
-        };
-        for part in cleaned.split([';', '\n', '\r']) {
+        for part in raw.split([';', '；', '\n', '\r']) {
             let trimmed = part.trim();
-            let Some((k, v)) = trimmed.split_once('=').or_else(|| trimmed.split_once(':')) else {
+            let field = match trimmed.get(..7) {
+                Some(prefix) if prefix.eq_ignore_ascii_case("cookie:") => trimmed[7..].trim(),
+                _ => trimmed,
+            };
+            let Some((k, v)) = field.split_once(['=', ':', '：']) else {
                 continue;
             };
             let k = k.trim().to_ascii_lowercase();
-            let k = k.strip_prefix("cookie:").map(str::trim).unwrap_or(&k);
             let v = v.trim().trim_matches('"').to_string();
-            match k {
-                "ipb_member_id" if v != "0" => id = v,
+            match k.as_str() {
+                "ipb_member_id" => id = v,
                 "ipb_pass_hash" => hash = v,
                 "igneous" => ig = v,
                 "sk" => sk = v,
@@ -670,8 +667,11 @@ pub async fn import_cookies(
                 .all(|c| c.is_ascii_alphanumeric() || b"_-%.+".contains(&c))
     };
 
-    if !id.bytes().all(|b| b.is_ascii_digit()) || !valid(&id) || !valid(&hash) {
+    if id == "0" || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) || !valid(&id) || !valid(&hash) {
         return Err("请提供有效的 ipb_member_id 和 ipb_pass_hash。".into());
+    }
+    if !sk.is_empty() && !valid(&sk) {
+        return Err("sk 格式无效。".into());
     }
     if !ig.is_empty() && !valid(&ig) {
         return Err("igneous 格式无效。".into());

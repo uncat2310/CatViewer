@@ -101,12 +101,10 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val counts by vm.counts.collectAsStateWithLifecycle()
     val latest = state.detail.value
-    val gallery = remember(latest, state.seed) {
-        latest?.let { detail ->
-            val keys = detail.tags.flatMap { (ns, values) -> values.map { TagTools.key(ns, it) } }
-            detail.gallery.copy(tagKeys = keys.ifEmpty { state.seed.tagKeys })
-                .withPalette(state.seed.tagColors + detail.tagColors)
-        } ?: state.seed
+    val palette by vm.palette.collectAsStateWithLifecycle()
+    LaunchedEffect(session.cacheKey) { vm.refreshTagPalette(session) }
+    val gallery = remember(latest, state.seed, palette, session.cacheKey) {
+        latest?.displayGallery(state.seed, if (session.connected) palette else emptyMap()) ?: state.seed
     }
     val entry = library[gallery.key]
     val favorite = entry?.favorite == true

@@ -163,6 +163,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     internal val palette = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     internal suspend fun refreshTagPalette(current: Session) {
+        if (session.value.cacheKey != current.cacheKey) return
         if (current.cacheKey != paletteOwner) {
             paletteOwner = current.cacheKey
             paletteChecked = 0L
@@ -756,9 +757,11 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         detailJob = viewModelScope.launch {
             fun show(value: Detail, busy: Boolean = false) {
                 val active = _detail.value ?: return
-                saved["detail"] = value.gallery.toJson().toString()
+                if (active.seed.key != state.seed.key) return
+                val shown = value.displayGallery(active.seed)
+                saved["detail"] = shown.toJson().toString()
                 _detail.value = active.copy(
-                    seed = value.gallery,
+                    seed = shown,
                     detail = Load(value, busy = busy),
                     overview = overview,
                     confirmedFavorite = if (refresh) null else active.confirmedFavorite
@@ -842,6 +845,9 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     fun setLogin(show: Boolean) { _login.value = show }
 
     private fun resetAccountFeeds() {
+        paletteOwner = ""
+        paletteChecked = 0L
+        palette.value = emptyMap()
         cancelCatalogJobs(cloud = false)
         cancelCatalogJobs(cloud = true)
         catalogMap.clear()

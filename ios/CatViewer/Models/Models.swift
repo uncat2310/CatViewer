@@ -134,7 +134,7 @@ enum PictureQuality: String, CaseIterable, Codable, Identifiable, Sendable {
     }
     var subtitle: String {
         switch self {
-        case .standard: return "加载最快，节省图片配额"
+        case .standard: return "使用站点按账号设置返回的图片，实际尺寸取决于图源"
         case .preferred: return "优先加载原图，无原图时自动回退"
         case .original: return "仅加载未重采样原图，拒绝降级"
         }
@@ -727,19 +727,15 @@ struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
     }
 
     static func fromCookies(_ raw: String) throws -> Session {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.lowercased().hasPrefix("cookie:") {
-            cleaned = String(cleaned.dropFirst(7))
-        }
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var fields: [String: String] = [:]
         for piece in cleaned.components(separatedBy: CharacterSet(charactersIn: ";\n\r")) {
             let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let eq = trimmed.firstIndex(of: "=") else { continue }
-            var k = trimmed[..<eq].trimmingCharacters(in: .whitespacesAndNewlines)
-            if k.lowercased().hasPrefix("cookie:") {
-                k = String(k.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            let v = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let field = trimmed.lowercased().hasPrefix("cookie:") ? String(trimmed.dropFirst(7)) : trimmed
+            guard let eq = field.firstIndex(where: { $0 == "=" || $0 == ":" }) else { continue }
+            let k = field[..<eq].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var v = field[field.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if v.count >= 2, v.first == "\"", v.last == "\"" { v = String(v.dropFirst().dropLast()) }
             if !k.isEmpty {
                 fields[k] = v
             }
@@ -754,8 +750,8 @@ struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
         let passOk = pass.isEmpty || pass.range(of: #"^[a-zA-Z0-9_-]{1,256}$"#, options: .regularExpression) != nil
         let skOk = accessKey.isEmpty || accessKey.range(of: #"^[a-zA-Z0-9_-]{1,256}$"#, options: .regularExpression) != nil
 
-        guard memberOk && hashOk && passOk && skOk else {
-            throw CatError("请检查 ipb_member_id、ipb_pass_hash 和 igneous 的格式。")
+        guard memberOk && member != "0" && hashOk && passOk && skOk else {
+            throw CatError("请按 ipb_member_id=数字; ipb_pass_hash=密钥 的格式粘贴。igneous 和 sk 可选。")
         }
         return Session(member: member, hash: hash, pass: pass, accessKey: accessKey)
     }

@@ -9,7 +9,7 @@
 
 选择设备直接下载。GitHub 的 `Download ZIP` 和 `Source code` 是源码，无需下载。
 
-| 点击下载 v3.1.2 | 系统要求与安装方法 |
+| 点击下载 v3.1.3 | 系统要求与安装方法 |
 | --- | --- |
 | **[Mac · DMG][mac]** | macOS 15+，Apple 芯片和 Intel 通用。拖入「应用程序」。[首次打开](macos/README.md#安装和更新) |
 | **[Windows · EXE][win]** | Windows 10 / 11 x64。双击运行便携版，需要 [WebView2](docs/windows.md#安装和更新)。 |
@@ -49,8 +49,9 @@ Mac 版未经 Apple 公证。 [文件校验与发布说明][release] · [历史�
 - **切换布局**　浏览页工具栏用同一个按钮切换视图。看到列表图标时，点一下切到列表，再点网格图标切回封面。安卓手机的按钮在右上角、分类筛选旁，书库与浏览共用这个偏好。
 - **常用搜索**　输入关键词，按需应用筛选，再点浏览工具栏的书签图标保存。下次点同一个图标即可调用或删除。搜索条件保存在当前设备，调用时沿用当前站点。
 - **接着读**　在「阅读历史」找回上次的位置。本地收藏和历史保存在当前设备。云端收藏使用站点账号，表站和里站的访问权限由站点分别决定。
+- **图片画质**　标准画质使用站点按账号设置返回的图片。即使设置为 2560x，实际尺寸仍受图源限制。需要原始文件时，在设置里选择「优先原图」或「严格原图」。
 - **离线读**　下载完成后，从「下载」打开。需要把画册带到其他阅读器时，可导出 CBZ 或 ZIP。
-- **读本地文件**　Mac 上按 `⌘O` 打开图片、文件夹、CBZ 或 ZIP，也能直接拖进书库。
+- **读本地文件**　Mac 上按 `⌘O`。Windows 上按 `Ctrl+O` 打开图片、CBZ 或 ZIP，按 `Ctrl+Shift+O` 打开图片文件夹。两端也可以直接拖入文件。
 
 [Mac 快捷键和登录](macos/README.md#使用) · [Windows 快捷键](docs/windows.md#快捷键) · [Android 翻页和下载](android/README.md#阅读和下载) · [iPad 分屏与键盘](ios/README.md#阅读和下载)
 
@@ -75,9 +76,9 @@ Mac 版未经 Apple 公证。 [文件校验与发布说明][release] · [历史�
 
 ## English
 
-CatViewer is an E-Hentai / ExHentai gallery reader with local history, favorites, offline downloads and CBZ/ZIP export. The [screenshots](#界面预览) show the Mac app with sample artwork.
+CatViewer is an E-Hentai / ExHentai gallery reader with local history, favorites, offline downloads and CBZ/ZIP export. Windows and Mac also open local images, folders and CBZ/ZIP archives. The [screenshots](#界面预览) show the Mac app with sample artwork.
 
-**Download v3.1.2** · [Mac DMG][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
+**Download v3.1.3** · [Mac DMG][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
 
 The universal Mac build requires macOS 15 or later. It is locally signed and has not been notarized by Apple. Windows 10/11 requires WebView2. Android requires 8.0 or later. The iOS/iPadOS 17+ package is unsigned and requires signing before installation. [Release notes and SHA-256 checksums][release]
 
@@ -87,8 +88,8 @@ Code · [GNU GPL-3.0-only](https://www.gnu.org/licenses/gpl-3.0.html)
 
 Tag data · [EhTagTranslation/Database](https://github.com/EhTagTranslation/Database) under [CC BY-NC-SA 3.0 CN](https://creativecommons.org/licenses/by-nc-sa/3.0/cn/)
 
-[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.2
-[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.2/CatViewer-macOS-Universal.dmg
-[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.2/CatViewer-Desktop_3.1.2_x64_portable.exe
-[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.2/CatViewer-Android_3.1.2.apk
-[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.2/CatViewer-iOS_3.1.2.ipa
+[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.3
+[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.3/CatViewer-macOS-Universal.dmg
+[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.3/CatViewer-Desktop_3.1.3_x64_portable.exe
+[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.3/CatViewer-Android_3.1.3.apk
+[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.3/CatViewer-iOS_3.1.3.ipa

@@ -1098,3 +1098,21 @@ async fn profile_lookup_preserves_imported_keys_and_skips_guests() {
     network.with_profile(&mut session).await.unwrap();
     assert_eq!(session.sk, "imported");
 }
+
+#[tokio::test]
+async fn cookie_paste_accepts_multiline_and_rejects_bad_fields_without_overwriting() {
+    use crate::{auth::import_cookies, config::ConfigStore, net::Network};
+    use std::sync::Arc;
+    let temp = tempfile::tempdir().unwrap();
+    let config = Arc::new(ConfigStore::open(temp.path()).unwrap());
+    let network = Arc::new(Network::new(config.clone()).unwrap());
+    let paste = |raw: &str| import_cookies(&config, &network, Some(raw.to_owned()), None, None, None);
+    paste("Cookie: ipb_member_id=123;\nCookie: ipb_pass_hash=\"abcde123\"; igneous=fixture; sk=key12")
+        .await.unwrap();
+    assert_eq!(config.get_session().sk, "key12");
+    for raw in ["中文内容", "ipb_member_id=0; ipb_pass_hash=abcde123; igneous=fixture",
+        "ipb_member_id=123; ipb_pass_hash=abcde123; igneous=fixture; sk=bad value"] {
+        assert!(paste(raw).await.is_err());
+        assert_eq!(config.get_session().ipb_member_id, "123");
+    }
+}

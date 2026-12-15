@@ -204,6 +204,9 @@ struct Inspector: View {
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: "\(overview)-\(reload)-\(model.cloudRevision)-\(model.networkRevision)") { await load() }
+        .task(id: model.session.cacheKey) {
+            await model.tagPalette.load(session: model.session, repository: model.repository)
+        }
         .onChange(of: gallery.catalogTags) {
             guard let current = detail?.gallery else { return }
             detail?.gallery = current.libraryDisplay(model.tagPalette.values(for: model.session))

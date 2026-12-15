@@ -210,7 +210,7 @@ struct CookieImportSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("导入 Cookie").font(.headline)
-            Text("粘贴包含 ipb_member_id 与 ipb_pass_hash 的 Cookie 字符串（可选附带 igneous 与 sk），数据将加密保存在本机。")
+            Text("格式示例：ipb_member_id=12345; ipb_pass_hash=你的密钥。可附加 igneous 和 sk。请勿分享登录信息。数据将加密保存在本机。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

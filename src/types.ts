@@ -176,6 +176,12 @@ export interface BrowserSyncInfo {
   console_snippet: string;
 }
 
+export interface LocalBook {
+  id: string;
+  title: string;
+  total: number;
+}
+
 export interface AppSettings {
   site: 'public' | 'private';
   proxy_url: string;
@@ -183,6 +189,7 @@ export interface AppSettings {
   concurrency: number;
   reader_mode: 'single' | 'double-rtl' | 'double-ltr' | 'webtoon';
   fit_mode: 'contain' | 'width' | 'original';
+  page_turn: 'slide' | 'cover' | 'curl' | 'none';
   theme: 'dark' | 'light' | 'system';
   cache_limit_mb: number;
   mem_cache_mb: number;

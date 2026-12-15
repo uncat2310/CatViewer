@@ -129,6 +129,9 @@ struct GalleryDetailView: View {
                 .accessibilityLabel("更多操作")
             }
         }
+        .task(id: appState.session.cacheKey) {
+            await appState.tagPalette.load(session: appState.session, repository: appState.repository)
+        }
         .task(id: seed.key + appState.session.cacheKey) {
             confirmedFavorite = nil
             detailState = LoadState(busy: true)

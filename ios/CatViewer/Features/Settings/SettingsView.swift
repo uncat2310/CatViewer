@@ -560,7 +560,7 @@ struct SettingsView: View {
                 } header: {
                     Text("粘贴 Cookie 字符串")
                 } footer: {
-                    Text("需包含 ipb_member_id 与 ipb_pass_hash；如需访问里站可一并附上 igneous 与 sk。数据将安全加密保存在系统钥匙串中。")
+                    Text("格式示例：ipb_member_id=12345; ipb_pass_hash=你的密钥。可附加 igneous 和 sk。请勿分享登录信息。数据将安全加密保存在系统钥匙串中。")
                 }
             }
             .navigationTitle("导入 Cookie")

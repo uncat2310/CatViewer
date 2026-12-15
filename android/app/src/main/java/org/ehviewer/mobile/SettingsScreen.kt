@@ -61,6 +61,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -109,6 +113,12 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
     var dialog by rememberSaveable { mutableStateOf("") }
     var sheet by rememberSaveable { mutableStateOf("") }
     var cookies by remember { mutableStateOf("") }
+    var cookieError by remember { mutableStateOf<String?>(null) }
+    fun closeCookies() {
+        cookies = ""
+        cookieError = null
+        dialog = ""
+    }
     var proxy by rememberSaveable(prefs.proxy) { mutableStateOf(prefs.proxy) }
     var resetArmed by remember { mutableStateOf(false) }
 
@@ -780,18 +790,21 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
 
     when (dialog) {
         "cookies" -> AlertDialog(
-            onDismissRequest = { cookies = ""; dialog = "" },
+            onDismissRequest = ::closeCookies,
             title = { Text("导入 Cookie") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "粘贴 ipb_member_id 与 ipb_pass_hash；如需访问里站可一并附上 igneous 与 sk。",
+                        "格式示例（请替换成自己的值）\nipb_member_id=12345; ipb_pass_hash=你的密钥\n可附加 igneous 和 sk，也可分行填写。请勿分享登录信息。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = cookies,
-                        onValueChange = { cookies = it.take(4096) },
+                        onValueChange = { cookies = it; cookieError = null },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                        isError = cookieError != null,
+                        supportingText = cookieError?.let { message -> { Text(message) } },
                         label = { Text("Cookie") },
                         visualTransformation = PasswordVisualTransformation(),
                         minLines = 2,
@@ -802,11 +815,19 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             },
             confirmButton = {
                 Button(
-                    onClick = { vm.importSession(cookies); cookies = ""; dialog = "" },
+                    onClick = {
+                        try {
+                            Session.fromCookies(cookies)
+                            vm.importSession(cookies)
+                            closeCookies()
+                        } catch (error: ReaderFailure) {
+                            cookieError = error.message
+                        }
+                    },
                     enabled = cookies.isNotBlank() && !busy
                 ) { Text("保存并验证") }
             },
-            dismissButton = { TextButton(onClick = { cookies = ""; dialog = "" }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = ::closeCookies) { Text("取消") } }
         )
 
         "proxy" -> AlertDialog(

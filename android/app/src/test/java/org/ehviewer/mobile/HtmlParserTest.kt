@@ -9,6 +9,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HtmlParserTest {
+    @Test fun detailKeepsListColorsThroughCacheThenNetwork() {
+        val url = "https://e-hentai.org/g/123/123456789a/"
+        val seed = Gallery(url, "Book", tagColors = mapOf("other:full color" to 0x3377cc))
+        val detail = Detail(Gallery(url, "Book"), tags = mapOf(
+            "other" to listOf("full color", "sample"), "artist" to listOf("full color")))
+        val cached = detail.displayGallery(seed)
+        assertEquals(seed.tagColors, cached.tagColors)
+        val refreshed = detail.displayGallery(cached, mapOf("other:sample" to 0))
+        assertEquals(listOf(0x3377cc, 0), refreshed.highlights)
+        assertNull(refreshed.tagColors["artist:full color"])
+        assertEquals(0x123456, detail.copy(tagColors = mapOf("other:full color" to 0x123456))
+            .displayGallery(seed).tagColors["other:full color"])
+        assertTrue(detail.displayGallery(seed.copy(id = "888")).tagColors.isEmpty())
+    }
+
+    @Test fun pastedHeadersAndMultilineCookies() {
+        val raw = "Cookie: ipb_member_id=123;\r\nCookie: ipb_pass_hash=\"abcde123\"; sk=key12"
+        assertEquals(Session("123", "abcde123", "", "key12"), Session.fromCookies(raw))
+        assertEquals(Session("123", "abcde123"), Session.fromCookies("ipb_member_id：123；ipb_pass_hash: abcde123"))
+        assertThrows(ReaderFailure::class.java) { Session.fromCookies("ipb_member_id=0; ipb_pass_hash=abcde123") }
+        assertThrows(ReaderFailure::class.java) { Session.fromCookies("$raw; sk=bad value") }
+    }
+
     @Test fun paletteRestoresOldHistoryWithoutColoringOtherNamespaces() {
         val html = """<input id="tagset_enable" checked><div id="usertag_1">
             <div id="tagpreview_1" title="language:japanese" style="background:radial-gradient(#a58be6,#856bc6)"></div>

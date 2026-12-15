@@ -1,6 +1,6 @@
 [package]
 name = "catviewer-desktop"
-version = "3.1.2"
+version = "3.1.3"
 edition = "2024"
 license = "GPL-3.0-only"
 build = "build.rs"
@@ -20,6 +20,14 @@ tokio = { version = "1", features = ["sync", "time", "fs", "net", "io-util", "ma
 url = "2"
 regex = "1"
 http = "1"
+natord = "1"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.17", default-features = false }
+windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_System_Com"] }
+png = "0.18"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

@@ -27,7 +27,7 @@ enum class ReadingMode(val label: String, val shortLabel: String) {
 }
 
 enum class PictureQuality(val label: String, val subtitle: String) {
-    Standard("标准画质", "加载最快，节省图片配额"),
+    Standard("标准画质", "使用站点按账号设置返回的图片，实际尺寸取决于图源"),
     Preferred("优先原图", "优先加载原图，无原图时自动回退"),
     Original("严格原图", "仅加载未重采样原图，拒绝降级")
 }
@@ -301,6 +301,15 @@ data class Detail(
     val comments: List<GalleryComment> = emptyList(),
     val archive: HttpUrl? = null
 ) {
+    // A cached or fresh detail response may omit styling even for tags colored in the list.
+    internal fun displayGallery(seed: Gallery, palette: Map<String, Int> = emptyMap()): Gallery {
+        val source = seed.takeIf { it.key == gallery.key }
+        val keys = tags.flatMap { (namespace, values) -> values.map { TagTools.key(namespace, it) } }
+            .ifEmpty { gallery.tagKeys.ifEmpty { source?.tagKeys.orEmpty() } }
+        val colors = source?.tagColors.orEmpty() + palette + gallery.tagColors + tagColors
+        return gallery.copy(tagKeys = keys).withPalette(colors)
+    }
+
     fun toJson(): JSONObject = JSONObject()
         .put("gallery", gallery.toJson())
         .put("originalTitle", originalTitle)

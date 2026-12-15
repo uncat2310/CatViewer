@@ -6,6 +6,9 @@ mod config;
 mod export;
 mod gallery;
 mod library;
+mod local;
+#[cfg(windows)]
+mod wic;
 mod net;
 mod updater;
 #[cfg(test)]
@@ -51,16 +54,13 @@ mod win_chrome {
     const DWMWA_TEXT_COLOR: u32 = 36;
     const DWMWCP_ROUND: u32 = 2;
 
-    pub fn apply(window: &tauri::WebviewWindow, dark: bool, reader_active: bool) {
+    pub fn apply(window: &tauri::WebviewWindow, dark: bool) {
         let Ok(hwnd) = window.hwnd() else { return };
         let raw_hwnd = hwnd.0;
-        let effective_dark = dark || reader_active;
-        let dark_flag: u32 = if effective_dark { 1 } else { 0 };
+        let dark_flag: u32 = if dark { 1 } else { 0 };
         let corner_pref: u32 = DWMWCP_ROUND;
         // Win32 COLORREF is 0x00BBGGRR:
-        let caption_color: u32 = if reader_active {
-            0x000E_0B0A
-        } else if dark {
+        let caption_color: u32 = if dark {
             0x0016_1210
         } else {
             0x00F8_F5F4
@@ -96,18 +96,14 @@ mod win_chrome {
     }
 }
 
-fn apply_window_theme(app: &AppHandle, theme_pref: &str, reader_active: bool) -> bool {
+fn apply_window_theme(app: &AppHandle, theme_pref: &str) -> bool {
     let Some(win) = app.get_webview_window("main") else {
         return false;
     };
-    let tauri_theme = if reader_active {
-        Some(Theme::Dark)
-    } else {
-        match theme_pref {
-            "light" => Some(Theme::Light),
-            "dark" => Some(Theme::Dark),
-            _ => None, // Follow OS system theme
-        }
+    let tauri_theme = match theme_pref {
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => None,
     };
     let _ = win.set_theme(tauri_theme);
     let is_dark = match tauri_theme {
@@ -117,16 +113,14 @@ fn apply_window_theme(app: &AppHandle, theme_pref: &str, reader_active: bool) ->
         _ => true,
     };
     #[cfg(target_os = "windows")]
-    win_chrome::apply(&win, is_dark, reader_active);
-    let bg = if reader_active {
-        tauri::window::Color(10, 11, 14, 255)
-    } else if is_dark {
+    win_chrome::apply(&win, is_dark);
+    let bg = if is_dark {
         tauri::window::Color(16, 18, 22, 255)
     } else {
         tauri::window::Color(246, 245, 242, 255)
     };
     let _ = win.set_background_color(Some(bg));
-    if !reader_active && theme_pref == "system" {
+    if theme_pref == "system" {
         let _ = app.emit("os-theme-changed", if is_dark { "dark" } else { "light" });
     }
     is_dark
@@ -140,7 +134,6 @@ struct AppState {
     library: Arc<Library>,
     downloads: Arc<DownloadManager>,
     sync_server: Arc<SyncServerState>,
-    reader_active: Arc<std::sync::atomic::AtomicBool>,
     catalog_prefetch_gen: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -976,7 +969,7 @@ async fn install_update(
 #[tauri::command]
 fn apply_theme_now(app: AppHandle, theme: String) -> String {
     // Runs immediately with zero disk fsync so DWM titlebar flips in the exact same frame as CSS
-    let is_dark = apply_window_theme(&app, &theme, false);
+    let is_dark = apply_window_theme(&app, &theme);
     if is_dark {
         "dark".to_string()
     } else {
@@ -1005,7 +998,7 @@ fn save_settings(
         state.cache.clear_metadata_caches();
     }
     if saved.theme != old.theme {
-        let _ = apply_window_theme(&app, &saved.theme, false);
+        let _ = apply_window_theme(&app, &saved.theme);
     }
     if saved.concurrency != old.concurrency {
         state.cache.apply_concurrency(saved.concurrency);
@@ -1034,18 +1027,9 @@ async fn prune_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
 }
 
 #[tauri::command]
-fn sync_reader_chrome(app: AppHandle, state: State<'_, AppState>, reader_active: bool) {
-    state
-        .reader_active
-        .store(reader_active, std::sync::atomic::Ordering::SeqCst);
-    let theme_pref = state.config.get_settings().theme;
-    apply_window_theme(&app, &theme_pref, reader_active);
-}
-
-#[tauri::command]
 fn show_main_window(app: AppHandle, state: State<'_, AppState>) {
     let theme_pref = state.config.get_settings().theme;
-    apply_window_theme(&app, &theme_pref, false);
+    apply_window_theme(&app, &theme_pref);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.set_focus();
@@ -1238,12 +1222,40 @@ fn main() {
             let uri = request.uri().clone();
             let path = uri.path().to_string();
             let params = parse_query_map(&uri);
+            if path == "/local" && ctx.webview_label() != "main" {
+                responder.respond(error_response(403, "forbidden"));
+                return;
+            }
 
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<AppState>();
                 let cache = state.cache.clone();
 
                 match path.as_str() {
+                    "/local" => {
+                        let files = app.state::<local::LocalFiles>();
+                        let Ok(_permit) = files.permits.acquire().await else {
+                            responder.respond(error_response(503, "busy"));
+                            return;
+                        };
+                        let handle = app.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            let id = params.get("id").ok_or("missing book")?;
+                            let page = params.get("index").and_then(|s| s.parse().ok()).unwrap_or(0);
+                            handle.state::<local::LocalFiles>().page(id, page, params.contains_key("preview"))
+                        }).await;
+                        match result {
+                            Ok(Ok((bytes, mime))) => responder.respond(
+                                http::Response::builder()
+                                    .header("Content-Type", mime)
+                                    .header("Cache-Control", "no-store")
+                                    .header("X-Content-Type-Options", "nosniff")
+                                    .body(bytes)
+                                    .unwrap(),
+                            ),
+                            _ => responder.respond(error_response(404, "local page unavailable")),
+                        }
+                    }
                     "/thumb" => {
                         let Some(thumb_url) = params.get("url") else {
                             responder.respond(error_response(400, "missing url"));
@@ -1295,6 +1307,7 @@ fn main() {
         })
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
+            app.manage(local::LocalFiles::new(&data_dir));
             let config = Arc::new(
                 ConfigStore::open(&data_dir).map_err(std::io::Error::other)?,
             );
@@ -1327,9 +1340,6 @@ fn main() {
             let config_for_theme = config.clone();
             let app_handle = app.handle().clone();
 
-            let reader_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let reader_active_for_theme = reader_active.clone();
-
             app.manage(AppState {
                 data_dir,
                 config,
@@ -1338,19 +1348,32 @@ fn main() {
                 library,
                 downloads,
                 sync_server: Arc::new(SyncServerState::default()),
-                reader_active,
                 catalog_prefetch_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             });
 
-            apply_window_theme(&app_handle, &initial_theme, false);
+            apply_window_theme(&app_handle, &initial_theme);
             if let Some(main_win) = app.get_webview_window("main") {
+                // Tauri centers the requested content size but positions the outer frame.
+                // The frameless resize border is asymmetric and depends on monitor DPI.
+                #[cfg(target_os = "windows")]
+                if let (Ok(outer), Ok(inner)) = (main_win.outer_position(), main_win.inner_position())
+                    && outer != inner
+                {
+                    let _ = main_win.set_position(tauri::PhysicalPosition::new(
+                        outer.x - (inner.x - outer.x),
+                        outer.y - (inner.y - outer.y),
+                    ));
+                }
                 let win_clone = main_win.clone();
                 let handle_clone = app_handle.clone();
                 main_win.on_window_event(move |event| {
+                    if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event
+                        && let Some(path) = paths.first()
+                    {
+                        handle_clone.state::<local::LocalFiles>().drop_path(path.clone());
+                        let _ = handle_clone.emit_to("main", "local-drop", ());
+                    }
                     if let WindowEvent::ThemeChanged(new_theme) = event {
-                        if reader_active_for_theme.load(std::sync::atomic::Ordering::SeqCst) {
-                            return;
-                        }
                         if config_for_theme.get_settings().theme != "system" {
                             return;
                         }
@@ -1360,7 +1383,7 @@ fn main() {
                             "light"
                         };
                         #[cfg(target_os = "windows")]
-                        win_chrome::apply(&win_clone, resolved == "dark", false);
+                        win_chrome::apply(&win_clone, resolved == "dark");
                         let _ = handle_clone.emit("os-theme-changed", resolved);
                     }
                 });
@@ -1371,7 +1394,7 @@ fn main() {
                     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
                     if let Some(w) = fallback_handle.get_webview_window("main")
                         && !w.is_visible().unwrap_or(true) {
-                            apply_window_theme(&fallback_handle, &fallback_theme, false);
+                            apply_window_theme(&fallback_handle, &fallback_theme);
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -1380,6 +1403,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            local::local_open,
+            local::local_recent,
+            local::local_close,
             catalog,
             catalog_jump,
             detail,
@@ -1406,7 +1432,6 @@ fn main() {
             cloud_favorite_update,
             apply_theme_now,
             save_settings,
-            sync_reader_chrome,
             show_main_window,
             cache_stats,
             prune_cache,
