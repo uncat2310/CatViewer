@@ -119,6 +119,8 @@ export const api = {
   refreshIgneous: () =>
     invoke<[SessionSummary, ExProbeResult]>('refresh_igneous'),
 
+  previewCookieInput: (raw: string) => invoke<string>('preview_cookie_input', { raw }),
+
   importCookies: (args: {
     rawCookie?: string;
     memberId?: string;

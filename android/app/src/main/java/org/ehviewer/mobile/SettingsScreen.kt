@@ -113,10 +113,22 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
     var dialog by rememberSaveable { mutableStateOf("") }
     var sheet by rememberSaveable { mutableStateOf("") }
     var cookies by remember { mutableStateOf("") }
-    var cookieError by remember { mutableStateOf<String?>(null) }
+    val cookieStatus = remember(cookies) {
+        if (cookies.isBlank()) {
+            null
+        } else try {
+            val session = Session.fromCookies(cookies, pasted = true)
+            true to buildList {
+                add("已识别账号和登录密钥")
+                if (session.privateReady) add("里站权限")
+                if (session.accessKey.isNotEmpty()) add("站点设置")
+            }.joinToString(" · ")
+        } catch (error: ReaderFailure) {
+            false to (error.message ?: "请检查 Cookie。")
+        }
+    }
     fun closeCookies() {
         cookies = ""
-        cookieError = null
         dialog = ""
     }
     var proxy by rememberSaveable(prefs.proxy) { mutableStateOf(prefs.proxy) }
@@ -795,16 +807,16 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "格式示例（请替换成自己的值）\nipb_member_id=12345; ipb_pass_hash=你的密钥\n可附加 igneous 和 sk，也可分行填写。请勿分享登录信息。",
+                        "直接粘贴整串 Cookie，无需删减或分行。请勿分享登录信息。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = cookies,
-                        onValueChange = { cookies = it; cookieError = null },
+                        onValueChange = { cookies = it },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                        isError = cookieError != null,
-                        supportingText = cookieError?.let { message -> { Text(message) } },
+                        isError = cookieStatus?.first == false,
+                        supportingText = cookieStatus?.let { status -> { Text(status.second) } },
                         label = { Text("Cookie") },
                         visualTransformation = PasswordVisualTransformation(),
                         minLines = 2,
@@ -816,15 +828,10 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
             confirmButton = {
                 Button(
                     onClick = {
-                        try {
-                            Session.fromCookies(cookies)
-                            vm.importSession(cookies)
-                            closeCookies()
-                        } catch (error: ReaderFailure) {
-                            cookieError = error.message
-                        }
+                        vm.importSession(cookies, pasted = true)
+                        closeCookies()
                     },
-                    enabled = cookies.isNotBlank() && !busy
+                    enabled = cookieStatus?.first == true && !busy
                 ) { Text("保存并验证") }
             },
             dismissButton = { TextButton(onClick = ::closeCookies) { Text("取消") } }

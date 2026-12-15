@@ -209,12 +209,15 @@ struct CookieImportSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            let status = Session.pasteStatus(raw)
             Text("导入 Cookie").font(.headline)
-            Text("格式示例：ipb_member_id=12345; ipb_pass_hash=你的密钥。可附加 igneous 和 sk。请勿分享登录信息。数据将加密保存在本机。")
+            Text(status.message)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextEditor(text: $raw)
+                .privacySensitive()
+                .autocorrectionDisabled()
                 .font(.system(.callout, design: .monospaced))
                 .frame(height: 112)
                 .padding(4)
@@ -248,7 +251,7 @@ struct CookieImportSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(trimmed.isEmpty || busy)
+                .disabled(busy || !status.valid)
             }
         }
         .padding(20)

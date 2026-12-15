@@ -75,10 +75,10 @@ struct WebLoginView: View {
             }
             let pairs = relevant.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
             Task { @MainActor in
-                if (try? Session.fromCookies(pairs)) == nil {
+                if (try? Session.fromCookies(pairs, pasted: false)) == nil {
                     extractError = true
                 } else {
-                    await appState.importSession(pairs)
+                    await appState.importSession(pairs, pasted: false)
                 }
             }
         }

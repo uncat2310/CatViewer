@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clampZoom, pageScale, shouldFinishTurn, turnDirection } from '../src/readerMotion.ts';
+import { clampZoom, crease, turnLayout, pageScale, shouldFinishTurn, turnDirection } from '../src/readerMotion.ts';
 
 test('zoom bounds and reset', () => {
   assert.deepEqual([0, .75, 1, 6.1, NaN].map(clampZoom), [.35, .75, 1, 6, 1]);
@@ -30,4 +30,33 @@ test('release respects distance, quick flick and reverse velocity as on Android'
   assert.equal(shouldFinishTurn(.22, 0), true);
   assert.equal(shouldFinishTurn(.08, .8), true);
   assert.equal(shouldFinishTurn(.65, -.6), false);
+});
+
+test('mixed-width sheets meet for both travel directions without a gutter', () => {
+  for (const [a, b] of [[475, 1242], [1242, 335], [615, 615]]) {
+    for (let i = 0; i <= 100; i++) {
+      const t = i / 100;
+      const { span, slideOut, slideIn, coverIn, foldX } = turnLayout(a, b, t);
+      const seam = a / 2 + slideOut;
+      assert.ok(Math.abs(seam - (slideIn - b / 2)) < 1e-8);
+      assert.ok(Math.abs(seam - (foldX + a * (.5 - t))) < 1e-8);
+      assert.ok(coverIn - b / 2 <= seam + 1e-8);
+      assert.ok(coverIn + b / 2 >= span / 2 - 1e-8);
+    }
+  }
+});
+
+test('reflection fixes the crease, preserves length and keeps corners inside the paper', () => {
+  for (const tilt of [-.35, 0, .25]) {
+    for (const t of [0, .01, .25, .6, .98, 1]) {
+      const { top, bottom, matrix: [a, b, c, d, e, f] } = crease(335, 840, t, tilt);
+      assert.ok(Math.abs(a * d - b * c + 1) < 1e-8);
+      assert.ok(Math.abs(Math.hypot(a, b) - 1) < 1e-8);
+      for (const [x, y] of [[top, 0], [bottom, 840]]) {
+        assert.ok(x >= 0 && x <= 335);
+        assert.ok(Math.abs(a * x + c * y + e - x) < 1e-8);
+        assert.ok(Math.abs(b * x + d * y + f - y) < 1e-8);
+      }
+    }
+  }
 });

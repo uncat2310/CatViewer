@@ -827,9 +827,9 @@ final class AppState {
         cloudState = BrowseState(request: CatalogRequest(site: preferences.site, channel: .cloud))
     }
 
-    func importSession(_ rawCookies: String) async {
+    func importSession(_ rawCookies: String, pasted: Bool = true) async {
         await runAccountAction {
-            let incoming = try Session.fromCookies(rawCookies)
+            let incoming = try Session.fromCookies(rawCookies, pasted: pasted)
             sessionStore.save(incoming)
             resetAccountFeeds()
             session = incoming

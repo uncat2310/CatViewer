@@ -9,6 +9,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HtmlParserTest {
+    @Test
+    fun wholeCookiePasteIgnoresUnrelatedFieldsAndRejectsConflictingValues() {
+        val junk = "event=123; other=foo; ".repeat(250)
+        val raw = "\uFEFFCookie：IPB_MEMBER_ID=42； ipb_pass_hash=fixtureOnly; " + junk + "sk=test_key; sk=test_key"
+        assertEquals(Session("42", "fixtureOnly", "", "test_key"), Session.fromCookies(raw, pasted = true))
+        assertThrows(ReaderFailure::class.java) { Session.fromCookies("$raw; ipb_member_id=43", pasted = true) }
+        assertThrows(ReaderFailure::class.java) { Session.fromCookies("ipb_member_id=42; other=ipb_pass_hash=fixtureOnly", pasted = true) }
+    }
+
     @Test fun detailKeepsListColorsThroughCacheThenNetwork() {
         val url = "https://e-hentai.org/g/123/123456789a/"
         val seed = Gallery(url, "Book", tagColors = mapOf("other:full color" to 0x3377cc))

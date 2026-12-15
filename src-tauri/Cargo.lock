@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "catviewer-desktop"
-version = "3.1.5"
+version = "3.1.6"
 dependencies = [
  "crc32fast",
  "flate2",

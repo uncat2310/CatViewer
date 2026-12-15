@@ -1116,3 +1116,14 @@ async fn cookie_paste_accepts_multiline_and_rejects_bad_fields_without_overwriti
         assert_eq!(config.get_session().ipb_member_id, "123");
     }
 }
+
+#[test]
+fn paste_preview_ignores_noise_and_does_not_echo_credentials() {
+    let junk = "event=123; other=foo; ".repeat(250);
+    let raw = format!("\u{feff}Cookie：IPB_MEMBER_ID=42； ipb_pass_hash=fixtureOnly; {junk}sk=test_key; sk=test_key");
+    assert_eq!(crate::preview_cookie_input(raw.clone()).unwrap(), "已识别账号和登录密钥 · 站点设置");
+    let input = crate::auth::parse_cookie_input(&raw).unwrap();
+    assert_eq!(input.cookie_header_for(false, false), "ipb_member_id=42; ipb_pass_hash=fixtureOnly; sk=test_key; nw=1");
+    assert!(crate::preview_cookie_input(raw + "; ipb_member_id=43").is_err());
+    assert!(crate::preview_cookie_input("ipb_member_id=42; other=ipb_pass_hash=fixtureOnly".into()).is_err());
+}

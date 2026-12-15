@@ -30,7 +30,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.5';
+const APP_VERSION = '3.1.6';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -2751,13 +2751,16 @@ function renderSettingsView(): string {
 
   <dialog id="cookie-modal" closedby="any" aria-labelledby="cookie-modal-title">
     <h1 id="cookie-modal-title">粘贴浏览器 Cookie</h1>
-    <p class="row-desc">粘贴整条 <code>document.cookie</code> 或填写字段；若省略 <code>igneous</code> 将自动向里站干净申请。</p>
-    <div id="cookie-modal-error" class="modal-error" role="alert" aria-live="assertive"></div>
-    <form id="cookie-import-form" class="modal-form">
-      <div class="modal-field">
-        <label for="c-raw">整行粘贴（推荐）</label>
-        <textarea id="c-raw" name="raw" rows="2" autofocus placeholder="ipb_member_id=12345; ipb_pass_hash=你的密钥; igneous=可选值; sk=可选值"></textarea>
+    <p class="row-desc">直接粘贴整串 Cookie，无需删减或分行。请勿分享登录信息。</p>
+    <form id="cookie-import-form" class="modal-form" autocomplete="off">
+      <div class="modal-field" id="cookie-paste">
+        <label for="c-raw">浏览器 Cookie</label>
+        <textarea id="c-raw" name="raw" rows="3" autofocus spellcheck="false" aria-describedby="cookie-status" placeholder="在这里粘贴，自动识别账号和登录密钥"></textarea>
+        <span id="cookie-status" class="row-desc" role="status"></span>
       </div>
+      <details id="cookie-manual">
+        <summary>手动填写</summary>
+        <fieldset class="modal-form" disabled>
       <div class="modal-field"><label for="c-id">ipb_member_id</label><input id="c-id" name="memberId" type="text" autocomplete="off" /></div>
       <div class="modal-field">
         <label for="c-hash">ipb_pass_hash</label>
@@ -2766,10 +2769,13 @@ function renderSettingsView(): string {
           <button type="button" class="password-toggle" data-action="toggle-pass-vis" aria-label="显示或隐藏 pass_hash" aria-pressed="false">${icon('eye', 15)}</button>
         </div>
       </div>
-      <div class="modal-field"><label for="c-ig">igneous（可留空自动申请）</label><input id="c-ig" name="igneous" type="text" autocomplete="off" /></div>
+      <div class="modal-field"><label for="c-ig">igneous（可留空自动申请）</label><input id="c-ig" name="igneous" type="password" autocomplete="off" /></div>
+        </fieldset>
+      </details>
+      <div id="cookie-modal-error" class="modal-error" role="alert"></div>
       <div class="actions modal-form-actions">
         <button type="button" class="btn" data-action="close-cookie-modal">取消</button>
-        <button type="submit" class="btn prominent" id="cookie-submit-btn">验证并保存</button>
+        <button type="submit" class="btn prominent" id="cookie-submit-btn" disabled>验证并保存</button>
       </div>
     </form>
   </dialog>`;
@@ -2796,10 +2802,40 @@ function attachDialogBackdropFallback(
 function wireDialogFallbacks() {
   const dialog = document.querySelector<HTMLDialogElement>('#cookie-modal');
   if (!dialog) return;
+  const raw = dialog.querySelector<HTMLTextAreaElement>('#c-raw')!;
+  const manual = dialog.querySelector<HTMLDetailsElement>('#cookie-manual')!;
+  const status = dialog.querySelector<HTMLElement>('#cookie-status')!;
+  const submit = dialog.querySelector<HTMLButtonElement>('#cookie-submit-btn')!;
+  const error = dialog.querySelector<HTMLElement>('#cookie-modal-error')!;
+  let revision = 0;
+  async function preview() {
+    const request = ++revision;
+    status.textContent = error.textContent = '';
+    submit.disabled = !manual.open;
+    if (manual.open || !raw.value.trim()) return;
+    try {
+      const message = await api.previewCookieInput(raw.value);
+      if (request !== revision) return;
+      status.textContent = message;
+      submit.disabled = false;
+    } catch (e) {
+      if (request === revision) error.textContent = errMsg(e);
+    }
+  }
+  raw.oninput = preview;
+  manual.ontoggle = () => {
+    dialog.querySelector('fieldset')!.disabled = !manual.open;
+    dialog.querySelector<HTMLElement>('#cookie-paste')!.hidden = raw.disabled = manual.open;
+    void preview();
+  };
   dialog.addEventListener('close', () => {
+    revision++;
+    dialog.querySelector('form')!.reset();
+    manual.open = false;
+    submit.disabled = true;
+    status.textContent = '';
     dialog.returnValue = '';
-    const errBox = document.querySelector('#cookie-modal-error');
-    if (errBox) errBox.textContent = '';
+    error.textContent = '';
     if (modalReturnFocusSelector) {
       const target = document.querySelector<HTMLElement>(modalReturnFocusSelector);
       modalReturnFocusSelector = null;
@@ -3808,7 +3844,16 @@ function mountReaderDom() {
           <span class="capsule-sep" aria-hidden="true"></span>
           <select id="reader-mode-sel" name="reader_mode" class="reader-select" aria-label="阅读模式">${renderSelectOptions(READER_MODE_OPTIONS, settings.reader_mode)}</select>
           <span class="capsule-sep" aria-hidden="true"></span>
+          <label class="reader-turn-label" for="reader-turn">翻页</label>
+          <select id="reader-turn" class="reader-select" aria-label="翻页效果" title="翻页效果">${renderSelectOptions(TURN_OPTIONS, settings.page_turn)}</select>
+          <span class="capsule-sep" aria-hidden="true"></span>
           <select id="reader-fit-sel" name="fit_mode" class="reader-select" aria-label="缩放模式">${renderSelectOptions(FIT_MODE_OPTIONS, settings.fit_mode)}</select>
+          <span class="capsule-sep" aria-hidden="true"></span>
+          <div class="reader-zoom-tools" role="group" aria-label="缩放">
+            <button type="button" class="reader-hud-btn" id="zoom-minus" aria-label="缩小" title="缩小 (Ctrl+−)">${icon('minus', 15)}</button>
+            <button type="button" class="reader-hud-btn" id="zoom-percent" popovertarget="zoom-panel" aria-label="调整缩放比例" title="调整缩放比例 (Ctrl+滚轮)">100%</button>
+            <button type="button" class="reader-hud-btn" id="zoom-plus" aria-label="放大" title="放大 (Ctrl++)">${icon('plus', 15)}</button>
+          </div>
           <span class="capsule-sep" aria-hidden="true"></span>
           <button type="button" class="reader-hud-btn" data-action="cycle-theme" title="${esc(tm.title)}" aria-label="${esc(tm.label)}">${icon(tm.iconName, 15)}</button>
           <button type="button" class="reader-hud-btn" data-action="reload-page" aria-label="重新加载当前页" title="${localBook ? "重新读取" : "换源重载"} (R)">${icon('refresh', 14)}</button>
@@ -3822,21 +3867,9 @@ function mountReaderDom() {
     <div class="reader-stage" id="reader-stage"></div>
     <aside id="reader-previews" popover="auto" aria-label="页面导航"></aside>
 
-    <span class="glass-capsule" id="zoom-slot">
-      <button type="button" class="reader-counter-btn" popovertarget="zoom-panel" aria-label="缩放与翻页效果" title="缩放与翻页效果 (Ctrl+滚轮)">
-        ${icon('search', 14)}<span id="zoom-percent">100%</span>
-      </button>
-    </span>
-    <aside id="zoom-panel" popover="auto" aria-label="缩放与翻页效果">
-      <div><strong>缩放</strong><button type="button" id="zoom-reset" title="还原缩放 (Ctrl+0)">还原</button></div>
-      <div>
-        <button type="button" class="reader-hud-btn" id="zoom-minus" aria-label="缩小" title="缩小 (Ctrl+−)">${icon('minus', 15)}</button>
-        <input id="reader-zoom" type="range" min="35" max="600" value="100" aria-label="缩放百分比" />
-        <button type="button" class="reader-hud-btn" id="zoom-plus" aria-label="放大" title="放大 (Ctrl++)">${icon('plus', 15)}</button>
-      </div>
-      <div><label for="reader-turn">翻页效果</label>
-        <select id="reader-turn" class="reader-select">${renderSelectOptions(TURN_OPTIONS, settings.page_turn)}</select>
-      </div>
+    <aside id="zoom-panel" popover="auto" aria-label="缩放比例">
+      <div><label for="reader-zoom">缩放比例</label><button type="button" id="zoom-reset" title="还原缩放 (Ctrl+0)">还原至 100%</button></div>
+      <input id="reader-zoom" type="range" min="35" max="600" value="100" aria-label="缩放百分比" />
     </aside>
     <span id="reader-counter-slot" class="glass-capsule">
       <button type="button" class="reader-counter-btn" id="reader-counter" data-action="reader-open-jump" aria-keyshortcuts="Control+g" aria-description="点击或按 Ctrl+G 跳页">${readerPage} / ${d.total}</button>
@@ -3848,7 +3881,7 @@ function mountReaderDom() {
           <input id="reader-slider" class="reader-slider" type="range" min="1" max="${d.total}" value="${readerPage}" style="--pct:${pct}" aria-label="阅读进度" aria-valuetext="第 ${readerPage} 页，共 ${d.total} 页" />
           <span class="reader-cache-pill" ${localBook ? "hidden" : ""} title="已预加载页数">
             <span class="reader-cache-dot${readerCachedCount >= d.total ? ' ready' : ''}" id="reader-cache-dot"></span>
-            <span id="reader-cache-text">${readerCachedCount}/${d.total}</span>
+            已缓存 <span id="reader-cache-text">${readerCachedCount}/${d.total}</span>
           </span>
         </div>
         <button type="button" class="reader-hud-btn" id="reader-next-btn" data-action="reader-next" aria-label="下一页">${icon('right', 16)}</button>
@@ -4637,8 +4670,10 @@ app.addEventListener('submit', async (event) => {
     void goToCatalogPage(target);
   } else if (form.id === 'cookie-import-form') {
     const dialog = document.querySelector<HTMLDialogElement>('#cookie-modal');
-    const errBox = document.querySelector<HTMLDivElement>('#cookie-modal-error');
-    const submitBtn = document.querySelector<HTMLButtonElement>('#cookie-submit-btn');
+    if (!dialog?.open || form.querySelector('button[type="submit"]:disabled')) return;
+    form.inert = true;
+    const errBox = dialog.querySelector<HTMLDivElement>('#cookie-modal-error');
+    const submitBtn = dialog.querySelector<HTMLButtonElement>('#cookie-submit-btn');
     if (errBox) errBox.textContent = '';
     if (submitBtn) {
       submitBtn.disabled = true;
@@ -4666,7 +4701,8 @@ app.addEventListener('submit', async (event) => {
       else showStatus(errMsg(e));
     } finally {
       if (submitBtn) {
-        submitBtn.disabled = false;
+        form.inert = false;
+        submitBtn.disabled = !dialog.open;
         submitBtn.textContent = '验证并保存';
       }
     }

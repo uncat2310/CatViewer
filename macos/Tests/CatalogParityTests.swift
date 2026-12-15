@@ -4,6 +4,17 @@ import XCTest
 @testable import CatViewer
 
 final class CatalogParityTests: XCTestCase {
+    func testWholeCookiePaste() throws {
+        let junk = String(repeating: "event=123; other=foo; ", count: 250)
+        let raw = "\u{feff}Cookie：IPB_MEMBER_ID=42； ipb_pass_hash=fixtureOnly; " + junk + "sk=test_key; sk=test_key"
+        let value = try Session.fromCookies(raw)
+        XCTAssertEqual(value, Session(member: "42", hash: "fixtureOnly", pass: "", accessKey: "test_key"))
+        XCTAssertEqual(Session.pasteStatus(raw).message, "已识别账号和登录密钥 · 站点设置")
+        XCTAssertThrowsError(try Session.fromCookies(raw + "; ipb_member_id=43"))
+        let missing = Session.pasteStatus("ipb_member_id=42; other=ipb_pass_hash=fixtureOnly")
+        XCTAssertTrue(missing.message.contains("ipb_pass_hash"))
+    }
+
     #if DEBUG
         @MainActor
         func testCatalogSwitchesWithoutScrolling() async throws {

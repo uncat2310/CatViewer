@@ -2384,6 +2384,11 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 .modal-form-actions { justify-content: flex-end; margin-top: 4px; }
 .modal-loading { display: flex; align-items: center; gap: 10px; padding: 12px 0; }
 .modal-progress { display: grid; gap: 10px; padding: 6px 0; }
+#cookie-manual summary { color: var(--reader-accent-hi); cursor: pointer; }
+#cookie-manual fieldset { padding: 12px 0 0; border: 0; margin: 0; min-width: 0; }
+#cookie-paste[hidden], #cookie-status:empty { display: none; }
+#c-raw { -webkit-text-security: disc; resize: vertical; }
+#cookie-status { margin: 0; color: var(--secondary); }
 .modal-field { display: grid; gap: 5px; }
 .modal-field label { font-size: 12px; font-weight: 600; color: var(--secondary); }
 .modal-field input, .modal-field textarea {
@@ -2803,26 +2808,37 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   color: var(--secondary);
   font-size: 12px;
 }
-#zoom-panel > div + div { margin-top: 8px; }
-#reader-zoom { accent-color: var(--accent); min-width: 0; flex: 1; }
-#local-files [data-local-clear], #zoom-reset { color: var(--reader-accent-hi); }
-#zoom-slot {
-  position: fixed;
-  z-index: var(--z-reader-hud);
-  bottom: 18px;
-  left: 16px;
-  padding: 0;
+#zoom-panel {
+  inset: 60px 16px auto auto;
+  position-anchor: --zoom-control;
+  top: anchor(bottom, 50px);
+  right: anchor(right, 16px);
+  margin-top: 10px;
 }
-#zoom-slot button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-size: 12.5px;
+#reader-zoom { display: block; accent-color: var(--accent); width: 100%; margin: 10px 0 0; }
+#local-files [data-local-clear], #zoom-reset { color: var(--reader-accent-hi); }
+.reader-zoom-tools { display: flex; align-items: center; }
+#zoom-percent {
+  anchor-name: --zoom-control;
+  width: 56px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+  color: var(--reader-accent-hi);
 }
-.hud-hidden #zoom-slot, .reader-cache-pill[hidden] { display: none; }
+.reader-turn-label { margin-inline-start: 6px; color: var(--secondary); font-size: 12px; }
+#reader-turn { font-weight: 600; padding-inline-start: 6px; }
+.reader-turn-label:has(+ :disabled) { opacity: .6; }
+.reader-cache-pill[hidden] { display: none; }
+@media (max-width: 940px) {
+  .reader-hud-right > :first-child {
+    position: absolute;
+    width: max-content;
+    white-space: nowrap;
+    inset: calc(100% + 8px) auto auto 50%;
+    transform: translateX(-50%);
+  }
+  #zoom-panel { top: anchor(bottom, 94px); }
+}
 .reader-stage {
   position: absolute;
   inset: 0;
@@ -2844,13 +2860,10 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   border-radius: 2px;
   background: var(--reader-accent-hi);
 }
-.reader-stage.turning {
-  overflow: clip;
-  clip-path: inset(0 max(0px, (100% - var(--turn-width)) / 2));
-}
-.reader-stage.turning > div {
-  width: var(--turn-width);
-  justify-content: center;
+.reader-stage.turning { overflow: clip; }
+.reader-stage.turning :is(.reader-outgoing, .reader-spread) {
+  width: max-content;
+  will-change: transform;
   background: var(--reader-bg);
 }
 .reader-stage.turning .reader-outgoing {
@@ -2877,15 +2890,25 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 .reader-spread { margin: auto; }
 .reader-outgoing { pointer-events: none; }
 .turn-cover { box-shadow: var(--shadow-float); }
-.turn-fold {
-  transform-origin: left center;
-  overflow: hidden;
-}
-.turn-fold::after {
-  content: "";
+.turn-back, .turn-shade {
   position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, var(--reader-track), transparent 14%, transparent 68%, var(--reader-glass) 95%, var(--reader-track));
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.turn-back {
+  background: var(--reader-surface-solid);
+  z-index: 2;
+}
+.turn-back canvas { width: 100%; height: 100%; display: block; opacity: .26; }
+.turn-shade {
+  inset: 0 auto auto 0;
+  z-index: 3;
+  width: clamp(64px, 9vw, 150px);
+  --fold-shadow: color-mix(in srgb, black 32%, transparent);
+  --fold-light: color-mix(in srgb, var(--accent-text) 42%, transparent);
+  background: linear-gradient(90deg, transparent, var(--fold-light) 36%, var(--fold-shadow) 49.5%,
+    var(--fold-light) 50%, var(--fold-shadow) 51%, transparent);
 }
 .reader-img-box { position: relative; display: grid; place-items: center; flex: none; }
 .reader-img { display: block; max-width: none; }

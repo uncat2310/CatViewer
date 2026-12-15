@@ -183,15 +183,24 @@ data class Session(val member: String = "", val hash: String = "", val pass: Str
     override fun toString() = "Session(connected=$connected, privateReady=$privateReady)"
 
     companion object {
-        fun fromCookies(raw: String): Session {
-            val fields = buildMap {
-                for (line in raw.split(';', '；', '\n', '\r')) {
+        fun fromCookies(raw: String, pasted: Boolean = false): Session {
+            val fields = buildMap<String, String> {
+                for (line in raw.splitToSequence(';', '；', '\n', '\r')) {
                     val part = line.trim().removePrefix("\uFEFF")
-                    val field = if (part.startsWith("Cookie:", ignoreCase = true)) part.drop(7).trim() else part
+                    val colon = part.indexOfAny(charArrayOf(':', '：'))
+                    val field = if (colon > 0 && part.take(colon).trim().equals("Cookie", ignoreCase = true)) {
+                        part.substring(colon + 1).trim()
+                    } else part
                     val index = field.indexOfAny(charArrayOf('=', ':', '：'))
                     if (index <= 0) continue
                     val key = field.substring(0, index).trim().lowercase()
-                    if (key in cookieNames) put(key, field.substring(index + 1).trim().removeSurrounding("\""))
+                    if (key !in cookieNames) continue
+                    val value = field.substring(index + 1).trim().removeSurrounding("\"")
+                    if (value.isEmpty()) continue
+                    val prior = put(key, value)
+                    if (pasted && prior != null && prior != value) {
+                        throw ReaderFailure("$key 有多个不同的值，请只粘贴同一次登录的 Cookie。")
+                    }
                 }
             }
             val member = fields["ipb_member_id"].orEmpty()

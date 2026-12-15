@@ -854,8 +854,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         _jumpHistory.value = emptyList()
     }
 
-    fun importSession(raw: String) = accountAction(reload = true) {
-        val incoming = Session.fromCookies(raw)
+    fun importSession(raw: String, pasted: Boolean = false) = accountAction(reload = true) {
+        val incoming = Session.fromCookies(raw, pasted = pasted)
         val accepted = readerResult { app.network.probe(Site.Public, incoming) }
         withContext(Dispatchers.IO) { app.sessions.save(incoming) }
         resetAccountFeeds()

@@ -219,7 +219,7 @@ struct SettingsView: View {
             accountManagementSheet
         }
         .sheet(isPresented: $showCookieSheet) {
-            cookieImportSheet
+            cookieImportSheet.onDisappear { cookieInput = "" }
         }
         .alert("恢复推荐默认设置？", isPresented: $showRestoreAlert) {
             Button("取消", role: .cancel) {}
@@ -549,18 +549,20 @@ struct SettingsView: View {
     }
 
     private var cookieImportSheet: some View {
-        NavigationStack {
+        let status = Session.pasteStatus(cookieInput)
+        return NavigationStack {
             Form {
                 Section {
                     TextEditor(text: $cookieInput)
+                        .privacySensitive()
                         .font(.footnote.monospaced())
                         .frame(minHeight: 110)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: {
-                    Text("粘贴 Cookie 字符串")
+                    Text("粘贴整串 Cookie")
                 } footer: {
-                    Text("格式示例：ipb_member_id=12345; ipb_pass_hash=你的密钥。可附加 igneous 和 sk。请勿分享登录信息。数据将安全加密保存在系统钥匙串中。")
+                    Text(status.message)
                 }
             }
             .navigationTitle("导入 Cookie")
@@ -575,7 +577,7 @@ struct SettingsView: View {
                         showCookieSheet = false
                         Task { await appState.importSession(raw) }
                     }
-                    .disabled(cookieInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.accountBusy)
+                    .disabled(!status.valid || appState.accountBusy)
                 }
             }
         }

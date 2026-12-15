@@ -726,19 +726,41 @@ struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
         "Session(connected=\(connected), privateReady=\(privateReady))"
     }
 
-    static func fromCookies(_ raw: String) throws -> Session {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    static let pasteHint = "直接粘贴整串 Cookie，无需删减或分行。只会导入登录和站点设置所需的字段，请勿分享原文。"
+
+    static func pasteStatus(_ raw: String) -> (valid: Bool, message: String) {
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return (false, pasteHint) }
+        do {
+            let session = try fromCookies(raw)
+            var parts = ["已识别账号和登录密钥"]
+            if session.privateReady { parts.append("里站权限") }
+            if !session.accessKey.isEmpty { parts.append("站点设置") }
+            return (true, parts.joined(separator: " · "))
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    static func fromCookies(_ raw: String, pasted: Bool = true) throws -> Session {
+        let whitespace = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}"))
         var fields: [String: String] = [:]
-        for piece in cleaned.components(separatedBy: CharacterSet(charactersIn: ";\n\r")) {
-            let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
-            let field = trimmed.lowercased().hasPrefix("cookie:") ? String(trimmed.dropFirst(7)) : trimmed
-            guard let eq = field.firstIndex(where: { $0 == "=" || $0 == ":" }) else { continue }
-            let k = field[..<eq].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            var v = field[field.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if v.count >= 2, v.first == "\"", v.last == "\"" { v = String(v.dropFirst().dropLast()) }
-            if !k.isEmpty {
-                fields[k] = v
+        for piece in raw.components(separatedBy: CharacterSet(charactersIn: ";；\n\r")) {
+            var field = piece.trimmingCharacters(in: whitespace)
+            if let colon = field.firstIndex(where: { $0 == ":" || $0 == "：" }),
+                field[..<colon].trimmingCharacters(in: whitespace).lowercased() == "cookie"
+            {
+                field = String(field[field.index(after: colon)...])
             }
+            guard let eq = field.firstIndex(where: { $0 == "=" || $0 == ":" || $0 == "：" }) else { continue }
+            let k = field[..<eq].trimmingCharacters(in: whitespace).lowercased()
+            guard ["ipb_member_id", "ipb_pass_hash", "igneous", "sk"].contains(k) else { continue }
+            var v = field[field.index(after: eq)...].trimmingCharacters(in: whitespace)
+            if v.count >= 2, v.first == "\"", v.last == "\"" { v = String(v.dropFirst().dropLast()) }
+            if v.isEmpty { continue }
+            if pasted, let previous = fields[k], previous != v {
+                throw CatError("\(k) 有多个不同的值，请只粘贴同一次登录的 Cookie。")
+            }
+            fields[k] = v
         }
         let member = fields["ipb_member_id"] ?? ""
         let hash = fields["ipb_pass_hash"] ?? ""
@@ -750,9 +772,10 @@ struct Session: Codable, Equatable, Sendable, CustomStringConvertible {
         let passOk = pass.isEmpty || pass.range(of: #"^[a-zA-Z0-9_-]{1,256}$"#, options: .regularExpression) != nil
         let skOk = accessKey.isEmpty || accessKey.range(of: #"^[a-zA-Z0-9_-]{1,256}$"#, options: .regularExpression) != nil
 
-        guard memberOk && member != "0" && hashOk && passOk && skOk else {
-            throw CatError("请按 ipb_member_id=数字; ipb_pass_hash=密钥 的格式粘贴。igneous 和 sk 可选。")
-        }
+        guard memberOk && member != "0" else { throw CatError("未识别有效账号，请检查 ipb_member_id。") }
+        guard hashOk else { throw CatError("未识别完整登录密钥，请检查 ipb_pass_hash。") }
+        guard passOk else { throw CatError("请检查 igneous 的格式。") }
+        guard skOk else { throw CatError("请检查 sk 的格式。") }
         return Session(member: member, hash: hash, pass: pass, accessKey: accessKey)
     }
 }

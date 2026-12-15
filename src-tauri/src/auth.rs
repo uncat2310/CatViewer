@@ -623,8 +623,63 @@ pub async fn refresh_ex_igneous(
     Ok((summary, probe))
 }
 
-/// Parses either a pasted raw Cookie header (`ipb_member_id=...; ipb_pass_hash=...; igneous=...`)
-/// or individual fields, validates, and probes ExHentai if igneous was omitted.
+/// Parse locally without touching saved credentials or starting a network request.
+pub fn parse_cookie_input(raw: &str) -> Result<SessionData, String> {
+    let mut session = SessionData::default();
+    for part in raw.split([';', '；', '\n', '\r']) {
+        let part = part.trim().trim_start_matches('\u{feff}');
+        let field = match part.split_once([':', '：']) {
+            Some((name, rest)) if name.trim().eq_ignore_ascii_case("cookie") => rest,
+            _ => part,
+        };
+        let Some((key, value)) = field.split_once(['=', ':', '：']) else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let dest = match key.as_str() {
+            "ipb_member_id" => &mut session.ipb_member_id,
+            "ipb_pass_hash" => &mut session.ipb_pass_hash,
+            "igneous" => &mut session.igneous,
+            "sk" => &mut session.sk,
+            _ => continue,
+        };
+        let value = value.trim();
+        let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+        if value.is_empty() {
+            continue;
+        }
+        if !dest.is_empty() && dest != value {
+            return Err(format!("{key} 有多个不同的值，请只粘贴同一次登录的 Cookie。"));
+        }
+        value.clone_into(dest);
+    }
+    validate_cookie_input(session)
+}
+
+fn validate_cookie_input(mut session: SessionData) -> Result<SessionData, String> {
+    let valid = |v: &str| {
+        v.len() <= 256
+            && v.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-%.+".contains(&c))
+    };
+    let id = &session.ipb_member_id;
+    if id.is_empty() || id == "0" || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("未识别有效账号，请检查 ipb_member_id。".into());
+    }
+    if session.ipb_pass_hash.len() < 8 || !valid(&session.ipb_pass_hash) {
+        return Err("未识别完整登录密钥，请检查 ipb_pass_hash。".into());
+    }
+    if !valid(&session.sk) {
+        return Err("请检查 sk 的格式。".into());
+    }
+    if !valid(&session.igneous) {
+        return Err("请检查 igneous 的格式。".into());
+    }
+    if session.igneous.eq_ignore_ascii_case("mystery") || session.igneous.eq_ignore_ascii_case("expired") {
+        session.igneous.clear();
+    }
+    Ok(session)
+}
+
 pub async fn import_cookies(
     config: &Arc<ConfigStore>,
     network: &Arc<Network>,
@@ -633,61 +688,17 @@ pub async fn import_cookies(
     pass_hash: Option<String>,
     igneous: Option<String>,
 ) -> Result<SessionSummary, String> {
-    let mut id = member_id.unwrap_or_default().trim().trim_matches('"').to_string();
-    let mut hash = pass_hash.unwrap_or_default().trim().trim_matches('"').to_string();
-    let mut ig = igneous.unwrap_or_default().trim().trim_matches('"').to_string();
-    let mut sk = String::new();
-
-    if let Some(raw) = raw_cookie.filter(|s| !s.trim().is_empty()) {
-        for part in raw.split([';', '；', '\n', '\r']) {
-            let trimmed = part.trim();
-            let field = match trimmed.get(..7) {
-                Some(prefix) if prefix.eq_ignore_ascii_case("cookie:") => trimmed[7..].trim(),
-                _ => trimmed,
-            };
-            let Some((k, v)) = field.split_once(['=', ':', '：']) else {
-                continue;
-            };
-            let k = k.trim().to_ascii_lowercase();
-            let v = v.trim().trim_matches('"').to_string();
-            match k.as_str() {
-                "ipb_member_id" => id = v,
-                "ipb_pass_hash" => hash = v,
-                "igneous" => ig = v,
-                "sk" => sk = v,
-                _ => {}
-            }
-        }
-    }
-
-    let valid = |v: &str| {
-        !v.is_empty()
-            && v.len() <= 256
-            && v.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-%.+".contains(&c))
-    };
-
-    if id == "0" || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) || !valid(&id) || !valid(&hash) {
-        return Err("请提供有效的 ipb_member_id 和 ipb_pass_hash。".into());
-    }
-    if !sk.is_empty() && !valid(&sk) {
-        return Err("sk 格式无效。".into());
-    }
-    if !ig.is_empty() && !valid(&ig) {
-        return Err("igneous 格式无效。".into());
-    }
-
-    let mut session = SessionData {
-        ipb_member_id: id,
-        ipb_pass_hash: hash,
-        igneous: if ig.eq_ignore_ascii_case("mystery") {
-            String::new()
-        } else {
-            ig
-        },
-        sk,
-        ex_status: String::new(),
-        ex_message: String::new(),
+    // Never mix a paste with stale values from the manual form.
+    let mut session = if let Some(raw) = raw_cookie.filter(|s| !s.trim().is_empty()) {
+        parse_cookie_input(&raw)?
+    } else {
+        let field = |value: Option<String>| value.unwrap_or_default().trim().trim_matches('"').to_owned();
+        validate_cookie_input(SessionData {
+            ipb_member_id: field(member_id),
+            ipb_pass_hash: field(pass_hash),
+            igneous: field(igneous),
+            ..SessionData::default()
+        })?
     };
 
     if session.has_valid_igneous() {

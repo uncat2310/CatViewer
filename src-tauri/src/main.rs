@@ -608,6 +608,19 @@ async fn refresh_igneous(
 }
 
 #[tauri::command]
+fn preview_cookie_input(raw: String) -> Result<String, String> {
+    let session = auth::parse_cookie_input(&raw)?;
+    let mut labels = vec!["已识别账号和登录密钥"];
+    if session.has_valid_igneous() {
+        labels.push("里站权限");
+    }
+    if !session.sk.is_empty() {
+        labels.push("站点设置");
+    }
+    Ok(labels.join(" · "))
+}
+
+#[tauri::command]
 async fn import_cookies(
     state: State<'_, AppState>,
     raw_cookie: Option<String>,
@@ -1366,7 +1379,19 @@ fn main() {
                 }
                 let win_clone = main_win.clone();
                 let handle_clone = app_handle.clone();
+                let closing = std::sync::atomic::AtomicBool::new(false);
                 main_win.on_window_event(move |event| {
+                    // WebView2 can suspend a minimized page before it handles the
+                    // close event. Allow the normal progress/settings flush first.
+                    if matches!(event, WindowEvent::CloseRequested { .. })
+                        && !closing.swap(true, std::sync::atomic::Ordering::Relaxed)
+                    {
+                        let app = handle_clone.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(5));
+                            app.exit(0);
+                        });
+                    }
                     if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event
                         && let Some(path) = paths.first()
                     {
@@ -1419,6 +1444,7 @@ fn main() {
             stop_browser_sync,
             open_login,
             refresh_igneous,
+            preview_cookie_input,
             import_cookies,
             logout,
             get_settings,

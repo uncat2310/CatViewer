@@ -33,13 +33,61 @@ function ready(node: HTMLElement) {
   return Array.from(node.querySelectorAll('img')).every(i => i.complete && i.naturalWidth > 0);
 }
 
+// Work in the peeling direction. Playing the same geometry backwards lays the
+// sheet down again. Distances refer to the paper, never the window margins.
+export function turnLayout(sheet: number, under: number, t: number) {
+  const span = sheet + (under - sheet) * t;
+  const travel = (sheet + under) / 2;
+  return {
+    span, travel,
+    slideOut: -travel * t,
+    slideIn: travel * (1 - t),
+    // Only move the covered page if its right edge would fall short of the seam.
+    coverIn: Math.max(0, (span - under) / 2),
+    foldX: (sheet - span) / 2,
+  };
+}
+
+// Reflect the turned part across x = intercept + slope * y. A reflection
+// fixes every point on the crease and preserves all distances on the paper.
+export function crease(width: number, height: number, t: number, tilt: number) {
+  const depth = width * Math.min(t, 1 - t);
+  const slope = Math.sign(tilt) * Math.min(Math.abs(tilt), 1.9 * depth / height);
+  const top = width * (1 - t) - slope * height / 2;
+  const bottom = top + slope * height;
+  const k = 2 / (1 + slope * slope);
+  return { top, bottom, slope, matrix: [1 - k, k * slope, k * slope, k - 1, k * top, -k * slope * top] };
+}
+
+function paperBack(sheet: HTMLElement, width: number, height: number) {
+  const back = document.createElement('div');
+  back.className = 'turn-back';
+  back.setAttribute('aria-hidden', 'true');
+  const ink = document.createElement('canvas');
+  // One small impression of the decoded pages. Don't copy pixels on each move.
+  const scale = Math.min(1, 1024 / Math.max(width, height));
+  ink.width = Math.ceil(width * scale);
+  ink.height = Math.ceil(height * scale);
+  const ctx = ink.getContext('2d');
+  if (ctx) {
+    ctx.scale(scale, scale);
+    const rect = sheet.getBoundingClientRect();
+    for (const img of sheet.querySelectorAll('img')) {
+      const box = img.getBoundingClientRect();
+      ctx.drawImage(img, box.left - rect.left, box.top - rect.top, box.width, box.height);
+    }
+    back.append(ink);
+  }
+  back.style.width = width + 'px';
+  back.style.height = height + 'px';
+  return back;
+}
+
 function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, direction: number,
                      effect: AppSettings['page_turn'], interactive: boolean, done: () => void) {
-  const width = Math.max(1, old.offsetWidth, Array.from(next.querySelectorAll('img'))
-    .reduce((sum, img) => sum + parseFloat(img.style.width) + 4, -4));
-  const top = old.getBoundingClientRect().top - stage.getBoundingClientRect().top;
+  const stageBox = stage.getBoundingClientRect();
+  const top = old.getBoundingClientRect().top - stageBox.top;
   const scrollTop = stage.scrollTop;
-  stage.style.setProperty('--turn-width', width + 'px');
   stage.classList.add('turning');
   old.className = 'reader-outgoing';
   old.inert = true;
@@ -50,31 +98,22 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
   const forward = direction > 0;
   const moving = forward ? old : next;
   const still = forward ? next : old;
-  moving.style.zIndex = '1';
-  const duration = effect === 'curl' ? 235 : 170;
-  const timing: KeyframeAnimationOptions = {
-    duration,
-    easing: interactive ? 'linear' : 'cubic-bezier(.23,.6,.32,1)',
-    direction: forward ? 'normal' : 'reverse',
-    fill: 'both',
-  };
-  const shift = (x: number) => ({ transform: 'translate3d(' + x + '%,0,0)' });
-  const animations: Animation[] = [];
-  if (effect === 'curl') {
-    moving.classList.add('turn-fold');
-    animations.push(moving.animate([
-      { transform: 'perspective(2400px) rotateY(0deg) scaleX(1)' },
-      { transform: 'perspective(2400px) rotateY(42deg) scaleX(.83)', offset: .45 },
-      { transform: 'perspective(2400px) rotateY(90deg) scaleX(.45)' },
-    ], timing));
-    animations.push(moving.animate([{ opacity: 0 }, { opacity: 1, offset: .4 }, { opacity: .75 }],
-      { ...timing, pseudoElement: '::after' }));
-  } else {
-    if (effect === 'cover') moving.classList.add('turn-cover');
-    animations.push(moving.animate([shift(0), shift(-100)], timing));
-    if (effect === 'slide') animations.push(still.animate([shift(100), shift(0)], timing));
+  const sheet = moving.getBoundingClientRect();
+  const under = still.getBoundingClientRect();
+  const width = Math.max(1, (sheet.width + under.width) / 2);
+  const back = effect === 'curl' ? paperBack(moving, sheet.width, sheet.height) : null;
+  const shade = back ? document.createElement('div') : null;
+  if (back && shade) {
+    back.style.left = (sheet.left - stageBox.left) + 'px';
+    back.style.top = (sheet.top - stageBox.top) + 'px';
+    shade.className = 'turn-shade';
+    shade.style.height = sheet.height + 'px';
+    stage.append(back, shade);
   }
-
+  if (effect === 'cover') moving.classList.add('turn-cover');
+  moving.style.zIndex = '1';
+  const shift = (x: number) => 'translate3d(' + x + 'px,0,0)';
+  let tilt = -.12;
   let accepted = !interactive;
   let finished = false;
   let frame = 0;
@@ -83,15 +122,14 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
     if (finished) return;
     finished = true;
     cancelAnimationFrame(frame);
-    for (const animation of animations) {
-      animation.onfinish = null;
-      animation.cancel();
-    }
+    back?.remove();
+    shade?.remove();
     (accepted ? old : next).remove();
-    moving.classList.remove('turn-cover', 'turn-fold');
-    moving.style.zIndex = '';
+    const kept = accepted ? next : old;
+    kept.classList.remove('turn-cover');
+    kept.style.zIndex = kept.style.clipPath = kept.style.transform = '';
     stage.classList.remove('turning');
-    stage.style.removeProperty('--turn-width');
+    stage.style.clipPath = '';
     if (!accepted) {
       old.className = 'reader-spread';
       old.inert = false;
@@ -100,9 +138,42 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
     }
     done();
   }
-  function seek(value: number) {
+  function seek(value: number, startY?: number, dy = 0) {
     progress = Math.min(1, Math.max(0, value));
-    for (const animation of animations) animation.currentTime = progress * duration;
+    const t = forward ? progress : 1 - progress;
+    const layout = turnLayout(sheet.width, under.width, t);
+    stage.style.clipPath = 'inset(0 ' + Math.max(0, (stageBox.width - layout.span) / 2) + 'px)';
+    still.style.transform = shift(effect === 'slide' ? layout.slideIn : layout.coverIn);
+    if (effect === 'slide') {
+      moving.style.transform = shift(layout.slideOut);
+      return;
+    }
+    let edge = sheet.right + layout.slideOut;
+    let slope = 0;
+    if (back && shade) {
+      if (startY !== undefined) {
+        const grip = Math.min(1, Math.max(0, (startY - sheet.top) / sheet.height));
+        tilt = Math.min(.35, Math.max(-.35, (.5 - grip) * .42 + dy / Math.max(160, width * .55)));
+      }
+      const fold = crease(sheet.width, sheet.height, t, tilt);
+      const line = fold.top + 'px 0, ' + fold.bottom + 'px 100%';
+      moving.style.transform = shift(layout.foldX);
+      moving.style.clipPath = 'polygon(0 0,' + line + ',0 100%)';
+      back.style.clipPath = 'polygon(100% 0,' + line + ',100% 100%)';
+      const matrix = fold.matrix;
+      matrix[4] += layout.foldX;
+      back.style.transform = 'matrix(' + matrix.join(',') + ')';
+      slope = fold.slope;
+      edge = sheet.left + layout.foldX + fold.top;
+      shade.style.transform = 'translate3d(' + (edge - stageBox.left) + 'px,' +
+        (sheet.top - stageBox.top) + 'px,0) skewX(' + Math.atan(slope) + 'rad) translateX(-50%)';
+      shade.style.opacity = String(Math.min(1, Math.min(t, 1 - t) * 12));
+    } else {
+      moving.style.transform = shift(layout.slideOut);
+    }
+    // Mask the covered side as well, so a taller page can't peek out above the old one.
+    const x = edge - under.left - layout.coverIn + slope * (under.top - sheet.top) - 1;
+    still.style.clipPath = 'polygon(' + x + 'px 0,100% 0,100% 100%,' + (x + slope * under.height) + 'px 100%)';
   }
   function settle(commit: boolean, velocity: number) {
     accepted = commit;
@@ -110,7 +181,7 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
     const distance = (commit ? 1 : 0) - start;
     if (Math.abs(distance) < .001 || reducedMotion()) return finish();
     // Match release velocity and decelerate to rest without overshooting either edge.
-    const base = commit ? (effect === 'curl' ? 310 : 245) : 175;
+    const base = !interactive ? (back ? 260 : 180) : commit ? (effect === 'curl' ? 310 : 245) : 175;
     const ms = Math.max(85, base * Math.abs(distance) / (1 + .12 * Math.abs(velocity)));
     const slope = Math.min(3, Math.max(0, velocity * ms / (1000 * distance)));
     const begin = performance.now();
@@ -122,12 +193,9 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
     }
     frame = requestAnimationFrame(tick);
   }
-  if (interactive) animations.forEach(animation => animation.pause());
-  else animations[0].onfinish = finish;
-  return {
-    next, width, finish, seek, settle,
-    hurry: () => interactive ? finish() : animations.forEach(animation => animation.updatePlaybackRate(2.5)),
-  };
+  seek(0);
+  if (!interactive) settle(true, 0);
+  return { next, width, finish, seek, settle, hurry: finish };
 }
 
 export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings, step: (n: number, spread?: HTMLElement) => void,
@@ -211,7 +279,7 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
 
   type Drag = {
     id: number; x: number; y: number; left: number; top: number;
-    pan: boolean; width: number; dx: number; time: number; velocity: number;
+    pan: boolean; width: number; dx: number; dy: number; time: number; velocity: number;
     direction: number; preview?: HTMLElement;
   };
   let drag: Drag | undefined;
@@ -249,7 +317,7 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
       layout(next);
       const active = startTurn(old, next, direction, true);
       d.width = active.width;
-      active.seek(Math.abs(d.dx) / d.width);
+      active.seek(Math.abs(d.dx) / d.width, d.y, d.dy);
     };
     if (ready(next)) show();
     else void Promise.allSettled(Array.from(next.querySelectorAll('img'), img => img.decode())).then(show);
@@ -262,7 +330,7 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
       || (settings().fit_mode === 'original' && !turn && stage.scrollWidth > stage.clientWidth + 1);
     drag = {
       id: e.pointerId, x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop,
-      pan, width: Math.max(1, current()?.offsetWidth || stage.clientWidth), dx: 0,
+      pan, width: Math.max(1, current()?.offsetWidth || stage.clientWidth), dx: 0, dy: 0,
       time: e.timeStamp, velocity: 0, direction: 0,
     };
   });
@@ -289,9 +357,10 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
       d.time = e.timeStamp;
     }
     d.dx = dx;
+    d.dy = dy;
     const direction = -Math.sign(dx);
     if (direction !== d.direction) previewDrag(d, direction);
-    else if (d.preview && turn?.next === d.preview) turn.seek(Math.abs(dx) / d.width);
+    else if (d.preview && turn?.next === d.preview) turn.seek(Math.abs(dx) / d.width, d.y, dy);
   });
   function endDrag(e?: PointerEvent) {
     const d = drag;
