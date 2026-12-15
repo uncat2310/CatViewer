@@ -212,16 +212,17 @@ final class TurnCanvas: NSView {
         to = end
         let travel = Double(abs(end - from))
         tapped = travel >= 0.999
-        // Leave the destination marked through SwiftUI's slot change. A drag
-        // past the edge must not start a second, programmatic transition.
-        if travel <= 0.001 {
-            duration = 0.016
-            start = CACurrentMediaTime()
-            return
-        }
+        // Keep the destination through SwiftUI's slot change, even for a completed drag.
         start = CACurrentMediaTime()
         let full = scene.style == .curl ? 0.40 : 0.25
-        duration = max(0.09, full * sqrt(travel) / (1 + min(0.9, Double(abs(velocity)) / 1800)))
+        duration =
+            travel <= 0.001 ? 0.016 : max(0.09, full * sqrt(travel) / (1 + min(0.9, Double(abs(velocity)) / 1800)))
+        // A hidden window or sleeping display may suspend CADisplayLink before the last tick.
+        // A newer drag clears duration or replaces start, and must not be reset by this one.
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.025) { [weak self, start] in
+            guard let self, self.duration > 0, self.start == start else { return }
+            self.reset()
+        }
     }
 
     @objc private func tick(_ timer: CADisplayLink) {

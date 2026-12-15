@@ -127,6 +127,108 @@ impl Library {
         Ok(result)
     }
 
+    pub fn apply_sync(
+        &self,
+        records: impl Iterator<Item = crate::history_sync::Record>,
+        before: &[Entry],
+        cutoff: u64,
+    ) -> Result<bool, String> {
+        let mut changed = false;
+        let baseline: HashMap<_, _> = before
+            .iter()
+            .map(|e| (e.gallery.url.as_str(), (e.page, e.visited)))
+            .collect();
+        {
+            let mut entries = self.entries.lock().map_err(|_| "书库暂不可用")?;
+            for r in records {
+                let old = entries.get(&r.url);
+                if old.map(|e| (e.page, e.visited)) != baseline.get(r.url.as_str()).copied() {
+                    continue;
+                }
+                if old.is_some_and(|e| e.page > 0 && !r.newer(e.visited, e.page)) {
+                    if r.page > 0
+                        && let Some(e) = entries.get_mut(&r.url)
+                    {
+                        if let Some(m) = r.meta {
+                            changed |= m.apply(&mut e.gallery);
+                        }
+                        if e.total == 0 && r.pages > 0 {
+                            e.total = r.pages;
+                            e.gallery.pages = r.pages;
+                            changed = true;
+                        }
+                    }
+                    continue;
+                }
+                if r.page == 0 {
+                    if let Some(entry) = entries.get_mut(&r.url).filter(|e| e.page > 0) {
+                        if entry.favorite {
+                            entry.page = 0;
+                        } else {
+                            entries.remove(&r.url);
+                        }
+                        changed = true;
+                    }
+                    continue;
+                }
+                let u = Url::parse(&r.url).map_err(|_| "画廊地址错误")?;
+                let (gid, token) =
+                    crate::gallery::parse_gallery_id_token(&u).ok_or("画廊地址错误")?;
+                let mut gallery = old.map(|e| e.gallery.clone()).unwrap_or_else(|| Gallery {
+                    url: r.url.clone(),
+                    gid,
+                    token: token.to_owned(),
+                    title: r.title,
+                    cover: None,
+                    category: String::new(),
+                    posted: String::new(),
+                    pages: r.pages,
+                    rating: 0.0,
+                    uploader: String::new(),
+                    language: String::new(),
+                    tags: vec![],
+                    highlights: vec![],
+                    list_tags: vec![],
+                });
+                if let Some(m) = r.meta {
+                    m.apply(&mut gallery);
+                }
+                if gallery.pages == 0 {
+                    gallery.pages = r.pages;
+                }
+                let favorite = old.is_some_and(|e| e.favorite);
+                changed = true;
+                entries.insert(
+                    r.url,
+                    Entry {
+                        favorite,
+                        page: r.page,
+                        total: gallery.pages,
+                        visited: r.at,
+                        gallery,
+                    },
+                );
+            }
+            if cutoff > 0 {
+                entries.retain(|url, entry| {
+                    if entry.page > 0
+                        && entry.visited <= cutoff
+                        && baseline.get(url.as_str()) == Some(&(entry.page, entry.visited))
+                    {
+                        entry.page = 0;
+                        changed = true;
+                        return entry.favorite;
+                    }
+                    true
+                });
+            }
+        }
+        if changed {
+            persist(&self.path, &self.io_lock, &self.entries)?;
+        }
+        Ok(changed)
+    }
+
     pub fn remove_history(&self, url: &str) -> Result<Option<Entry>, String> {
         let updated = {
             let mut entries = self.entries.lock().map_err(|_| "本地书架暂不可用")?;
@@ -300,7 +402,10 @@ impl DownloadManager {
                             {
                                 return Err((page, first_err));
                             }
-                            if gentle_pacing || first_err.contains("429") || first_err.contains("限流") {
+                            if gentle_pacing
+                                || first_err.contains("429")
+                                || first_err.contains("限流")
+                            {
                                 tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
                             }
                             if flag_c.load(Ordering::SeqCst) {
@@ -420,9 +525,10 @@ impl DownloadManager {
 
     pub fn pause(&self, app: &AppHandle, gid: u64) -> Result<(), String> {
         if let Ok(flags) = self.cancel_flags.lock()
-            && let Some(flag) = flags.get(&gid) {
-                flag.store(true, Ordering::SeqCst);
-            }
+            && let Some(flag) = flags.get(&gid)
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
         let completed = self
             .items
             .lock()
@@ -435,9 +541,10 @@ impl DownloadManager {
 
     pub async fn delete(&self, app: &AppHandle, gid: u64) -> Result<(), String> {
         if let Ok(mut flags) = self.cancel_flags.lock()
-            && let Some(flag) = flags.remove(&gid) {
-                flag.store(true, Ordering::SeqCst);
-            }
+            && let Some(flag) = flags.remove(&gid)
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
         {
             let mut items = self.items.lock().map_err(|_| "下载列表锁异常")?;
             items.remove(&gid);

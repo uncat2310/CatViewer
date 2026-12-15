@@ -140,7 +140,13 @@ class MainActivity : ComponentActivity() {
         route(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        readerModel.app.historySync.schedule()
+    }
+
     override fun onStop() {
+        readerModel.app.historySync.schedule(0)
         super.onStop()
         readerModel.app.library.flushNow()
     }
@@ -239,11 +245,6 @@ private fun ReaderRoot(activity: MainActivity, vm: ReaderViewModel) {
                 navigationBarStyle = if (dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                 else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
             )
-        }
-        LaunchedEffect(message) {
-            val text = message ?: return@LaunchedEffect
-            snackbars.showSnackbar(text)
-            if (vm.message.value == text) vm.message.value = null
         }
         BackHandler(
             enabled = reader != null || detail != null || login ||
@@ -638,9 +639,9 @@ private fun SectionIcon(
         }
     } else if (section == Section.Settings && hasUpdate) {
         BadgedBox(badge = {
-            Badge(containerColor = MaterialTheme.colorScheme.error, modifier = Modifier.size(7.dp))
+            Badge(containerColor = MaterialTheme.colorScheme.primary, modifier = Modifier.size(7.dp))
         }) {
-            Icon(vector, contentDescription = null, tint = resolvedTint, modifier = Modifier.size(21.dp))
+            Icon(vector, contentDescription = "有新版本", tint = resolvedTint, modifier = Modifier.size(21.dp))
         }
     } else {
         Icon(vector, contentDescription = null, tint = resolvedTint, modifier = Modifier.size(21.dp))

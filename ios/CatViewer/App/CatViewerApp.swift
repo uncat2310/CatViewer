@@ -55,8 +55,10 @@ struct CatViewerApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
+                        appState.syncHistory()
                         appState.downloadManager.resumeBackgroundInterrupted()
                     case .background:
+                        appState.syncHistory(0)
                         appState.flushPendingWrites()
                         appState.downloadManager.scheduleBackgroundContinuationIfNeeded()
                     case .inactive:

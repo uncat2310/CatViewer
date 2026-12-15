@@ -281,6 +281,51 @@ final class LibraryStore: @unchecked Sendable {
         return updated
     }
 
+    func applyHistory(_ records: HistoryTransport.Snapshot, before: [String: LibraryEntry]) -> [String: LibraryEntry]? {
+        let result: [String: LibraryEntry]? = lock.withLock {
+            var changed = false
+            let original = entries
+            if let cutoff = records["*"]?.at {
+                for (key, var entry) in before where entry.page > 0 && HistoryRecord.milliseconds(entry) <= cutoff {
+                    guard let current = original[key], entry == current else { continue }
+                    entry.page = 0
+                    entry.timestamp = 0
+                    putLocked(entry)
+                    changed = true
+                }
+            }
+            for record in records.values where record.url != "*" {
+                let base = Gallery(url: record.url, title: record.title, pages: record.pages)
+                let old = entries[base.key]
+                guard before[base.key]?.timestamp == original[base.key]?.timestamp,
+                      before[base.key]?.page == original[base.key]?.page else { continue }
+                if var old, old.page > 0, !record.newer(at: HistoryRecord.milliseconds(old), page: old.page) {
+                    guard record.page > 0, record.meta != nil else { continue }
+                    let enriched = record.gallery(filling: old.gallery)
+                    if enriched != old.gallery {
+                        old.gallery = enriched
+                        putLocked(old)
+                        changed = true
+                    }
+                    continue
+                }
+                if record.page == 0 {
+                    guard var item = old, item.page > 0 else { continue }
+                    item.page = 0
+                    putLocked(item)
+                    changed = true
+                    continue
+                }
+                putLocked(LibraryEntry(gallery: record.gallery(filling: old?.gallery), page: record.page,
+                                       timestamp: Double(record.at) / 1000, favorite: old?.favorite ?? false))
+                changed = true
+            }
+            return changed ? entries : nil
+        }
+        if result != nil { schedulePersist(immediate: true) }
+        return result
+    }
+
     func clearHistory() -> [String: LibraryEntry] {
         let next: [String: LibraryEntry] = lock.withLock {
             if !loadedFromDisk { historyClearedBeforeLoad = true }

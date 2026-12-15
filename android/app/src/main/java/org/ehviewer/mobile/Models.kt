@@ -138,7 +138,8 @@ data class Gallery(
     val id: String = fastGalleryHostAndId(url).second,
     val highlights: List<Int> = emptyList(),
     val tagKeys: List<String> = emptyList(),
-    val tagColors: Map<String, Int> = emptyMap()
+    val tagColors: Map<String, Int> = emptyMap(),
+    val historyUploader: String = ""
 ) {
     // The ranking feed is public, but the detail and all its actions belong to the selected site.
     fun forRanking(site: Site?): Gallery {
@@ -180,7 +181,7 @@ data class Gallery(
 
     fun toJson() = JSONObject().put("url", url).put("title", title).put("cover", cover)
         .put("category", category).put("pages", pages).put("language", language)
-        .put("rating", rating).put("posted", posted)
+        .put("rating", rating).put("posted", posted).put("historyUploader", historyUploader)
         .apply {
             if (tagKeys.isNotEmpty()) put("tagKeys", JSONArray(tagKeys))
             if (tagColors.isNotEmpty()) put("tagColors", JSONObject(tagColors))
@@ -192,6 +193,7 @@ data class Gallery(
             data.getString("url"), data.getString("title"), data.optString("cover"),
             data.optString("category"), data.optInt("pages"), data.optString("language"),
             data.optString("rating"), data.optString("posted"),
+            historyUploader = data.optString("historyUploader"),
             highlights = data.optJSONArray("highlights")?.let { a -> List(minOf(a.length(), 4)) { a.optInt(it) } }.orEmpty(),
             tagKeys = data.optJSONArray("tagKeys")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty(),
             tagColors = data.optJSONObject("tagColors")?.let { obj ->

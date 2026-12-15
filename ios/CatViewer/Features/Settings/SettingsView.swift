@@ -29,41 +29,41 @@ struct SettingsView: View {
         List {
             // 1. Account & Image Quota
             Section("账号与站点") {
-                accountHeaderRow
-                TagSettingsLink()
-
-                if let err = appState.accountError, !err.isEmpty {
-                    Text(err)
-                        .font(.footnote)
-                        .foregroundStyle(CatTheme.destructive)
-                }
-
-                if !session.connected {
-                    let layout =
-                        dynamicTypeSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(spacing: 10))
-                        : AnyLayout(HStackLayout(spacing: 10))
-                    layout {
-                        Button {
-                            appState.showLoginSheet = true
-                        } label: {
-                            Text("网页登录")
-                                .frame(maxWidth: .infinity)
+                VStack(alignment: .leading, spacing: 12) {
+                    if session.connected {
+                        Button { showAccountSheet = true } label: { accountHeaderRow }
+                            .buttonStyle(.plain)
+                            .disabled(appState.accountBusy)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 20) {
+                                accountHeaderRow.fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: 0)
+                                loginActions.fixedSize(horizontal: true, vertical: false)
+                            }
+                            VStack(alignment: .leading, spacing: 14) {
+                                accountHeaderRow
+                                loginActions
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-
-                        Button {
-                            cookieInput = ""
-                            showCookieSheet = true
-                        } label: {
-                            Text("导入 Cookie")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
                     }
-                    .controlSize(.large)
-                    .disabled(appState.accountBusy)
-                    .padding(.vertical, 4)
+                    if let err = appState.accountError, !err.isEmpty {
+                        Text(err)
+                            .font(.footnote)
+                            .foregroundStyle(CatTheme.destructive)
+                    }
+                }
+                .padding(.vertical, 6)
+                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                TagSettingsLink()
+                NavigationLink {
+                    HistorySyncForm(sync: appState.historySync, store: appState.libraryStore, update: appState.updateHistory)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("阅读记录同步")
+                        Text(appState.historySync.message)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
 
                 quotaRow
@@ -135,6 +135,7 @@ struct SettingsView: View {
                             Text("自定义代理")
                                 .foregroundStyle(CatTheme.inkPrimary)
                             Text(prefs.proxy.isEmpty ? "当前跟随系统网络 / VPN" : prefs.proxy)
+                                .lineLimit(2).truncationMode(.middle)
                                 .font(.caption)
                                 .foregroundStyle(CatTheme.inkSecondary)
                         }
@@ -183,6 +184,7 @@ struct SettingsView: View {
                     }
                 }
                 .padding(.vertical, 2)
+                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
 
                 Button("恢复推荐默认设置", role: .destructive) {
                     showRestoreAlert = true
@@ -190,6 +192,9 @@ struct SettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .environment(\.defaultMinListRowHeight, 48)
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
         .scrollContentBackground(.hidden)
         .background(CatTheme.canvas)
         .navigationTitle("设置")
@@ -263,45 +268,63 @@ struct SettingsView: View {
 
     // MARK: - Subviews
 
-    private var accountHeaderRow: some View {
-        Button {
-            if session.connected && !appState.accountBusy {
-                showAccountSheet = true
+    private var loginActions: some View {
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Button {
+                appState.showLoginSheet = true
+            } label: {
+                Text("网页登录")
+                    .frame(maxWidth: .infinity)
             }
-        } label: {
-            HStack(spacing: 12) {
-                ZStack(alignment: .bottomTrailing) {
-                    BrandCatAvatar(size: 46, cornerRadius: 12)
-                    if session.connected {
-                        Circle()
-                            .fill(session.privateReady ? CatTheme.success : CatTheme.warning)
-                            .frame(width: 12, height: 12)
-                            .overlay(Circle().strokeBorder(CatTheme.surface, lineWidth: 2))
-                    }
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(session.connected ? "已登录" : "未登录账号")
-                        .font(.headline)
-                        .monospacedDigit()
-                        .foregroundStyle(CatTheme.inkPrimary)
-                    Text(accountSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(session.connected && !session.privateReady && !appState.accountBusy ? CatTheme.warning : CatTheme.inkSecondary)
-                }
-                Spacer()
-                if appState.accountBusy {
-                    ProgressView()
-                } else if session.connected {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(CatTheme.inkSecondary)
-                }
+            .buttonStyle(.borderedProminent)
+
+            Button {
+                cookieInput = ""
+                showCookieSheet = true
+            } label: {
+                Text("导入 Cookie")
+                    .frame(maxWidth: .infinity)
             }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            .buttonStyle(.bordered)
         }
-        .buttonStyle(.plain)
-        .disabled(!session.connected || appState.accountBusy)
+        .controlSize(.large)
+        .disabled(appState.accountBusy)
+    }
+
+    private var accountHeaderRow: some View {
+        HStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                BrandCatAvatar(size: 46, cornerRadius: 12)
+                if session.connected {
+                    Circle()
+                        .fill(session.privateReady ? CatTheme.success : CatTheme.warning)
+                        .frame(width: 12, height: 12)
+                        .overlay(Circle().strokeBorder(CatTheme.surface, lineWidth: 2))
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(session.connected ? "已登录" : "未登录账号")
+                    .font(.headline)
+                    .monospacedDigit()
+                    .foregroundStyle(CatTheme.inkPrimary)
+                Text(accountSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(session.connected && !session.privateReady && !appState.accountBusy ? CatTheme.warning : CatTheme.inkSecondary)
+            }
+            Spacer()
+            if appState.accountBusy {
+                ProgressView()
+            } else if session.connected {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CatTheme.inkSecondary)
+            }
+        }
+        .contentShape(Rectangle())
     }
 
     private var accountSubtitle: String {
@@ -403,12 +426,18 @@ struct SettingsView: View {
         }
     }
 
+    private var statusLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+    }
+
     private var cacheMeterRow: some View {
         let bytes = appState.cacheBytes
         let ceiling = Double(max(1, prefs.cacheMb)) * 1024.0 * 1024.0
         let ratio = min(1.0, max(0.0, Double(bytes ?? 0) / ceiling))
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            statusLayout {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("已占用缓存")
                         .font(.body)
@@ -417,7 +446,7 @@ struct SettingsView: View {
                         .monospacedDigit()
                         .foregroundStyle(CatTheme.inkSecondary)
                 }
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Button("清理缓存") {
                     showClearCacheAlert = true
                 }
@@ -434,9 +463,9 @@ struct SettingsView: View {
         let state = appState.updateState
         let info = state.value
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            statusLayout {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
+                    statusLayout {
                         Text("当前版本 v\(AppUpdater.currentVersion)")
                             .font(.body)
                             .monospacedDigit()
@@ -463,7 +492,7 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(state.error != nil ? CatTheme.destructive : CatTheme.inkSecondary)
                 }
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Button(state.busy ? "检查中" : "检查更新") {
                     Task { await appState.checkUpdates(manual: true) }
                 }
@@ -474,7 +503,7 @@ struct SettingsView: View {
 
             if let info, info.hasUpdate {
                 if !info.releaseNotes.isEmpty {
-                    Text(String(info.releaseNotes.prefix(360)))
+                    Text(verbatim: info.releaseNotes)
                         .font(.caption)
                         .foregroundStyle(CatTheme.inkSecondary)
                 }

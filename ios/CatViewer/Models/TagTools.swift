@@ -432,10 +432,138 @@ struct TagSettingsLink: View {
 }
 
 extension FavoriteFolder {
+    private var isDefault: Bool {
+        let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty || name == "Favorites \(slot)" || name == "收藏夹 \(slot + 1)"
+    }
+
+    static func namedFirst(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.isDefault != rhs.isDefault { return !lhs.isDefault }
+        return lhs.slot < rhs.slot
+    }
+
     var displayName: String {
-        label.isEmpty || label == "Favorites \(slot)" ? "收藏夹 \(slot + 1)" : label
+        isDefault ? "收藏夹 \(slot + 1)" : label
     }
 }
+
+#if os(iOS)
+// Keep the filter independent from the gallery's vertical scroll and pull-to-refresh.
+// The viewport holds an integral number of slots, including after rotating or resizing.
+struct FolderStripLayout {
+    let width: CGFloat
+    let count: Int
+    let visible: Int
+    let gap: CGFloat = 8
+    var stride: CGFloat { (width + gap) / CGFloat(visible) }
+    var slotWidth: CGFloat { stride - gap }
+    var maximum: Int { count - visible }
+
+    init(width: CGFloat, count: Int, minimum: CGFloat) {
+        self.width = width
+        self.count = count
+        visible = min(count, max(1, Int((width + 8) / (minimum + 8))))
+    }
+
+    func origin(near x: CGFloat, revealing selection: Int? = nil) -> Int {
+        var index = min(max(0, Int((x / stride).rounded())), maximum)
+        if let selection {
+            index = min(index, selection)
+            index = max(index, selection - visible + 1)
+        }
+        return min(max(0, index), maximum)
+    }
+}
+
+final class FolderStripScrollView: UIScrollView, UIScrollViewDelegate {
+    var chips: [UIView & UIContentView] = []
+    var minimum: CGFloat = 100
+    var selection: Int? { didSet { if oldValue != selection { reveal = true } } }
+    private var reveal = true
+    private var slots: FolderStripLayout?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, !chips.isEmpty else { return }
+        let layout = FolderStripLayout(width: bounds.width, count: chips.count, minimum: minimum)
+        let resized = slots?.width != bounds.width || slots?.visible != layout.visible
+        let first = slots?.origin(near: contentOffset.x) ?? 0
+        slots = layout
+        let size = CGSize(width: max(bounds.width, CGFloat(layout.maximum) * layout.stride + bounds.width),
+                          height: bounds.height)
+        if contentSize != size { contentSize = size }
+        for (index, chip) in chips.enumerated() {
+            chip.frame = CGRect(x: CGFloat(index) * layout.stride, y: 0, width: layout.slotWidth, height: bounds.height)
+        }
+        if resized || reveal {
+            let x = reveal && selection == nil ? 0 : CGFloat(first) * layout.stride
+            reveal = false
+            let start = layout.origin(near: x, revealing: selection)
+            let animate = !resized && !isTracking && !UIAccessibility.isReduceMotionEnabled
+            setContentOffset(CGPoint(x: CGFloat(start) * layout.stride, y: 0), animated: animate)
+        }
+    }
+
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                   targetContentOffset target: UnsafeMutablePointer<CGPoint>) {
+        guard let slots else { return }
+        target.pointee = CGPoint(x: CGFloat(slots.origin(near: target.pointee.x)) * slots.stride, y: 0)
+    }
+}
+
+private struct FolderStrip<Chip: View>: UIViewRepresentable {
+    let selection: Int?
+    let chip: (Int) -> Chip
+    @ScaledMetric(relativeTo: .callout) private var minimum: CGFloat = 100
+
+    func makeUIView(context: Context) -> FolderStripScrollView {
+        let view = FolderStripScrollView()
+        view.delegate = view
+        view.bounces = false
+        view.isDirectionalLockEnabled = true
+        view.decelerationRate = .fast
+        view.scrollsToTop = false
+        view.showsHorizontalScrollIndicator = false
+        view.showsVerticalScrollIndicator = false
+        view.contentInsetAdjustmentBehavior = .never
+        return view
+    }
+
+    func updateUIView(_ view: FolderStripScrollView, context: Context) {
+        for index in 0..<10 {
+            let config = UIHostingConfiguration { chip(index) }.margins(.all, 0)
+            if view.chips.indices.contains(index) {
+                view.chips[index].configuration = config
+            } else {
+                let cell = config.makeContentView()
+                view.chips.append(cell)
+                view.addSubview(cell)
+            }
+        }
+        view.minimum = minimum
+        view.selection = selection
+        view.setNeedsLayout()
+    }
+}
+#endif
+
+#if os(macOS)
+struct DesktopFolders {
+    let visible: [Int]
+    let overflow: [Int]
+
+    init(width: CGFloat, selected: Int?) {
+        let count = min(10, max(0, Int((width + 8) / 112)))
+        let capacity = count == 10 ? count : max(0, Int((width - 32) / 112))
+        var shown = Array(0..<capacity)
+        if let selected, !shown.isEmpty, !shown.contains(selected) {
+            shown[shown.count - 1] = selected
+        }
+        visible = shown
+        overflow = (0..<10).filter { !shown.contains($0) }
+    }
+}
+#endif
 
 struct CloudFoldersBar: View {
     let folders: [FavoriteFolder]
@@ -445,11 +573,21 @@ struct CloudFoldersBar: View {
     let session: Session
     let refresh: () -> Void
     @State private var remembered: [Int: String] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editing: FavoriteFolder?
+    #if os(iOS)
+    @ScaledMetric(relativeTo: .callout) private var stripHeight: CGFloat = 46
+    #endif
 
     private func label(_ slot: Int) -> String {
         let raw = remembered[slot] ?? folders.first { $0.slot == slot }?.label
         return FavoriteFolder(slot: slot, label: raw ?? "").displayName
+    }
+
+    private func renameActions(_ order: [Int]) -> some View {
+        ForEach(order, id: \.self) { slot in
+            Button(label(slot)) { editing = FavoriteFolder(slot: slot, label: label(slot)) }
+        }
     }
 
     private func chip(_ slot: Int?) -> some View {
@@ -468,15 +606,17 @@ struct CloudFoldersBar: View {
             }
             .font(.callout.weight(active ? .semibold : .regular))
             #if os(macOS)
+            .frame(width: slot == nil ? nil : 78)
             .padding(.horizontal, 4)
             #endif
             #if os(iOS)
-            .frame(minHeight: 30)
+            .frame(maxWidth: slot == nil ? nil : .infinity, minHeight: 30)
             #endif
             .contentShape(Rectangle())
         }
         .buttonStyle(.bordered).buttonBorderShape(.capsule)
         .tint(active ? Color.accentColor : .secondary)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: active)
         .accessibilityAddTraits(active ? .isSelected : [])
         .contextMenu {
             if let slot { Button("重命名…") { editing = FavoriteFolder(slot: slot, label: label(slot)) } }
@@ -484,37 +624,74 @@ struct CloudFoldersBar: View {
     }
 
     var body: some View {
+        let order = (0..<10).map { FavoriteFolder(slot: $0, label: label($0)) }
+            .sorted(by: FavoriteFolder.namedFirst).map(\.slot)
+        let position = selected.flatMap { order.firstIndex(of: $0) }
         HStack(spacing: 8) {
+            #if os(iOS)
+            chip(nil).fixedSize()
+            FolderStrip(selection: position) { index in chip(order[index]) }
+                .frame(maxWidth: .infinity)
+                .frame(height: max(46, stripHeight))
+            #else
             chip(nil)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(0..<10, id: \.self) { slot in chip(slot).id(slot) }
-                    }.padding(.vertical, 4)
+            GeometryReader { bounds in
+                let layout = DesktopFolders(width: bounds.size.width, selected: position)
+                HStack(spacing: 8) {
+                    ForEach(layout.visible.map { order[$0] }, id: \.self) { slot in
+                        chip(slot).frame(width: 104).help(label(slot))
+                    }
+                    if !layout.overflow.isEmpty {
+                        Menu {
+                            ForEach(layout.overflow.map { order[$0] }, id: \.self) { slot in
+                                Button { select(slot) } label: {
+                                    if selected == slot { Label(label(slot), systemImage: "checkmark") }
+                                    else { Text(label(slot)) }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right.2").frame(width: 28, height: 24)
+                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                        .frame(width: 32).help("更多收藏夹").accessibilityLabel("更多收藏夹")
+                    }
                 }
-                .onChange(of: selected, initial: true) { _, value in
-                    if let value { proxy.scrollTo(value) } else { proxy.scrollTo(0, anchor: .leading) }
-                }
+                .frame(height: bounds.size.height)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selected)
             }
+            .frame(minWidth: 32, maxWidth: .infinity, minHeight: 26, maxHeight: 26)
+            #endif
+            #if os(iOS)
             Menu {
-                ForEach(0..<10, id: \.self) { slot in
+                ForEach(order, id: \.self) { slot in
                     Button { select(slot) } label: {
                         if selected == slot { Label(label(slot), systemImage: "checkmark") }
                         else { Text(label(slot)) }
                     }
                 }
                 Divider()
-                Button("重命名收藏夹…") {
-                    let slot = selected ?? 0
-                    editing = FavoriteFolder(slot: slot, label: label(slot))
-                }
-            } label: { Label("管理收藏夹", systemImage: "folder").labelStyle(.iconOnly) }
+                Menu { renameActions(order) } label: { Label("重命名收藏夹", systemImage: "pencil") }
+            } label: {
+                Label("管理收藏夹", systemImage: "folder").labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .fixedSize()
+            #else
+            Menu {
+                renameActions(order)
+            } label: {
+                Label("重命名收藏夹", systemImage: "pencil").labelStyle(.iconOnly)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .frame(width: 26, height: 26)
+            .help("重命名收藏夹").accessibilityLabel("重命名收藏夹")
+            #endif
         }
         .onChange(of: folders, initial: true) { _, loaded in
             for folder in loaded { remembered[folder.slot] = folder.label }
         }
         .sheet(item: $editing) { folder in
-            CloudInputSheet(folder: folder, labels: (0..<10).map(label)) { slot, name in
+            CloudInputSheet(folder: folder) { slot, name in
                 try await repository.renameFolder(slot: slot, name: name, session: session)
                 remembered[slot] = name
                 refresh()
@@ -523,55 +700,185 @@ struct CloudFoldersBar: View {
     }
 }
 
+#if os(iOS)
+private extension View {
+    @ViewBuilder func cloudEditorSizing() -> some View {
+        if #available(iOS 18, *) {
+            presentationSizing(.fitted)
+        } else {
+            self
+        }
+    }
+}
+#endif
+
 struct CloudInputSheet: View {
     @Environment(\.dismiss) private var dismiss
     var folder: FavoriteFolder? = nil
-    var labels: [String] = []
     let submit: (Int, String) async throws -> Void
-    @State private var slot = 0
+    private var slot: Int { folder?.slot ?? 0 }
     @State private var text = ""
     @State private var busy = false
     @State private var failure: String?
     private var cleaned: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    @FocusState private var focused: Bool
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var editorHeight: CGFloat {
+        if typeSize.isAccessibilitySize { return folder == nil ? 470 : 350 }
+        return folder == nil ? 304 : 218
+    }
+    #endif
+
+    private var commentEditor: some View {
+        TextEditor(text: $text)
+            .font(.body)
+            .scrollContentBackground(.hidden)
+            .focused($focused)
+            .accessibilityLabel("评论内容")
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text("写下你的评论")
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 5)
+                        #if os(iOS)
+                        .padding(.top, 8)
+                        #endif
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+
+    private var canSubmit: Bool {
+        guard !busy, !cleaned.isEmpty else { return false }
+        guard let folder else { return true }
+        return cleaned.utf16.count <= 20 && cleaned != folder.label
+    }
+
+    private func send() {
+        guard canSubmit else { return }
+        busy = true
+        failure = nil
+        let input = cleaned
+        Task {
+            defer { busy = false }
+            do { try await submit(slot, input); dismiss() }
+            catch { failure = error.userMessage }
+        }
+    }
+
     var body: some View {
+        #if os(iOS)
+        NavigationStack {
+            Group {
+                if folder == nil {
+                    VStack(alignment: .leading, spacing: 10) {
+                        commentEditor
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(CatTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+                        Text("评论会以当前账号公开发表。")
+                            .font(.footnote).foregroundStyle(CatTheme.inkSecondary)
+                            .padding(.horizontal, 8)
+                        if let failure {
+                            Text(failure).font(.footnote).foregroundStyle(CatTheme.destructive)
+                                .lineLimit(3).padding(.horizontal, 8)
+                        }
+                    }
+                    .padding(16)
+                    .background(CatTheme.canvas)
+                } else {
+                    Form {
+                        Section {
+                            HStack(spacing: 12) {
+                                Image(systemName: "folder.fill")
+                                    .foregroundStyle(CatTheme.favoriteSlotColor(slot))
+                                    .accessibilityHidden(true)
+                                TextField("新名称", text: $text)
+                                    .focused($focused)
+                                    .submitLabel(.done)
+                                    .onSubmit(send)
+                                    .autocorrectionDisabled()
+                            }
+                        } footer: {
+                            if let failure {
+                                Text(failure).foregroundStyle(CatTheme.destructive)
+                            } else {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(cleaned.utf16.count > 20 ? "名称不能超过 20 个字符" : "保存后同步到站点")
+                                    Spacer()
+                                    Text("\(cleaned.utf16.count) / 20").monospacedDigit().fixedSize()
+                                }
+                                .foregroundStyle(cleaned.utf16.count > 20 ? CatTheme.destructive : CatTheme.inkSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .disabled(busy)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(folder == nil ? "发表评论" : "重命名收藏夹")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy { ProgressView() }
+                    else { Button(folder == nil ? "发表" : "保存", action: send).disabled(!canSubmit) }
+                }
+            }
+        }
+        .frame(idealWidth: 460, idealHeight: editorHeight)
+        .cloudEditorSizing()
+        .presentationDetents(folder == nil ? [.height(editorHeight), .large] : [.height(editorHeight)])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(busy)
+        .task {
+            if let folder { text = folder.label }
+            focused = true
+        }
+        .onChange(of: text) { failure = nil }
+        #else
         VStack(alignment: .leading, spacing: 14) {
             Text(folder == nil ? "发表评论" : "重命名收藏夹").font(.headline)
-            if folder != nil {
-                Picker("收藏夹", selection: $slot) {
-                    ForEach(labels.indices, id: \.self) { i in Text(labels[i]).tag(i) }
-                }.onChange(of: slot) { _, i in text = labels[i]; failure = nil }
-                TextField("新名称", text: $text)
-                Text("同步到站点 · \(text.utf16.count)/20").foregroundStyle(.secondary)
+            if let folder {
+                Label(folder.label, systemImage: "folder").lineLimit(2)
+                TextField("新名称", text: $text).focused($focused)
+                HStack {
+                    Text("保存后同步到站点")
+                    Spacer()
+                    Text("\(text.utf16.count)/20").monospacedDigit()
+                        .foregroundStyle(text.utf16.count > 20 ? Color.red : Color.secondary)
+                }.font(.caption).foregroundStyle(.secondary)
             } else {
-                TextField("写下你的评论", text: $text, axis: .vertical).lineLimit(4...9)
-                Text("评论会以当前账号公开发表。").foregroundStyle(.secondary)
+                commentEditor
+                    .padding(10).frame(height: 150)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(focused ? Color.accentColor : Color.secondary.opacity(0.5), lineWidth: focused ? 2 : 1)
+                    }
+                Text("评论会以当前账号公开发表。").font(.callout).foregroundStyle(.secondary)
             }
             if let failure { Text(failure).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
+                if busy { ProgressView().controlSize(.small) }
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(folder == nil ? "发表" : "保存") {
-                    guard !busy else { return }
-                    busy = true
-                    failure = nil
-                    Task {
-                        defer { busy = false }
-                        do { try await submit(slot, cleaned); dismiss() }
-                        catch { failure = error.userMessage }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(cleaned.isEmpty || (folder != nil && (cleaned.utf16.count > 20 || labels[slot] == cleaned)))
+                Button(folder == nil ? "发表" : "保存", action: send)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSubmit)
             }
         }
         .disabled(busy).interactiveDismissDisabled(busy)
-        .overlay { if busy { ProgressView() } }
         .textFieldStyle(.roundedBorder).padding(20)
-        #if os(macOS)
-        .frame(width: 420)
-        #else
-        .presentationDetents([.medium, .large])
+        .frame(width: folder == nil ? 460 : 420)
+        .onChange(of: text) { failure = nil }
+        .onAppear {
+            if let folder { text = folder.label }
+            focused = true
+        }
         #endif
-        .onAppear { if let folder { slot = folder.slot; text = folder.label } }
     }
 }

@@ -369,7 +369,7 @@ final class AccountTests: XCTestCase {
         }
     }
 
-    func testStandaloneLoginRestoresAndReplacesOnlyTheCurrentAccount() throws {
+    func testStandaloneLoginRestoresAndReplacesOnlyTheCurrentAccount() async throws {
         let service = "catviewer.unit.\(UUID().uuidString)"
         let keychain = KeychainSessionStore(service: service)
         defer { keychain.save(Session()) }

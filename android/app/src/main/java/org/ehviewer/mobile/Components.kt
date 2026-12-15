@@ -386,6 +386,7 @@ fun StatusPill(
 fun InsetGroup(
     modifier: Modifier = Modifier,
     title: String? = null,
+    titleInset: Dp = 8.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -394,7 +395,7 @@ fun InsetGroup(
                 title,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 8.dp).semantics { heading() }
+                modifier = Modifier.padding(horizontal = titleInset).semantics { heading() }
             )
         }
         Surface(
@@ -408,9 +409,9 @@ fun InsetGroup(
 }
 
 @Composable
-fun InsetDivider() {
+fun InsetDivider(endInset: Dp = 0.dp) {
     HorizontalDivider(
-        modifier = Modifier.padding(start = 16.dp),
+        modifier = Modifier.padding(start = 16.dp, end = endInset),
         thickness = 0.5.dp,
         color = LocalEhColors.current.hairline
     )
@@ -424,13 +425,14 @@ fun InsetRow(
     onClick: (() -> Unit)? = null,
     titleColor: Color = Color.Unspecified,
     rowModifier: Modifier = Modifier,
+    horizontalInset: Dp = 16.dp,
     trailing: (@Composable () -> Unit)? = null
 ) {
     val rowMod = rowModifier
         .fillMaxWidth()
         .heightIn(min = 50.dp)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-        .padding(horizontal = 16.dp, vertical = 10.dp)
+        .padding(horizontal = horizontalInset, vertical = 10.dp)
     Row(rowMod, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -696,10 +698,11 @@ fun ConfirmDialog(
 }
 
 @Composable
-fun SettingsSwitch(title: String, checked: Boolean, subtitle: String? = null, onChange: (Boolean) -> Unit) {
+fun SettingsSwitch(title: String, checked: Boolean, subtitle: String? = null, horizontalInset: Dp = 16.dp, onChange: (Boolean) -> Unit) {
     InsetRow(
         title = title,
         subtitle = subtitle,
+        horizontalInset = horizontalInset,
         rowModifier = Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange),
         trailing = { Switch(checked = checked, onCheckedChange = null) }
     )
@@ -709,7 +712,7 @@ fun SettingsSwitch(title: String, checked: Boolean, subtitle: String? = null, on
 fun ReaderToggleRows(prefs: Preferences, store: PreferencesStore) {
     if (prefs.mode != ReadingMode.Scroll) {
         SettingsSwitch("轻点左右边缘翻页", prefs.tapZoneFlip) { on -> store.update { it.copy(tapZoneFlip = on) } }
-        InsetDivider()
+        InsetDivider(endInset = 16.dp)
     }
     SettingsSwitch("音量键翻页", prefs.volumeKeyFlip) { on -> store.update { it.copy(volumeKeyFlip = on) } }
 }

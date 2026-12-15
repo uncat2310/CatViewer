@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsPane: Hashable {
-    case general, reading, account, network
+    case general, reading, account, network, historySync
 }
 
 struct MacSettings: View {
@@ -20,12 +20,20 @@ struct MacSettings: View {
                 .tabItem { Label("账号", systemImage: "person.crop.circle") }
                 .tag(SettingsPane.account)
             NetworkSettings(model: model, proxy: model.preferences.proxy)
-                .tabItem { Label("网络与缓存", systemImage: "network") }
+                .tabItem { Label("网络", systemImage: "network").help("网络与缓存") }
                 .tag(SettingsPane.network)
+            HistorySyncForm(sync: model.historySync, store: model.library, update: model.updateHistory)
+                .tabItem { Label("同步", systemImage: "arrow.triangle.2.circlepath") }
+                .tag(SettingsPane.historySync)
         }
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
     }
+}
+
+private enum SettingsMetrics {
+    static let rowInset: CGFloat = 14
+    static let pageInset: CGFloat = 20
 }
 
 struct SettingsContent<Content: View>: View {
@@ -37,7 +45,7 @@ struct SettingsContent<Content: View>: View {
         }
         .labeledContentStyle(SettingsRowStyle())
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, SettingsMetrics.pageInset)
         .padding(.vertical, 16)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -57,7 +65,7 @@ struct SettingsSection<Content: View>: View {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 4)
+                    .padding(.horizontal, SettingsMetrics.rowInset)
             }
             VStack(alignment: .leading, spacing: 0) {
                 content
@@ -84,14 +92,14 @@ struct SettingsRow<Content: View>: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, SettingsMetrics.rowInset)
             .padding(.vertical, 9)
     }
 }
 
 struct SettingsDivider: View {
     var body: some View {
-        Divider().padding(.leading, 14)
+        Divider().padding(.horizontal, SettingsMetrics.rowInset)
     }
 }
 
@@ -99,7 +107,7 @@ private struct SettingsRowStyle: LabeledContentStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: .center, spacing: 12) {
             configuration.label
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
             configuration.content
         }
     }
@@ -375,7 +383,7 @@ struct AccountSettings: View {
         SettingsContent {
             SettingsSection {
                 SettingsRow {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         ZStack(alignment: .bottomTrailing) {
                             Image(systemName: signedIn ? "person.crop.circle.fill" : "person.crop.circle")
                                 .font(.system(size: 30))
@@ -403,20 +411,24 @@ struct AccountSettings: View {
                                     .font(.caption)
                                     .foregroundStyle(privateReady ? Color.secondary : Color.orange)
                             } else {
-                                Text(account.loginExpired ? "请重新登录以继续访问云端内容。" : "登录后可查看云端收藏、关注与里站。")
+                                Text(account.loginExpired ? "请重新登录以继续访问云端内容。" : "登录后可访问云端收藏与里站")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 0)
                         HStack(spacing: 8) {
                             if signedIn {
                                 Button("切换账号…", action: showLogin)
                                     .disabled(account.saving || !model.ready)
                             } else {
-                                Button(account.loginExpired ? "重新登录" : "登录", action: showLogin)
+                                Button(account.loginExpired ? "重新登录" : "网页登录", action: showLogin)
                                     .buttonStyle(.borderedProminent)
                                     .disabled(account.saving || !model.ready)
+                                if !model.session.connected {
+                                    Button("导入 Cookie…", action: openCookieImport)
+                                        .disabled(account.saving || !model.ready)
+                                }
                             }
                             if model.session.connected {
                                 Button("退出登录…", role: .destructive) { confirm = true }
@@ -425,12 +437,14 @@ struct AccountSettings: View {
                         }
                     }
                 }
-                SettingsDivider()
-                SettingsRow { TagSettingsLink() }
-                if !signedIn {
+                if !signedIn
+                    && (account.restoreFailure != nil || account.offersPreviousLogin || model.session.connected)
+                {
                     SettingsDivider()
                     signedOutFooterRow
                 }
+                SettingsDivider()
+                SettingsRow { TagSettingsLink() }
             }
 
             if signedIn {
@@ -447,7 +461,7 @@ struct AccountSettings: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.horizontal, 4)
+                .padding(.horizontal, SettingsMetrics.rowInset)
             }
         }
         .task(id: visibleAccount) { await loadQuota() }
@@ -494,8 +508,10 @@ struct AccountSettings: View {
                         Button("重试恢复") { perform(nil) { await account.restore(retry: true) } }
                             .disabled(busy || account.saving || !model.ready)
                         Spacer(minLength: 0)
-                        Button("导入 Cookie…") { openCookieImport() }
-                            .disabled(account.saving || !model.ready)
+                        if model.session.connected {
+                            Button("导入 Cookie…", action: openCookieImport)
+                                .disabled(account.saving || !model.ready)
+                        }
                     }
                 }
             }
@@ -505,8 +521,10 @@ struct AccountSettings: View {
                     HStack(spacing: 8) {
                         Button("恢复旧版…") { perform("已恢复登录。") { try await account.restorePreviousLogin() } }
                             .disabled(busy || account.saving || !model.ready)
-                        Button("导入 Cookie…") { openCookieImport() }
-                            .disabled(account.saving || !model.ready)
+                        if model.session.connected {
+                            Button("导入 Cookie…", action: openCookieImport)
+                                .disabled(account.saving || !model.ready)
+                        }
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
@@ -591,9 +609,13 @@ struct AccountSettings: View {
                             if let quota {
                                 Text(
                                     quota.mode == "account" && quota.limit > 0
-                                        ? "剩余 \(max(0, quota.limit - quota.used).formatted())" : quota.summary
+                                        ? "剩余 \(max(0, quota.limit - quota.used).formatted())"
+                                        : quota.mode == "ip_unrestricted" ? "IP 配额不限" : quota.summary
                                 )
                                 .monospacedDigit()
+                                .multilineTextAlignment(.trailing)
+                                .foregroundStyle(.secondary)
+                                .help(quota.summary)
                             }
                             Button("刷新图片配额", systemImage: "arrow.clockwise") { quotaRetry += 1 }
                                 .labelStyle(.iconOnly)

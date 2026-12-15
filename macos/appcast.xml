@@ -5,15 +5,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>CatViewer for macOS</title>
     <sparkle:bundleIdentifier>org.ehviewer.macos</sparkle:bundleIdentifier>
     <item>
-      <title>CatViewer 3.1.7</title>
-      <sparkle:version>30109</sparkle:version>
-      <sparkle:shortVersionString>3.1.7</sparkle:shortVersionString>
+      <title>CatViewer 3.1.8</title>
+      <sparkle:version>30110</sparkle:version>
+      <sparkle:shortVersionString>3.1.8</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description>确认安装后，CatViewer 将自动下载更新、退出并重新启动。请先完成正在进行的操作。</description>
-      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.7/CatViewer-macOS-Universal.dmg" length="6627840" type="application/octet-stream" sparkle:edSignature="U3Hr/e88pyNG6ewPXakz9B2QfxlPtZMcnT3Y2ncBDFoOHFKpK/4s4cV8fLWaHgsRfeSkHdzTk57Bs+M/+APSCA=="></enclosure>
+      <description sparkle:format="markdown">- 新增 WebDAV 阅读记录同步，换设备也能接着看。
+- 优化收藏夹筛选、重命名和评论编辑界面。
+- 修复 Windows 滚动时收藏夹栏露出封面、菜单无法再次点击收起的问题。
+- 修复同步后封面、标签和评分缺失的问题。</description>
+      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.8/CatViewer-macOS-Universal.dmg" length="6932480" type="application/octet-stream" sparkle:edSignature="Jmu1HDIAw9CuTG3eMdIUebaRISoOgxf5R5phmLAc0ZvNWdJvmMdCY1ne/AWbptyNGQ4aL56N8jgK8mvZCpnGCA=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: JX66JNzQtwVqCaJn6xiukyTMbOR2vu4hWKI4TixBtBaKFo+v/tESyJFStEmLbu7McnRHHWWRl79t5vOTmunQCg==
-length: 1209
+edSignature: X57+/xRqjge6HfrAFCAtx30PV8VueFM8fUzLd3Bzz8Z4EVcbgGJuGLZfzvs5vsc++W+n87XbVkB9NIpU9+QcCA==
+length: 1403
 -->

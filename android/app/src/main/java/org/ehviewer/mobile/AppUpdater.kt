@@ -23,6 +23,21 @@ private const val RELEASES_PAGE_URL = "https://github.com/uncat2310/CatViewer/re
 private const val MAX_APK_BYTES = 120L * 1024 * 1024
 private const val MIN_APK_BYTES = 512L * 1024
 
+internal fun displayReleaseNotes(raw: String): String {
+    val lines = raw
+        .replace(Regex("""(?is)<details\b[^>]*>\s*<summary>[^<]*(?:SHA-?256|校验值)[^<]*</summary>.*?</details>"""), "")
+        .replace(Regex("""(?i)</?(?:details|summary)\b[^>]*>"""), "\n")
+        .replace(Regex("""\[([^\]\n]+)\]\(https?://[^)\n]*\)"""), "$1")
+        .replace(Regex("""\*\*([^*\n]+)\*\*|`([^`\n]+)`"""), "$1$2")
+        .replace(Regex("""(?m)^[ \t]*#{1,6}[ \t]+"""), "")
+        .replace(Regex("""(?m)^[ \t]*[-*+][ \t]+"""), "• ")
+        .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    val bullets = lines.filter { it.startsWith("• ") }
+    return bullets.ifEmpty { lines }.take(4).joinToString("\n") {
+        if (it.codePointCount(0, it.length) <= 56) it else it.substring(0, it.offsetByCodePoints(0, 55)) + "…"
+    }
+}
+
 @Immutable
 data class ReleaseAsset(val name: String, val downloadUrl: String, val size: Long)
 
@@ -163,7 +178,7 @@ class AppUpdater(private val context: Context, private val network: Network) {
             downloadUrl = chosen?.downloadUrl.orEmpty(),
             assetSize = chosen?.size ?: 0L,
             releaseUrl = releaseUrl,
-            releaseNotes = json.optString("body").trim()
+            releaseNotes = if (json.isNull("body")) "" else displayReleaseNotes(json.optString("body"))
         )
     }
 

@@ -278,16 +278,17 @@ class SessionStore(context: Context) {
         Session(json.getString("member"), json.getString("hash"), json.getString("pass"), json.optString("key"))
     }.getOrDefault(Session())
 
-    private fun key(): SecretKey {
-        val alias = "gallery-session-v1"
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-            generateKey()
-        }
+    private fun key() = deviceSecret("gallery-session-v1")
+}
+
+internal fun deviceSecret(alias: String): SecretKey {
+    val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
+    return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+        init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        generateKey()
     }
 }
 
@@ -391,6 +392,18 @@ class LibraryStore(context: Context) {
         put(existing.copy(page = 0, timestamp = if (existing.favorite) existing.timestamp else 0L))
         if (_latestResume.value?.gallery?.key == gallery.key) {
             _latestResume.value = findLatestResume(_entries.value.asMap)
+        }
+    }
+
+    @Synchronized
+    internal fun applyHistory(before: Map<String, Entry>, records: Map<String, Entry>, cutoff: Long) {
+        val current = _entries.value.asMap
+        val result = HistoryCodec.apply(current, before, records, cutoff)
+        if (result != current) {
+            _entries.value = LibrarySnapshot(result)
+            _latestResume.value = findLatestResume(result)
+            dirty = true
+            schedulePersist(immediate = true)
         }
     }
 

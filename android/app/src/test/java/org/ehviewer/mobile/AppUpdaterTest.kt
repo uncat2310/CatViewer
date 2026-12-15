@@ -9,6 +9,17 @@ import org.junit.Test
 
 class AppUpdaterTest {
     @Test
+    fun releaseSummaryIsBriefAndSkipsChecksums() {
+        val long = "阅读".repeat(300)
+        val text = displayReleaseNotes("### 更新\r\n- **同步**\r\n- $long\n<details><summary>SHA-256</summary>abc</details>")
+        assertEquals("• 同步\n• " + "阅读".repeat(26) + "阅…", text)
+        assertEquals(4, displayReleaseNotes((1..6).joinToString("\n") { "- 说明 $it" }).lines().size)
+        assertEquals("📚".repeat(55) + "…", displayReleaseNotes("📚".repeat(60)))
+        assertEquals("", displayReleaseNotes("  "))
+        assertEquals("说明", displayReleaseNotes("[说明](https://example.org)"))
+    }
+
+    @Test
     fun semverComparisonHandlesTagsAndPrereleases() {
         assertTrue(isNewerVersion("0.5.0", "2.0.0"))
         assertTrue(isNewerVersion("2.0.0", "v2.0.1"))

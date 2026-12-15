@@ -5,14 +5,15 @@ mod cache;
 mod config;
 mod export;
 mod gallery;
+mod history_sync;
 mod library;
 mod local;
-#[cfg(windows)]
-mod wic;
 mod net;
-mod updater;
 #[cfg(test)]
 mod tests;
+mod updater;
+#[cfg(windows)]
+mod wic;
 
 use auth::{BrowserSyncInfo, SyncServerState};
 use cache::{CacheStats, ImageCacheEngine};
@@ -24,7 +25,6 @@ use gallery::{
 };
 use library::{DownloadItem, DownloadManager, Entry, Library};
 use net::{ExProbeResult, Network};
-use updater::UpdateInfo;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -32,6 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
+use updater::UpdateInfo;
 use url::Url;
 
 #[cfg(target_os = "windows")]
@@ -58,7 +59,9 @@ mod win_chrome {
 
     // Let DWM choose the user's Mica material. Unsupported versions keep the opaque WebView.
     pub fn enable_mica(window: &tauri::WebviewWindow) -> bool {
-        let Ok(hwnd) = window.hwnd() else { return false };
+        let Ok(hwnd) = window.hwnd() else {
+            return false;
+        };
         unsafe {
             DwmSetWindowAttribute(
                 hwnd.0,
@@ -75,11 +78,7 @@ mod win_chrome {
         let dark_flag: u32 = if dark { 1 } else { 0 };
         let corner_pref: u32 = DWMWCP_ROUND;
         // Win32 COLORREF is 0x00BBGGRR:
-        let caption_color: u32 = if dark {
-            0x0016_1210
-        } else {
-            0x00F8_F5F4
-        };
+        let caption_color: u32 = if dark { 0x0016_1210 } else { 0x00F8_F5F4 };
         let text_color: u32 = caption_color;
 
         unsafe {
@@ -198,9 +197,10 @@ fn build_feed_base_url(
         };
         u.query_pairs_mut().append_pair("inline_set", sort);
     } else if let Some(mask) = cats.filter(|&m| m > 0)
-        && (path == "/" || path == "/watched") {
-            u.query_pairs_mut().append_pair("f_cats", &mask.to_string());
-        }
+        && (path == "/" || path == "/watched")
+    {
+        u.query_pairs_mut().append_pair("f_cats", &mask.to_string());
+    }
     if !query.trim().is_empty() {
         u.query_pairs_mut().append_pair("f_search", query.trim());
     }
@@ -215,7 +215,8 @@ async fn fetch_and_parse_catalog(
 ) -> Result<Catalog, String> {
     let cache_key = cache.metadata_key(base.as_str());
     // Recheck account filters on first opening the home feed after a restart.
-    let check_profile = !bypass && base.path() == "/" && base.query().is_none() && network.session().is_logged_in();
+    let check_profile =
+        !bypass && base.path() == "/" && base.query().is_none() && network.session().is_logged_in();
     if !bypass {
         let cached = if check_profile {
             cache.memory_catalog(&cache_key)
@@ -233,7 +234,9 @@ async fn fetch_and_parse_catalog(
     cell.get_or_init(|| async move {
         let document = match net.html(base.clone()).await {
             Ok(document) => document,
-            Err(err) if check_profile => return cache_c.get_cached_catalog(&key_c).await.ok_or(err),
+            Err(err) if check_profile => {
+                return cache_c.get_cached_catalog(&key_c).await.ok_or(err);
+            }
             Err(err) => return Err(err),
         };
         let cat = tokio::task::spawn_blocking(move || gallery::parse_catalog(&base, &document))
@@ -366,17 +369,19 @@ async fn catalog_jump(
 
     if let (Some(tp), Some(last_str)) = (total_pages, last_url.filter(|s| !s.is_empty()))
         && target >= tp
-            && let Ok(mut parsed) = Url::parse(&last_str)
-                && site_url(&parsed) && parsed.host_str() == Some(host) {
-                    parsed.set_fragment(None);
-                    let cat = fetch_catalog_url(&state, parsed.clone(), false, true).await?;
-                    return Ok(CatalogJumpResult {
-                        actual_page: tp.max(1),
-                        approximate: false,
-                        discovered: vec![(tp.max(1), parsed.to_string())],
-                        catalog: cat,
-                    });
-                }
+        && let Ok(mut parsed) = Url::parse(&last_str)
+        && site_url(&parsed)
+        && parsed.host_str() == Some(host)
+    {
+        parsed.set_fragment(None);
+        let cat = fetch_catalog_url(&state, parsed.clone(), false, true).await?;
+        return Ok(CatalogJumpResult {
+            actual_page: tp.max(1),
+            approximate: false,
+            discovered: vec![(tp.max(1), parsed.to_string())],
+            catalog: cat,
+        });
+    }
 
     let start_pg = start_page.max(1);
     let diff = target.abs_diff(start_pg);
@@ -439,7 +444,9 @@ async fn catalog_jump(
     let pct = (((target.saturating_sub(1) as f64) / ((total_est.saturating_sub(1)) as f64)) * 100.0)
         .round()
         .clamp(1.0, 99.0) as u32;
-    range_url.query_pairs_mut().append_pair("range", &pct.to_string());
+    range_url
+        .query_pairs_mut()
+        .append_pair("range", &pct.to_string());
     let cat = fetch_catalog_url(&state, range_url.clone(), false, true).await?;
     Ok(CatalogJumpResult {
         actual_page: target.min(total_est),
@@ -449,12 +456,11 @@ async fn catalog_jump(
     })
 }
 
-async fn load_detail_inner(
+async fn cached_detail(
     state: &AppState,
     url: &str,
     overview_page: usize,
     force_refresh: bool,
-    prewarm_pages: bool,
 ) -> Result<Detail, String> {
     let base = checked_gallery(url)?;
     let mut fetch_url = base.clone();
@@ -491,6 +497,17 @@ async fn load_detail_inner(
         .clone()?
     };
 
+    Ok(parsed)
+}
+
+async fn load_detail_inner(
+    state: &AppState,
+    url: &str,
+    overview_page: usize,
+    force_refresh: bool,
+    prewarm_pages: bool,
+) -> Result<Detail, String> {
+    let parsed = cached_detail(state, url, overview_page, force_refresh).await?;
     if prewarm_pages && overview_page == 0 && parsed.total > 0 {
         let resume_page = state
             .library
@@ -547,9 +564,7 @@ async fn prefetch_pages(
     rapid: bool,
 ) -> Result<(), String> {
     let base = checked_gallery(&url)?;
-    state
-        .cache
-        .prefetch_around(base.into(), page, total, rapid);
+    state.cache.prefetch_around(base.into(), page, total, rapid);
     Ok(())
 }
 
@@ -568,12 +583,19 @@ async fn cached_pages(
 }
 
 #[tauri::command]
-async fn account_tag_palette(state: State<'_, AppState>) -> Result<std::collections::BTreeMap<String, u32>, String> {
+async fn account_tag_palette(
+    state: State<'_, AppState>,
+) -> Result<std::collections::BTreeMap<String, u32>, String> {
     if !state.config.get_session().is_logged_in() {
         return Ok(Default::default());
     }
-    let html = state.network.html(Url::parse("https://e-hentai.org/mytags").unwrap()).await?;
-    tokio::task::spawn_blocking(move || gallery::account_palette(&html)).await.map_err(|e| e.to_string())?
+    let html = state
+        .network
+        .html(Url::parse("https://e-hentai.org/mytags").unwrap())
+        .await?;
+    tokio::task::spawn_blocking(move || gallery::account_palette(&html))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -804,12 +826,7 @@ async fn cloud_favorite_update(
 ) -> Result<CloudFavUpdateResult, String> {
     let (canonical, popup_url) = gallery_fav_popup_url(&state.config, &url)?;
 
-    let clean_note: String = note
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .take(200)
-        .collect();
+    let clean_note: String = note.unwrap_or_default().trim().chars().take(200).collect();
 
     let next_slot = favcat.map(|slot| slot.min(9));
     let category = next_slot.map_or_else(|| "favdel".to_owned(), |slot| slot.to_string());
@@ -980,8 +997,16 @@ async fn archive_download(
     };
 
     // Pick save path BEFORE spending GP/Credits so cancelling costs 0!
-    let suffix = if clean_type == "org" { "Original" } else { "Resample" };
-    let safe_name = format!("{} [{}] ({suffix}).zip", export::sanitize_filename(&title), gid);
+    let suffix = if clean_type == "org" {
+        "Original"
+    } else {
+        "Resample"
+    };
+    let safe_name = format!(
+        "{} [{}] ({suffix}).zip",
+        export::sanitize_filename(&title),
+        gid
+    );
     let dest = tokio::task::spawn_blocking(move || {
         export::pick_save_file(
             &safe_name,
@@ -999,7 +1024,14 @@ async fn archive_download(
         return Ok(None);
     };
 
-    emit_archive_progress(&app, "requesting", 0, 0, 0, "正在向 E-Hentai 申请官方归档链接…");
+    emit_archive_progress(
+        &app,
+        "requesting",
+        0,
+        0,
+        0,
+        "正在向 E-Hentai 申请官方归档链接…",
+    );
 
     let post_html = state
         .network
@@ -1113,7 +1145,10 @@ fn save_settings(
     if saved.theme != old.theme {
         let _ = apply_window_theme(&app, &saved.theme);
     }
-    if saved.concurrency != old.concurrency || saved.image_quality != old.image_quality || saved.preload_count != old.preload_count {
+    if saved.concurrency != old.concurrency
+        || saved.image_quality != old.image_quality
+        || saved.preload_count != old.preload_count
+    {
         state.cache.apply_concurrency(saved.concurrency);
     }
     if saved.mem_cache_mb != old.mem_cache_mb {
@@ -1169,6 +1204,43 @@ async fn clear_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
     .map_err(|e| format!("清空缓存任务异常：{e}"))?
 }
 
+// Old WebDAV entries have only progress. Resolve a visible card without preloading any reader pages.
+#[tauri::command]
+async fn repair_history(state: State<'_, AppState>, url: String) -> Result<Option<Entry>, String> {
+    let Some(mut entry) = state.library.get(&url).filter(|e| e.page > 0) else {
+        return Ok(None);
+    };
+    if entry
+        .gallery
+        .cover
+        .as_deref()
+        .is_some_and(|s| !s.is_empty())
+        && !entry.gallery.category.is_empty()
+    {
+        return Ok(Some(entry));
+    }
+    let detail = cached_detail(&state, &url, 0, false).await?;
+    if detail.gallery.url != url {
+        return Ok(None);
+    }
+    entry.gallery = detail.gallery;
+    entry.total = entry.gallery.pages;
+    entry.gallery.tags = detail
+        .tag_groups
+        .iter()
+        .flat_map(|group| {
+            group
+                .tags
+                .iter()
+                .map(|tag| format!("{}:{}", group.namespace, tag))
+        })
+        .collect();
+    let before = std::slice::from_ref(&entry);
+    let records = history_sync::local(before);
+    state.library.apply_sync(records.into_values(), before, 0)?;
+    Ok(state.library.get(&url).filter(|e| e.page > 0))
+}
+
 #[tauri::command]
 fn library_list(state: State<'_, AppState>) -> Result<Vec<Entry>, String> {
     state.library.list()
@@ -1186,13 +1258,16 @@ fn library_update(
 }
 
 #[tauri::command]
-fn library_remove_history(state: State<'_, AppState>, url: String) -> Result<Option<Entry>, String> {
-    state.library.remove_history(&url)
+fn library_remove_history(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<Option<Entry>, String> {
+    history_sync::deleting(&state.data_dir, &url, || state.library.remove_history(&url))
 }
 
 #[tauri::command]
 fn library_clear_history(state: State<'_, AppState>) -> Result<Vec<Entry>, String> {
-    state.library.clear_history()
+    history_sync::deleting(&state.data_dir, "*", || state.library.clear_history())
 }
 
 #[tauri::command]
@@ -1218,7 +1293,11 @@ fn download_pause(app: AppHandle, state: State<'_, AppState>, gid: u64) -> Resul
 }
 
 #[tauri::command]
-async fn download_delete(app: AppHandle, state: State<'_, AppState>, gid: u64) -> Result<(), String> {
+async fn download_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    gid: u64,
+) -> Result<(), String> {
     state.downloads.delete(&app, gid).await
 }
 
@@ -1234,7 +1313,11 @@ async fn export_download_zip(
         .find(|d| d.gallery.gid == gid)
         .ok_or("未找到该画廊的离线下载记录。")?;
 
-    let safe_name = format!("{} [{}].zip", export::sanitize_filename(&item.gallery.title), gid);
+    let safe_name = format!(
+        "{} [{}].zip",
+        export::sanitize_filename(&item.gallery.title),
+        gid
+    );
     let downloads_dir = state.data_dir.join("downloads");
     let title = item.gallery.title.clone();
     let url = item.gallery.url.clone();
@@ -1251,14 +1334,8 @@ async fn export_download_zip(
         ) else {
             return Ok(None);
         };
-        let res = export::export_downloaded_gallery_zip(
-            &downloads_dir,
-            gid,
-            total,
-            &title,
-            &url,
-            &dest,
-        )?;
+        let res =
+            export::export_downloaded_gallery_zip(&downloads_dir, gid, total, &title, &url, &dest)?;
         Ok(Some(res))
     })
     .await
@@ -1355,9 +1432,17 @@ fn main() {
                         let handle = app.clone();
                         let result = tokio::task::spawn_blocking(move || {
                             let id = params.get("id").ok_or("missing book")?;
-                            let page = params.get("index").and_then(|s| s.parse().ok()).unwrap_or(0);
-                            handle.state::<local::LocalFiles>().page(id, page, params.contains_key("preview"))
-                        }).await;
+                            let page = params
+                                .get("index")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0);
+                            handle.state::<local::LocalFiles>().page(
+                                id,
+                                page,
+                                params.contains_key("preview"),
+                            )
+                        })
+                        .await;
                         match result {
                             Ok(Ok((bytes, mime))) => responder.respond(
                                 http::Response::builder()
@@ -1422,12 +1507,8 @@ fn main() {
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
             app.manage(local::LocalFiles::new(&data_dir));
-            let config = Arc::new(
-                ConfigStore::open(&data_dir).map_err(std::io::Error::other)?,
-            );
-            let network = Arc::new(
-                Network::new(config.clone()).map_err(std::io::Error::other)?,
-            );
+            let config = Arc::new(ConfigStore::open(&data_dir).map_err(std::io::Error::other)?);
+            let network = Arc::new(Network::new(config.clone()).map_err(std::io::Error::other)?);
             let cache = Arc::new(
                 ImageCacheEngine::new(&data_dir, network.clone(), config.clone())
                     .map_err(std::io::Error::other)?,
@@ -1435,9 +1516,8 @@ fn main() {
             let library = Arc::new(
                 Library::open(data_dir.join("library.json")).map_err(std::io::Error::other)?,
             );
-            let downloads = Arc::new(
-                DownloadManager::open(&data_dir).map_err(std::io::Error::other)?,
-            );
+            let downloads =
+                Arc::new(DownloadManager::open(&data_dir).map_err(std::io::Error::other)?);
 
             // Background cache pruning & stale updater cleanup on startup (offloaded to blocking pool)
             let cache_for_prune = cache.clone();
@@ -1470,7 +1550,8 @@ fn main() {
                 // Tauri centers the requested content size but positions the outer frame.
                 // The frameless resize border is asymmetric and depends on monitor DPI.
                 #[cfg(target_os = "windows")]
-                if let (Ok(outer), Ok(inner)) = (main_win.outer_position(), main_win.inner_position())
+                if let (Ok(outer), Ok(inner)) =
+                    (main_win.outer_position(), main_win.inner_position())
                     && outer != inner
                 {
                     let _ = main_win.set_position(tauri::PhysicalPosition::new(
@@ -1496,7 +1577,9 @@ fn main() {
                     if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event
                         && let Some(path) = paths.first()
                     {
-                        handle_clone.state::<local::LocalFiles>().drop_path(path.clone());
+                        handle_clone
+                            .state::<local::LocalFiles>()
+                            .drop_path(path.clone());
                         let _ = handle_clone.emit_to("main", "local-drop", ());
                     }
                     if let WindowEvent::ThemeChanged(new_theme) = event {
@@ -1519,11 +1602,12 @@ fn main() {
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
                     if let Some(w) = fallback_handle.get_webview_window("main")
-                        && !w.is_visible().unwrap_or(true) {
-                            apply_window_theme(&fallback_handle, &fallback_theme);
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        && !w.is_visible().unwrap_or(true)
+                    {
+                        apply_window_theme(&fallback_handle, &fallback_theme);
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
                 });
             }
             Ok(())
@@ -1565,6 +1649,10 @@ fn main() {
             cache_stats,
             prune_cache,
             clear_cache,
+            history_sync::history_profile,
+            history_sync::history_auto,
+            history_sync::history_sync,
+            repair_history,
             library_list,
             library_update,
             library_remove_history,

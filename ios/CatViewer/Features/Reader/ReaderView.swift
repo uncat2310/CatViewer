@@ -58,6 +58,7 @@ struct ReaderView: View {
                 .onDisappear {
                     progressSaveTask?.cancel()
                     appState.recordProgress(gallery: gallery, page: currentPage)
+                    appState.syncHistory()
                     window?.dispose()
                 }
                 .onChange(of: currentPage) { oldValue, newValue in

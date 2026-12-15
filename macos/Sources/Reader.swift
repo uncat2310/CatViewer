@@ -306,7 +306,10 @@ struct ReaderHost: View {
             reader = value
         }
         .onDisappear {
-            if case .gallery = book { model.library.flushNow() }
+            if case .gallery = book {
+                model.library.flushNow()
+                model.syncHistory()
+            }
             reader?.pages?.dispose()
             access?.stopAccessingSecurityScopedResource()
             access = nil

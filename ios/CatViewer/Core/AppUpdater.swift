@@ -44,7 +44,7 @@ struct SemVer: Equatable, Comparable, Sendable {
 
 enum AppUpdater {
     static let currentVersion: String = {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.1.7"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.1.8"
     }()
 
     static let releasesAPIURL = URL(string: "https://api.github.com/repos/uncat2310/CatViewer/releases/latest")!
@@ -62,6 +62,19 @@ enum AppUpdater {
     static func isNewer(current: String, latest: String) -> Bool {
         guard let cur = SemVer.parse(current), let lat = SemVer.parse(latest) else { return false }
         return cur < lat
+    }
+
+    static func summary(_ body: String) -> String {
+        // Keep installation details and per-asset checksums on the release page.
+        let text = body.components(separatedBy: "<details").first ?? ""
+        let lines = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        let bullets = lines.filter { $0.hasPrefix("- ") || $0.hasPrefix("* ") || $0.hasPrefix("+ ") }
+        return (bullets.isEmpty ? lines : bullets).prefix(4).map { line in
+            let value = bullets.isEmpty ? line : "• " + line.dropFirst(2)
+            return value.count > 56 ? String(value.prefix(55)) + "…" : value
+        }.joined(separator: "\n")
     }
 
     static func checkLatestRelease(network: NetworkClient) async throws -> AppUpdateInfo {
@@ -95,7 +108,7 @@ enum AppUpdater {
                 }
             }
 
-            let notes = (json["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let notes = summary(json["body"] as? String ?? "")
             return AppUpdateInfo(
                 currentVersion: currentVersion,
                 latestVersion: tag,

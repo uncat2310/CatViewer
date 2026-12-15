@@ -9,7 +9,10 @@ fn rankings_use_the_public_feed_without_forwarding_search_or_filters() {
     for period in ["11", "12", "13", "15"] {
         let feed = format!("top:{period}");
         let url = crate::build_feed_base_url(crate::PRIVATE, Some(&feed), "query", Some(1), None);
-        assert_eq!(url.as_str(), format!("https://e-hentai.org/toplist.php?tl={period}"));
+        assert_eq!(
+            url.as_str(),
+            format!("https://e-hentai.org/toplist.php?tl={period}")
+        );
     }
 }
 
@@ -24,23 +27,47 @@ fn accepts_hath_and_direct_ip_image_urls() {
     assert!(image_url(
         &Url::parse("https://ehgt.org/t/ab/cd/12345_l.jpg").unwrap()
     ));
-    assert!(!image_url(&Url::parse("https://127.0.0.1:8080/a.jpg").unwrap()));
-    assert!(!image_url(&Url::parse("https://192.168.1.1/a.jpg").unwrap()));
+    assert!(!image_url(
+        &Url::parse("https://127.0.0.1:8080/a.jpg").unwrap()
+    ));
+    assert!(!image_url(
+        &Url::parse("https://192.168.1.1/a.jpg").unwrap()
+    ));
     assert!(!image_url(&Url::parse("https://10.0.0.5/a.jpg").unwrap()));
     assert!(!image_url(&Url::parse("https://0.1.2.3/a.jpg").unwrap()));
     assert!(!image_url(&Url::parse("https://100.64.0.1/a.jpg").unwrap()));
-    assert!(!image_url(&Url::parse("https://100.127.255.254/a.jpg").unwrap()));
-    assert!(image_url(&Url::parse("https://100.63.255.254/a.jpg").unwrap()));
+    assert!(!image_url(
+        &Url::parse("https://100.127.255.254/a.jpg").unwrap()
+    ));
+    assert!(image_url(
+        &Url::parse("https://100.63.255.254/a.jpg").unwrap()
+    ));
     assert!(image_url(&Url::parse("https://100.128.0.1/a.jpg").unwrap()));
-    assert!(!image_url(&Url::parse("http://169.254.169.254/latest/meta-data").unwrap()));
+    assert!(!image_url(
+        &Url::parse("http://169.254.169.254/latest/meta-data").unwrap()
+    ));
     assert!(!image_url(&Url::parse("https://[fe80::1]/a.jpg").unwrap()));
-    assert!(!image_url(&Url::parse("https://[::ffff:127.0.0.1]/a.jpg").unwrap()));
-    assert!(!image_url(&Url::parse("https://[::ffff:10.0.0.1]/a.jpg").unwrap()));
-    assert!(!image_url(&Url::parse("https://[::ffff:169.254.169.254]/a.jpg").unwrap()));
-    assert!(!image_url(&Url::parse("https://[::ffff:100.64.0.1]/a.jpg").unwrap()));
-    assert!(!image_url(&Url::parse("https://[::ffff:0.0.0.1]/a.jpg").unwrap()));
-    assert!(image_url(&Url::parse("https://[::ffff:198.51.100.42]:8443/a.jpg").unwrap()));
-    assert!(!image_url(&Url::parse("https://evil.example.com/a.jpg").unwrap()));
+    assert!(!image_url(
+        &Url::parse("https://[::ffff:127.0.0.1]/a.jpg").unwrap()
+    ));
+    assert!(!image_url(
+        &Url::parse("https://[::ffff:10.0.0.1]/a.jpg").unwrap()
+    ));
+    assert!(!image_url(
+        &Url::parse("https://[::ffff:169.254.169.254]/a.jpg").unwrap()
+    ));
+    assert!(!image_url(
+        &Url::parse("https://[::ffff:100.64.0.1]/a.jpg").unwrap()
+    ));
+    assert!(!image_url(
+        &Url::parse("https://[::ffff:0.0.0.1]/a.jpg").unwrap()
+    ));
+    assert!(image_url(
+        &Url::parse("https://[::ffff:198.51.100.42]:8443/a.jpg").unwrap()
+    ));
+    assert!(!image_url(
+        &Url::parse("https://evil.example.com/a.jpg").unwrap()
+    ));
 }
 
 #[test]
@@ -134,7 +161,8 @@ async fn loopback_http_reader_respects_content_length_bound() {
     });
 
     let (mut server_stream, _) = listener.accept().await.unwrap();
-    let (_method, _target, _headers, body) = read_full_http_request(&mut server_stream).await.unwrap();
+    let (_method, _target, _headers, body) =
+        read_full_http_request(&mut server_stream).await.unwrap();
     client.await.unwrap();
     assert_eq!(body, b"hello");
 }
@@ -167,7 +195,10 @@ fn parses_showpage_api_and_image_page() {
         "i6": "<a href=\"#\" onclick=\"return nl('999-888')\">reload</a>"
     }"##;
     let api = parse_showpage_api(&base, json).unwrap();
-    assert_eq!(api.image_url.as_str(), "https://203.0.113.9:40000/h/p2.webp");
+    assert_eq!(
+        api.image_url.as_str(),
+        "https://203.0.113.9:40000/h/p2.webp"
+    );
     assert_eq!(api.skip_hath_key.as_deref(), Some("999-888"));
 }
 
@@ -240,7 +271,14 @@ fn parses_catalog_and_detail_with_grouped_tags() {
     assert_eq!(detail.tag_groups.len(), 1);
     assert_eq!(detail.tag_groups[0].label, "作者");
     assert_eq!(detail.tag_groups[0].colors["sensei"], 0x1199aa);
-    let other = parse_detail(&detail_base, &detail_html.replace("artist:", "language:").replace("sensei", "japanese"), 0).unwrap();
+    let other = parse_detail(
+        &detail_base,
+        &detail_html
+            .replace("artist:", "language:")
+            .replace("sensei", "japanese"),
+        0,
+    )
+    .unwrap();
     assert_eq!(other.tag_groups[0].translations["japanese"], "日语");
     assert_eq!(other.tag_groups[0].tags, ["japanese"]);
     assert_eq!(detail.previews.len(), 2);
@@ -251,13 +289,15 @@ fn parses_catalog_and_detail_with_grouped_tags() {
 #[test]
 fn previews_preserve_sheet_offsets_and_standalone_images() {
     let base = Url::parse("https://e-hentai.org/g/1001/abcdef1234/").unwrap();
-    let doc = scraper::Html::parse_document(r#"<div id="gdt">
+    let doc = scraper::Html::parse_document(
+        r#"<div id="gdt">
         <a href="/s/aa11bb22/1001-1" style="width:200px;height:114px;background:url(https://ehgt.org/x.jpg) -400px 0 no-repeat"></a>
         <div style="max-width:80px;width : 100px; HEIGHT:140px;background-image:url(https://ehgt.org/x.jpg);background-position: 0 -140px">
           <a href="/s/aa11bb22/1001-2"><img src="https://ehgt.org/blank.gif"></a>
         </div>
         <a href="/s/aa11bb22/1001-3"><img src="https://ehgt.org/y.jpg"></a>
-    </div>"#);
+    </div>"#,
+    );
     let p = crate::gallery::parse_previews(doc.root_element(), &base);
     assert_eq!((p[&1].sprite_x, p[&1].sprite_y), (Some(-400), Some(0)));
     assert_eq!((p[&2].sprite_x, p[&2].sprite_y), (Some(0), Some(-140)));
@@ -323,9 +363,12 @@ fn library_history_removal_preserves_favorites() {
     let g1 = make_gallery(101);
     let g2 = make_gallery(102);
     let g3 = make_gallery(103);
-    lib.update(g1.clone(), Some(true), Some(5), Some(20)).unwrap();
-    lib.update(g2.clone(), Some(false), Some(8), Some(20)).unwrap();
-    lib.update(g3.clone(), Some(false), Some(3), Some(20)).unwrap();
+    lib.update(g1.clone(), Some(true), Some(5), Some(20))
+        .unwrap();
+    lib.update(g2.clone(), Some(false), Some(8), Some(20))
+        .unwrap();
+    lib.update(g3.clone(), Some(false), Some(3), Some(20))
+        .unwrap();
 
     // Remove single non-favorite history item -> removed completely
     assert!(lib.remove_history(&g2.url).unwrap().is_none());
@@ -340,6 +383,33 @@ fn library_history_removal_preserves_favorites() {
     let reopened = Library::open(tmp.path().join("library.json")).unwrap();
     assert_eq!(reopened.list().unwrap().len(), 1);
     assert_eq!(reopened.get(&g1.url).unwrap().page, 0);
+
+    let read = reopened
+        .update(g1.clone(), None, Some(1), Some(20))
+        .unwrap();
+    let removed = crate::history_sync::Record::deletion(g1.url.clone(), read.visited);
+    let before = reopened.list().unwrap();
+    assert!(
+        reopened
+            .apply_sync([removed].into_iter(), &before, 0)
+            .unwrap()
+    );
+    let kept = reopened.get(&g1.url).unwrap();
+    assert!(kept.favorite && kept.page == 0);
+    let second = reopened
+        .update(g2.clone(), None, Some(2), Some(20))
+        .unwrap();
+    let base = reopened.list().unwrap();
+    reopened
+        .update(g3.clone(), None, Some(4), Some(20))
+        .unwrap();
+    assert!(
+        reopened
+            .apply_sync(std::iter::empty(), &base, second.visited)
+            .unwrap()
+    );
+    assert!(reopened.get(&g2.url).is_none());
+    assert_eq!(reopened.get(&g3.url).unwrap().page, 4);
 }
 
 #[test]
@@ -444,17 +514,22 @@ fn updater_url_allowlist_blocks_untrusted_hosts() {
         &Url::parse("https://api.github.com/repos/uncat2310/CatViewer/releases/latest").unwrap()
     ));
     assert!(is_allowed_update_url(
-        &Url::parse("https://github.com/uncat2310/CatViewer/releases/download/v2.0.0/app.exe").unwrap()
+        &Url::parse("https://github.com/uncat2310/CatViewer/releases/download/v2.0.0/app.exe")
+            .unwrap()
     ));
     assert!(is_allowed_update_url(
-        &Url::parse("https://objects.githubusercontent.com/github-production-release-asset/123").unwrap()
+        &Url::parse("https://objects.githubusercontent.com/github-production-release-asset/123")
+            .unwrap()
     ));
     assert!(is_allowed_update_url(
         &Url::parse("https://release-assets.githubusercontent.com/abc.exe").unwrap()
     ));
 
     assert!(!is_allowed_update_url(
-        &Url::parse("http://github.com/uncat2310/ehviewer-desktop/releases/download/v1.7.0/app.exe").unwrap()
+        &Url::parse(
+            "http://github.com/uncat2310/ehviewer-desktop/releases/download/v1.7.0/app.exe"
+        )
+        .unwrap()
     ));
     assert!(!is_allowed_update_url(
         &Url::parse("https://evilgithub.com/app.exe").unwrap()
@@ -812,13 +887,20 @@ async fn live_smoke_pagination_and_detail() {
     let p1 = parse_catalog(&p1_url, &p1_html).expect("parse page 1");
     assert!(!p1.galleries.is_empty(), "page 1 empty");
     let next_url_str = p1.next.clone().expect("page 1 missing next link");
-    println!("LIVE_PAGE1_OK count={} next={}", p1.galleries.len(), next_url_str);
+    println!(
+        "LIVE_PAGE1_OK count={} next={}",
+        p1.galleries.len(),
+        next_url_str
+    );
 
     let p2_url = Url::parse(&next_url_str).unwrap();
     let p2_html = network.html(p2_url.clone()).await.expect("page 2 fetch");
     let p2 = parse_catalog(&p2_url, &p2_html).expect("parse page 2");
     assert!(!p2.galleries.is_empty(), "page 2 empty");
-    assert_ne!(p1.galleries[0].gid, p2.galleries[0].gid, "page 2 did not advance");
+    assert_ne!(
+        p1.galleries[0].gid, p2.galleries[0].gid,
+        "page 2 did not advance"
+    );
     println!(
         "LIVE_PAGE2_OK count={} prev_present={} first_p1={} first_p2={}",
         p2.galleries.len(),
@@ -846,7 +928,11 @@ async fn live_benchmark_image_speed() {
     let p1_url = Url::parse("https://e-hentai.org/").unwrap();
     let p1_html = network.html(p1_url.clone()).await.expect("catalog");
     let cat = parse_catalog(&p1_url, &p1_html).expect("parse catalog");
-    println!("BENCH catalog: {:?} ({} galleries)", t0.elapsed(), cat.galleries.len());
+    println!(
+        "BENCH catalog: {:?} ({} galleries)",
+        t0.elapsed(),
+        cat.galleries.len()
+    );
 
     let g = &cat.galleries[0];
     let t1 = Instant::now();
@@ -854,19 +940,47 @@ async fn live_benchmark_image_speed() {
     let d_html = network.html(d_url.clone()).await.expect("detail");
     let detail = parse_detail(&d_url, &d_html, 0).expect("parse detail");
     cache.seed_detail(&detail).await;
-    println!("BENCH detail: {:?} (total={} previews={})", t1.elapsed(), detail.total, detail.previews.len());
+    println!(
+        "BENCH detail: {:?} (total={} previews={})",
+        t1.elapsed(),
+        detail.total,
+        detail.previews.len()
+    );
 
     let t2 = Instant::now();
-    let img1 = cache.get_page(&g.url, 1, false, false).await.expect("page 1");
-    println!("BENCH page1 (cold HTML + H@H): {:?} ({} KB, {})", t2.elapsed(), img1.bytes.len() / 1024, img1.mime);
+    let img1 = cache
+        .get_page(&g.url, 1, false, false)
+        .await
+        .expect("page 1");
+    println!(
+        "BENCH page1 (cold HTML + H@H): {:?} ({} KB, {})",
+        t2.elapsed(),
+        img1.bytes.len() / 1024,
+        img1.mime
+    );
 
     let t3 = Instant::now();
-    let img2 = cache.get_page(&g.url, 2, false, false).await.expect("page 2");
-    println!("BENCH page2 (cold showpage API + H@H): {:?} ({} KB, {})", t3.elapsed(), img2.bytes.len() / 1024, img2.mime);
+    let img2 = cache
+        .get_page(&g.url, 2, false, false)
+        .await
+        .expect("page 2");
+    println!(
+        "BENCH page2 (cold showpage API + H@H): {:?} ({} KB, {})",
+        t3.elapsed(),
+        img2.bytes.len() / 1024,
+        img2.mime
+    );
 
     let t4 = Instant::now();
-    let img2_hit = cache.get_page(&g.url, 2, false, false).await.expect("page 2 cached");
-    println!("BENCH page2 (warm cache hit): {:?} ({} KB)", t4.elapsed(), img2_hit.bytes.len() / 1024);
+    let img2_hit = cache
+        .get_page(&g.url, 2, false, false)
+        .await
+        .expect("page 2 cached");
+    println!(
+        "BENCH page2 (warm cache hit): {:?} ({} KB)",
+        t4.elapsed(),
+        img2_hit.bytes.len() / 1024
+    );
 }
 
 #[tokio::test]
@@ -956,19 +1070,23 @@ async fn live_test_get_sync_and_exhentai() {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
 
     let summary = loop {
-        assert!(tokio::time::Instant::now() < deadline, "Timed out waiting for GET sync");
-        let (mut stream, _) = tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            listener.accept(),
-        )
-        .await
-        .expect("accept timeout")
-        .unwrap();
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Timed out waiting for GET sync"
+        );
+        let (mut stream, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(30), listener.accept())
+                .await
+                .expect("accept timeout")
+                .unwrap();
 
         let Ok((method, target, headers, body)) = read_full_http_request(&mut stream).await else {
             continue;
         };
-        println!("RECV method={method} target_prefix={}", target.split('?').next().unwrap_or(""));
+        println!(
+            "RECV method={method} target_prefix={}",
+            target.split('?').next().unwrap_or("")
+        );
         if !target.starts_with("/sync") {
             let _ = write_http_response(&mut stream, 404, "text/plain", None, "not found").await;
             continue;
@@ -987,7 +1105,11 @@ async fn live_test_get_sync_and_exhentai() {
 
     println!(
         "LIVE_SYNC_SUMMARY logged_in={} member_id={} has_igneous={} ex_status={} ex_message={}",
-        summary.logged_in, summary.member_id, summary.has_igneous, summary.ex_status, summary.ex_message
+        summary.logged_in,
+        summary.member_id,
+        summary.has_igneous,
+        summary.ex_status,
+        summary.ex_message
     );
     assert!(summary.logged_in, "not logged in");
 
@@ -1006,12 +1128,19 @@ async fn live_test_get_sync_and_exhentai() {
         println!(
             "EXHENTAI_CATALOG_OK count={} first_title={} next_present={}",
             ex_cat.galleries.len(),
-            ex_cat.galleries.first().map(|g| g.title.as_str()).unwrap_or(""),
+            ex_cat
+                .galleries
+                .first()
+                .map(|g| g.title.as_str())
+                .unwrap_or(""),
             ex_cat.next.is_some()
         );
         assert!(!ex_cat.galleries.is_empty());
     } else {
-        println!("EXHENTAI_NOT_UNLOCKED_YET status={} msg={}", summary.ex_status, summary.ex_message);
+        println!(
+            "EXHENTAI_NOT_UNLOCKED_YET status={} msg={}",
+            summary.ex_status, summary.ex_message
+        );
     }
 }
 
@@ -1079,8 +1208,15 @@ fn history_palette_uses_configured_color_and_disabled_sets_stay_empty() {
     let html = r##"<input id="tagset_enable" checked><div id="usertag_7">
     <div id="tagpreview_7" title="language:japanese" style="background:radial-gradient(#A58BE6,#856BC6)"></div>
     <input id="tagcolor_7" value="#A58BE6"></div>"##;
-    assert_eq!(crate::gallery::account_palette(html).unwrap()["language:japanese"], 0xa58be6);
-    assert!(crate::gallery::account_palette(&html.replace("checked", "")).unwrap().is_empty());
+    assert_eq!(
+        crate::gallery::account_palette(html).unwrap()["language:japanese"],
+        0xa58be6
+    );
+    assert!(
+        crate::gallery::account_palette(&html.replace("checked", ""))
+            .unwrap()
+            .is_empty()
+    );
     assert!(crate::gallery::account_palette("logged out").is_err());
 }
 
@@ -1106,12 +1242,19 @@ async fn cookie_paste_accepts_multiline_and_rejects_bad_fields_without_overwriti
     let temp = tempfile::tempdir().unwrap();
     let config = Arc::new(ConfigStore::open(temp.path()).unwrap());
     let network = Arc::new(Network::new(config.clone()).unwrap());
-    let paste = |raw: &str| import_cookies(&config, &network, Some(raw.to_owned()), None, None, None);
-    paste("Cookie: ipb_member_id=123;\nCookie: ipb_pass_hash=\"abcde123\"; igneous=fixture; sk=key12")
-        .await.unwrap();
+    let paste =
+        |raw: &str| import_cookies(&config, &network, Some(raw.to_owned()), None, None, None);
+    paste(
+        "Cookie: ipb_member_id=123;\nCookie: ipb_pass_hash=\"abcde123\"; igneous=fixture; sk=key12",
+    )
+    .await
+    .unwrap();
     assert_eq!(config.get_session().sk, "key12");
-    for raw in ["中文内容", "ipb_member_id=0; ipb_pass_hash=abcde123; igneous=fixture",
-        "ipb_member_id=123; ipb_pass_hash=abcde123; igneous=fixture; sk=bad value"] {
+    for raw in [
+        "中文内容",
+        "ipb_member_id=0; ipb_pass_hash=abcde123; igneous=fixture",
+        "ipb_member_id=123; ipb_pass_hash=abcde123; igneous=fixture; sk=bad value",
+    ] {
         assert!(paste(raw).await.is_err());
         assert_eq!(config.get_session().ipb_member_id, "123");
     }
@@ -1120,12 +1263,23 @@ async fn cookie_paste_accepts_multiline_and_rejects_bad_fields_without_overwriti
 #[test]
 fn paste_preview_ignores_noise_and_does_not_echo_credentials() {
     let junk = "event=123; other=foo; ".repeat(250);
-    let raw = format!("\u{feff}Cookie：IPB_MEMBER_ID=42； ipb_pass_hash=fixtureOnly; {junk}sk=test_key; sk=test_key");
-    assert_eq!(crate::preview_cookie_input(raw.clone()).unwrap(), "已识别账号和登录密钥 · 站点设置");
+    let raw = format!(
+        "\u{feff}Cookie：IPB_MEMBER_ID=42； ipb_pass_hash=fixtureOnly; {junk}sk=test_key; sk=test_key"
+    );
+    assert_eq!(
+        crate::preview_cookie_input(raw.clone()).unwrap(),
+        "已识别账号和登录密钥 · 站点设置"
+    );
     let input = crate::auth::parse_cookie_input(&raw).unwrap();
-    assert_eq!(input.cookie_header_for(false, false), "ipb_member_id=42; ipb_pass_hash=fixtureOnly; sk=test_key; nw=1");
+    assert_eq!(
+        input.cookie_header_for(false, false),
+        "ipb_member_id=42; ipb_pass_hash=fixtureOnly; sk=test_key; nw=1"
+    );
     assert!(crate::preview_cookie_input(raw + "; ipb_member_id=43").is_err());
-    assert!(crate::preview_cookie_input("ipb_member_id=42; other=ipb_pass_hash=fixtureOnly".into()).is_err());
+    assert!(
+        crate::preview_cookie_input("ipb_member_id=42; other=ipb_pass_hash=fixtureOnly".into())
+            .is_err()
+    );
 }
 
 #[test]
@@ -1165,7 +1319,8 @@ fn gallery_comment_requires_editor_and_reads_only_bodies() {
     let (allowed, old) = crate::gallery::comment_bodies(html);
     assert!(!allowed);
     assert_eq!(old, ["first & last"]);
-    let page = format!("{html}<textarea name='commenttext_new'></textarea><div class='c6'>new</div>");
+    let page =
+        format!("{html}<textarea name='commenttext_new'></textarea><div class='c6'>new</div>");
     let (allowed, new) = crate::gallery::comment_bodies(&page);
     assert!(allowed);
     assert_eq!(new, ["first & last", "new"]);

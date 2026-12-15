@@ -24,6 +24,15 @@ struct CatViewerApp: App {
                 if !testing {
                     delegate.model = model
                     await model.start()
+                    model.syncHistory()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if model.ready && !testing { model.syncHistory() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                if model.ready && !testing {
+                    model.historySync.flushTurns(model.library, update: model.updateHistory)
                 }
             }
             .onOpenURL { if $0.isFileURL { openWindow(value: Book.file($0)) } }

@@ -166,7 +166,7 @@ struct GalleryDetailView: View {
                 appState.removeProgress(gallery: gallery)
             }
         } message: {
-            Text("此画廊下次打开将从第 1 页开始阅读。")
+            Text("下次从第 1 页开始。清除操作会同步到已连接的设备。")
         }
     }
 

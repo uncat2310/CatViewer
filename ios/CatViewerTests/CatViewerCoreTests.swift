@@ -1,7 +1,137 @@
+import CryptoKit
 import XCTest
 @testable import CatViewer
 
 final class CatViewerCoreTests: XCTestCase {
+    func testHistoryProfileStorage() throws {
+        let account = "test-" + UUID().uuidString
+        defer { try? HistoryProfile.save(nil, account: account) }
+        var sample = HistoryProfile(address: "https://example.org/", token: "test")
+        XCTAssertNil(try HistoryProfile.read(account: account))
+        try HistoryProfile.save(sample, account: account)
+        XCTAssertEqual(try HistoryProfile.read(account: account)?.device, sample.device)
+        sample.auto = false
+        try HistoryProfile.save(sample, account: account)
+        XCTAssertEqual(try HistoryProfile.read(account: account)?.auto, false)
+        try HistoryProfile.save(nil, account: account)
+        XCTAssertNil(try HistoryProfile.read(account: account))
+    }
+
+    func testNamedFoldersBeforeNumberedFolders() {
+        let slots = [FavoriteFolder(slot: 9, label: "Favorites 9"), FavoriteFolder(slot: 2, label: "Travel"),
+                     FavoriteFolder(slot: 0, label: ""), FavoriteFolder(slot: 5, label: "Art")]
+        XCTAssertEqual(slots.sorted(by: FavoriteFolder.namedFirst).map(\.slot), [2, 5, 0, 9])
+    }
+
+    func testWebDAVOnlyUpgrade() throws {
+        let old = HistoryProfile(address: "https://example.org/dav/", user: "reader", token: "dummy")
+        let data = try JSONEncoder().encode(old)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(json["gist"])
+        XCTAssertNil(json["key"])
+        json["key"] = "old"
+        json["gist"] = false
+        let dav = try HistoryProfile.restore(JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(dav.device, old.device)
+        XCTAssertEqual(dav.token, old.token)
+        json["gist"] = true
+        let draft = try HistoryProfile.restore(JSONSerialization.data(withJSONObject: json))
+        XCTAssertTrue(draft.token.isEmpty && draft.user.isEmpty && draft.address.isEmpty)
+        XCTAssertThrowsError(try HistoryTransport.endpoint(draft))
+    }
+
+    func testPasswordRotationKeepsDirectory() throws {
+        var p = HistoryProfile(address: "https://example.org/dav", user: "reader", token: "one")
+        let directory = try HistoryTransport.endpoint(p)
+        p.address = "https://example.org/dav/CatViewer/"
+        p.token = "two"
+        XCTAssertEqual(try HistoryTransport.endpoint(p), directory)
+        let file = Data(repeating: 1, count: 32).base64EncodedData()
+        let text = try HistoryTransport.encode([:], key: HistoryTransport.directoryKey(file))
+        XCTAssertEqual(try HistoryTransport.decode(text, key: HistoryTransport.directoryKey(file)), [])
+        XCTAssertThrowsError(try HistoryTransport.directoryKey(Data()))
+        XCTAssertThrowsError(try HistoryTransport.decode(text, key: SymmetricKey(size: .bits256)))
+    }
+
+    @MainActor
+    func testProgressDelay() {
+        XCTAssertEqual(HistorySync.progressDelay(now: 100, first: 100, last: nil), 2000)
+        XCTAssertEqual(HistorySync.progressDelay(now: 102, first: 102, last: 100), 10000)
+        XCTAssertEqual(HistorySync.progressDelay(now: 119, first: 100, last: 99), 1000)
+        XCTAssertEqual(HistorySync.progressDelay(now: 121, first: 100, last: nil), 0)
+    }
+
+    func testSyncedRemovalAndReadingAgain() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LibraryStore(directory: dir)
+        _ = await store.loadAsync()
+        let g = Gallery(url: "https://e-hentai.org/g/123/0123456789/", title: "A")
+        _ = store.toggleFavorite(gallery: g)
+        let read = try XCTUnwrap(store.recordProgress(gallery: g, page: 8))
+        let initial = HistoryRecord(read)
+        let deletion = HistoryRecord(deleting: g.url, at: initial.at)
+        XCTAssertTrue(deletion.valid && deletion.newer(than: initial))
+        let kept = try XCTUnwrap(store.applyHistory([g.url: deletion], before: [g.key: read]))
+        XCTAssertTrue(kept[g.key]?.favorite == true && kept[g.key]?.page == 0)
+        var again = read
+        again.page = 3
+        again.timestamp += 1
+        let next = HistoryRecord(again)
+        XCTAssertTrue(next.newer(than: deletion))
+        let restored = try XCTUnwrap(store.applyHistory([g.url: next], before: kept))
+        XCTAssertEqual(restored[g.key]?.page, 3)
+        let clear = HistoryRecord(deleting: "*", at: next.at)
+        let compact = HistoryTransport.compact(["*": clear, g.url: next])
+        XCTAssertEqual(compact.count, 1)
+        XCTAssertEqual(store.applyHistory(compact, before: restored)?[g.key]?.page, 0)
+    }
+
+    func testHistoryMetadataBackfillsWithoutMovingProgress() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LibraryStore(directory: dir)
+        _ = await store.loadAsync()
+        let url = "https://e-hentai.org/g/123/0123456789/"
+        let stub = Gallery(url: url, title: "Test", pages: 100)
+        _ = store.toggleFavorite(gallery: stub)
+        let read = try XCTUnwrap(store.recordProgress(gallery: stub, page: 7))
+        var g = Gallery(url: url, title: "Test", cover: "https://ehgt.org/x.jpg", category: "Manga",
+                        pages: 100, language: "Chinese", rating: "4.7", posted: "2026-01-01")
+        g.catalogTags = [try XCTUnwrap(CatalogTag("language:chinese", color: 12))]
+        let rich = HistoryRecord(LibraryEntry(gallery: g, page: 6, timestamp: read.timestamp - 1))
+        let merged = HistoryRecord(read).merging(rich)
+        let key = SymmetricKey(size: .bits256)
+        let data = try HistoryTransport.encode([url: merged], key: key)
+        let remote = try XCTUnwrap(HistoryTransport.decode(data, key: key).first)
+        let result = try XCTUnwrap(store.applyHistory([url: remote], before: [g.key: read])?[g.key])
+        XCTAssertEqual(result.gallery.cover, g.cover)
+        XCTAssertEqual(result.gallery.rating, "4.7")
+        XCTAssertEqual(result.gallery.catalogTags?.first?.key, "language:chinese")
+        XCTAssertNil(result.gallery.catalogTags?.first?.color)
+        XCTAssertEqual(result.page, 7)
+        XCTAssertTrue(result.favorite && read.timestamp == result.timestamp)
+        XCTAssertNil(HistoryRecord(deleting: url, at: merged.at).merging(merged).meta)
+        XCTAssertEqual(HistoryMetadata.safeCover("https://ehgt.org.example.net/x"), "")
+    }
+
+    func testHistoryInteroperability() throws {
+        let key = SymmetricKey(data: Data((0..<32).map(UInt8.init)))
+        let text = "CV3.AAECAwQFBgcICQoLHHn0breJ4CGvKeP/wZpCQqyzqlyVFSsdUUmK93pGZ50wIp3Tn/Agq0CRSdqwvgca"
+            + "wnsU5C66xvgFtWxwYJeAnJUe6lijsEEEb3aQWtujLJhZ7axATFJkRN+c6u5CwY69+8hp1pRx+CqsLEPvA/4e"
+            + "4x6ytkYBNDS/M5lo5A=="
+        let result = try HistoryTransport.decode(text, key: key)
+        let record = try XCTUnwrap(result.first)
+        XCTAssertEqual(record.page, 17)
+        XCTAssertEqual(record.at, 1_700_000_000_020)
+        XCTAssertThrowsError(try HistoryTransport.decode(text, key: SymmetricKey(size: .bits256)))
+        let encoded = try HistoryTransport.encode([record.url: record], key: key)
+        XCTAssertNotEqual(text, encoded)
+        XCTAssertEqual(try HistoryTransport.decode(encoded, key: key), result)
+        let p = HistoryProfile(address: "https://example.org/dav/CatViewer/", user: "tester")
+        XCTAssertEqual(try HistoryTransport.endpoint(p).path, "/dav/CatViewer")
+    }
+
     func testCloudCommentVerifiesReadbackWithoutRetrying() async throws {
         let before = "<textarea name='commenttext_new'></textarea><div class='c6'>first</div>"
         var requests = [String]()
@@ -533,6 +663,13 @@ final class CatViewerCoreTests: XCTestCase {
         }
     }
 
+    func testShortUpdateSummary() {
+        let body = "## 更新\r\n- 支持续读\n- 修复翻页\n说明\n<details>\n- 校验值\n</details>"
+        XCTAssertEqual(AppUpdater.summary(body), "• 支持续读\n• 修复翻页")
+        XCTAssertEqual(AppUpdater.summary("一\n二\n三\n四\n五"), "一\n二\n三\n四")
+        XCTAssertEqual(AppUpdater.summary(String(repeating: "🪴", count: 60)).count, 56)
+    }
+
     func testSemVerComparison() {
         XCTAssertTrue(AppUpdater.isNewer(current: "2.1.3", latest: "2.2.0"))
         XCTAssertTrue(AppUpdater.isNewer(current: "2.1.3-beta.1", latest: "2.1.3"))
@@ -781,6 +918,24 @@ extension CatViewerCoreTests {
         XCTAssertEqual(state.scrollResetToken, 11)
         XCTAssertEqual(state.pages[2], old.next)
         XCTAssertEqual(state.result.value?.next, old.next)
+    }
+
+    func testFolderStripSnapsToCompleteSlots() {
+        for width: CGFloat in [145, 246, 350, 666, 942, 1300] {
+            for minimum: CGFloat in [100, 145, 220] {
+                let layout = FolderStripLayout(width: width, count: 10, minimum: minimum)
+                XCTAssertEqual(CGFloat(layout.visible) * layout.stride - layout.gap, width, accuracy: 0.01)
+                XCTAssertEqual(layout.origin(near: -300), 0)
+                XCTAssertEqual(layout.origin(near: 9999), layout.maximum)
+                for slot in 0..<10 {
+                    for x: CGFloat in [0, 300, 1000] {
+                        let start = layout.origin(near: x, revealing: slot)
+                        XCTAssertTrue((start..<(start + layout.visible)).contains(slot))
+                        XCTAssertEqual(layout.origin(near: CGFloat(start) * layout.stride), start)
+                    }
+                }
+            }
+        }
     }
 
     func testFolderChangeOnlyRemovesFromPreviousFolder() throws {

@@ -812,6 +812,13 @@ fun ShelfScreen(
 ) {
     val shelfValue by vm.shelf.collectAsStateWithLifecycle()
     val shelf = enumOr(shelfValue, Shelf.Cloud)
+    LaunchedEffect(shelf) {
+        if (shelf == Shelf.History) {
+            vm.app.historySync.schedule()
+            delay(6000)
+            vm.app.historySync.schedule()
+        }
+    }
     val entries by vm.library.collectAsStateWithLifecycle()
     val state by vm.cloud.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
@@ -887,6 +894,14 @@ fun ShelfScreen(
                         .filter { entry -> if (shelf == Shelf.Local) entry.favorite else entry.page > 0 }
                         .sortedByDescending(Entry::timestamp)
                         .map { it.gallery.withPalette(palette) }
+                }
+            }
+            if (shelf == Shelf.History) {
+                LaunchedEffect(localGrid, session.cacheKey) {
+                    snapshotFlow {
+                        localGrid.layoutInfo.visibleItemsInfo.mapNotNull { filteredGalleries.getOrNull(it.index) }
+                            .filter { it.cover.isEmpty() || it.category.isEmpty() }
+                    }.collectLatest { vm.app.historySync.repair(it) }
                 }
             }
             if (filteredGalleries.isEmpty()) {
@@ -991,7 +1006,7 @@ fun ShelfScreen(
     if (clearConfirm) {
         ConfirmDialog(
             title = "清空阅读历史？",
-            body = "将清除所有阅读进度记录，不会影响本地收藏和已下载画廊。",
+            body = "清空操作会同步到已连接的设备，保留收藏和离线下载。",
             confirmLabel = "清空",
             onDismiss = { clearConfirm = false },
             onConfirm = { clearConfirm = false; vm.clearHistory() }

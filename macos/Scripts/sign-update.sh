@@ -3,7 +3,7 @@
 set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# -eq 1 && $(basename "$1") == CatViewer-macOS-Universal.dmg ]] || fail "Usage: $0 CatViewer-macOS-Universal.dmg"
+[[ $# -ge 1 && $# -le 2 && $(basename "$1") == CatViewer-macOS-Universal.dmg ]] || fail "Usage: $0 CatViewer-macOS-Universal.dmg [release-notes.md]"
 : "${SPARKLE_BIN:?Set SPARKLE_BIN to the bin directory from the Sparkle release}"
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 dmg=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
@@ -45,6 +45,11 @@ minimum=$(info LSMinimumSystemVersion)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $build =~ ^[0-9]+$ && $minimum =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || fail "Invalid version"
 unmount
 
+# Embed the same release text used for GitHub. The notes are covered by the feed signature.
+notes=${2:-"$root/../docs/releases/$version.md"}
+[[ -f "$notes" && -s "$notes" ]] && grep -q '[^[:space:]]' "$notes" || fail "Missing release notes for $version: $notes"
+description=$(sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' "$notes")
+
 sign() { "$tools/sign_update" --account "$id" "$@"; }
 signature=$(sign -p "$dmg")
 sign --verify "$dmg" "$signature"
@@ -59,13 +64,14 @@ cat > "$feed" <<EOF
       <sparkle:version>$build</sparkle:version>
       <sparkle:shortVersionString>$version</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>$minimum</sparkle:minimumSystemVersion>
-      <description>确认安装后，CatViewer 将自动下载更新、退出并重新启动。请先完成正在进行的操作。</description>
+      <description sparkle:format="markdown">$description</description>
       <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v$version/$(basename "$dmg")"
                  length="$(stat -f%z "$dmg")" type="application/octet-stream" sparkle:edSignature="$signature"/>
     </item>
   </channel>
 </rss>
 EOF
+/usr/bin/xmllint --noout "$feed"
 sign "$feed"
 sign --verify "$feed"
 mv "$feed" "$root/appcast.xml"

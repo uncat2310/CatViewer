@@ -115,6 +115,7 @@ class ReaderApplication : Application(), ImageLoaderFactory {
     val preferences by lazy { PreferencesStore(this) }
     val sessions by lazy { SessionStore(this) }
     val library by lazy { LibraryStore(this) }
+    internal val historySync by lazy { HistorySync(this) }
     val downloads by lazy { DownloadStore(this) }
     val network by lazy { Network(preferences, sessions) }
     val repository by lazy { GalleryRepository(this, preferences, sessions, network, downloads) }

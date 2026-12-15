@@ -224,11 +224,18 @@ struct CatalogView: View {
         }
         .onChange(of: destination) {
             switch place {
-            case .history: lastShelf = .history
+            case .history:
+                lastShelf = .history
             case .favorites: lastShelf = .local
             case .feed(.cloud): lastShelf = .cloud
             default: break
             }
+        }
+        .task(id: destination) {
+            guard place == .history else { return }
+            model.syncHistory()
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { model.syncHistory() }
         }
         .onDisappear { cancelAppend() }
         .onChange(of: model.preferences.site) {
@@ -280,6 +287,12 @@ struct CatalogView: View {
             }
         }
         .task(id: localKey) { await updateLocal() }
+        .task(id: place == .history ? items.filter { $0.cover.isEmpty || $0.category.isEmpty }.map(\.url) : []) {
+            guard place == .history else { return }
+            await model.historySync.repair(
+                items, store: model.library, repository: model.repository,
+                session: model.session, minutes: model.preferences.metaMinutes, update: model.updateHistory)
+        }
         .sheet(isPresented: $webLogin, onDismiss: finishLogin) { WebLogin(model: model) }
         .sheet(item: $editing) { CloudEditor(model: model, gallery: $0, changed: favoriteChanged) }
         .sheet(item: $archiving) { ArchiveSheet(model: model, gallery: $0, archiveURL: nil) }
@@ -290,7 +303,7 @@ struct CatalogView: View {
                 reset()
             }
         } message: {
-            Text("清除所有画廊的阅读进度，保留本地收藏和离线下载。")
+            Text("清空操作会同步到已连接的设备，保留收藏和离线下载。")
         }
         .alert(
             "移出云端收藏？",

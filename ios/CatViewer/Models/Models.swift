@@ -313,6 +313,7 @@ struct Gallery: Codable, Hashable, Identifiable, Sendable {
     let posted: String
     var highlights: [UInt32]?
     var catalogTags: [CatalogTag]?
+    var historyUploader: String?
     let gid: String
     let key: String
 

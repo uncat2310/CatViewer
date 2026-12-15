@@ -1,6 +1,6 @@
 [package]
 name = "catviewer-desktop"
-version = "3.1.7"
+version = "3.1.8"
 edition = "2024"
 license = "GPL-3.0-only"
 build = "build.rs"
@@ -9,6 +9,8 @@ build = "build.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+ring = "0.17"
+base64 = "0.22"
 crc32fast = "1"
 tauri = { version = "2", features = [] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "system-proxy", "gzip", "brotli", "deflate", "json", "socks", "charset"] }
@@ -25,6 +27,7 @@ zip = { version = "4.6", default-features = false, features = ["deflate-flate2"]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 rfd = { version = "0.17", default-features = false }
 windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_System_Com"] }
 png = "0.18"

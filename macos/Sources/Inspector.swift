@@ -230,7 +230,7 @@ struct Inspector: View {
             Button("清除", role: .destructive) { model.forget(book) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("下次打开此画廊将从第 1 页开始。")
+            Text("下次从第 1 页开始。清除操作会同步到已连接的设备。")
         }
     }
 
@@ -462,7 +462,9 @@ struct CloudEditor: View {
             Text(gallery.title).lineLimit(2).foregroundStyle(.secondary)
             if let options, loadedMember == model.session.member {
                 Picker("收藏夹", selection: $slot) {
-                    ForEach(options.folders) { folder in Text(folder.displayName).tag(folder.slot) }
+                    ForEach(options.folders.sorted(by: FavoriteFolder.namedFirst)) { folder in
+                        Text(folder.displayName).tag(folder.slot)
+                    }
                 }
                 TextField("备注", text: $note, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
                     .onChange(of: note) { if note.count > 200 { note = String(note.prefix(200)) } }

@@ -73,7 +73,11 @@ struct LibraryView: View {
                         emptyTitle: "还没有阅读记录",
                         emptyDesc: "阅读过的画廊会自动保存进度在这里。",
                         emptyIcon: "clock"
-                    )
+                    ).task {
+                        appState.syncHistory()
+                        try? await Task.sleep(for: .seconds(6))
+                        if !Task.isCancelled { appState.syncHistory() }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -136,7 +140,7 @@ struct LibraryView: View {
                 appState.clearHistory()
             }
         } message: {
-            Text("将清除所有阅读进度记录，不影响本地收藏与离线下载。")
+            Text("清空操作会同步到已连接的设备，保留收藏和离线下载。")
         }
         .onChange(of: shelf) { _, _ in visibleLocalCount = 60 }
         .onChange(of: localSearch) { _, _ in visibleLocalCount = 60 }
@@ -201,6 +205,9 @@ struct LibraryView: View {
                     .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
                     .padding(.vertical, 10)
                 }
+                .refreshable {
+                    await appState.refreshCatalog(cloud.request)
+                }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     CloudFoldersBar(
                         folders: cloud.result.value?.folders ?? [], selected: cloud.request.folder,
@@ -211,14 +218,11 @@ struct LibraryView: View {
                     .id(appState.session.cacheKey)
                     .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)
                     .padding(.vertical, 5)
-                    .background(.bar)
+                    .background(CatTheme.canvas)
                 }
                 .onCatalogVisibilityChange(scrolledPastTop: $cloudScrolledPastTop) { index in
                     guard appState.libraryPath.isEmpty, appState.readerRequest == nil else { return }
                     appState.updateVisiblePage(isCloud: true, itemIndex: index)
-                }
-                .refreshable {
-                    await appState.refreshCatalog(cloud.request)
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let catalog = cloud.result.value, !catalog.galleries.isEmpty {
@@ -282,6 +286,13 @@ struct LibraryView: View {
                             appState.openDetail(gallery)
                         }
 
+                        .task(id: shelf == .history ? sliced.filter { $0.cover.isEmpty || $0.category.isEmpty }.map(\.url) : []) {
+                            guard shelf == .history else { return }
+                            await appState.historySync.repair(
+                                sliced, store: appState.libraryStore, repository: appState.repository,
+                                session: appState.session, minutes: appState.preferences.metaMinutes,
+                                update: appState.updateHistory)
+                        }
                         if sliced.count < galleries.count {
                             Button {
                                 visibleLocalCount += 60

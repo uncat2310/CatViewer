@@ -33,7 +33,7 @@ struct CloudFavoritesSheet: View {
                     Form {
                         Section {
                             Picker("收藏夹", selection: $selectedSlot) {
-                                ForEach(options.folders) { folder in
+                                ForEach(options.folders.sorted(by: FavoriteFolder.namedFirst)) { folder in
                                     HStack {
                                         CategoryDot(color: CatTheme.favoriteSlotColor(folder.slot), size: 9)
                                         Text(folder.displayName)

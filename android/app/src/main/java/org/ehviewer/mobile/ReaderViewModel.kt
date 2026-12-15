@@ -188,6 +188,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     val accountError = MutableStateFlow<String?>(null)
     val quota = MutableStateFlow(Load<ImageQuota>())
     val updateInfo = MutableStateFlow(Load<AppUpdateInfo>())
+    val revealUpdate = MutableStateFlow(false)
     val updateProgress = MutableStateFlow<UpdateDownloadProgress?>(null)
     val cacheBytes = MutableStateFlow<Long?>(null)
     val message = MutableStateFlow<String?>(null)
@@ -275,6 +276,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         if (target == Section.Library && activeShelf() == Shelf.Cloud) {
             updateCatalog(_cloud.value.request)
         }
+        revealUpdate.value = target == Section.Settings && updateInfo.value.value?.hasUpdate == true
         if (target == Section.Settings) {
             refreshCacheSize()
             if (session.value.connected && quota.value.value == null && !quota.value.busy) imageQuota()
@@ -825,9 +827,11 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         if (_reader.value?.gallery?.key != gallery.key) return
         saved["readingPage"] = page
         app.library.progress(gallery, page)
+        app.historySync.progress()
     }
 
     fun closeReader() {
+        app.historySync.schedule()
         saved["reading"] = false
         _reader.value = null
         if (_detail.value == null) saved.remove<String>("detail")
@@ -1006,6 +1010,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
 
     fun clearHistory() {
         app.library.clearHistory()
+        app.historySync.deleted("*")
         message.value = "已清空阅读历史"
     }
 
@@ -1027,6 +1032,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 onSuccess = { info ->
                     if (downloadedApk?.first != info.latestVersion) downloadedApk = null
                     updateInfo.value = Load(info)
+                    if (manual && info.hasUpdate && section.value == Section.Settings.name) revealUpdate.value = true
                     if (manual && !info.hasUpdate) {
                         message.value = "当前已是最新版本 v${info.currentVersion}"
                     }

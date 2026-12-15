@@ -366,7 +366,7 @@ pub fn account_palette(html: &str) -> Result<BTreeMap<String, u32>, String> {
     Ok(colors)
 }
 
-fn translated_tag(namespace: &str, tag: &str) -> Option<String> {
+pub(crate) fn translated_tag(namespace: &str, tag: &str) -> Option<String> {
     static NAMES: LazyLock<std::collections::HashMap<String, String>> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../shared/tags/TagTranslations.json"))
             .expect("bundled tag dictionary")

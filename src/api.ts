@@ -57,7 +57,12 @@ export function pageSrc(
   return `${EHIMG_BASE}/page?${params.toString()}`;
 }
 
+export type HistoryProfile = { user: string; address: string; token: string; auto: boolean; device?: string };
 export const api = {
+  historyAuto: (enabled: boolean) => invoke<void>('history_auto', { enabled }),
+  historyProfile: () => invoke<HistoryProfile | null>('history_profile'),
+  historySync: (profile: HistoryProfile | null, automatic = false) =>
+    invoke<HistoryProfile | null>('history_sync', { profile, automatic }),
   renameFolder: (slot: number, name: string) => invoke<void>('rename_cloud_folder', { slot, name }),
   comment: (url: string, text: string) => invoke<void>('post_gallery_comment', { url, text }),
   localOpen: (kind: string) => invoke<LocalBook | null>('local_open', { kind }),
@@ -174,6 +179,7 @@ export const api = {
   clearCache: () => invoke<CacheStats>('clear_cache'),
 
   libraryList: () => invoke<Entry[]>('library_list'),
+  repairHistory: (url: string) => invoke<Entry | null>('repair_history', { url }),
 
   libraryUpdate: (args: {
     gallery: Gallery;

@@ -809,7 +809,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                 Modifier.selectableGroup(),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                options.folders.chunked(2).forEach { pair ->
+                                options.folders.namedFirst().chunked(2).forEach { pair ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         pair.forEach { folder ->
                                             val active = slot == folder.slot
@@ -936,10 +936,10 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
 
         "clear" -> ConfirmDialog(
             title = "清除阅读进度？",
-            body = "此画廊下次打开将从第 1 页开始阅读。",
+            body = "下次从第 1 页开始。清除操作会同步到已连接的设备。",
             confirmLabel = "清除",
             onDismiss = { modal = "" },
-            onConfirm = { vm.app.library.removeProgress(gallery); modal = "" }
+            onConfirm = { vm.app.library.removeProgress(gallery); vm.app.historySync.deleted(gallery.url); modal = "" }
         )
     }
 }

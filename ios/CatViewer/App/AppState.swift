@@ -103,6 +103,17 @@ final class AppState {
     let sessionStore = KeychainSessionStore()
     let preferencesStore = PreferencesStore()
     let libraryStore = LibraryStore()
+    let historySync = HistorySync()
+    func syncHistory(_ delay: Int = 300) {
+        historySync.schedule(libraryStore, delay: delay, update: updateHistory)
+    }
+    func updateHistory(_ latest: [String: LibraryEntry]) {
+        library = latest
+        let history = latest.values.filter { $0.page > 0 }.sorted { $0.timestamp > $1.timestamp }
+        latestResumeEntry = history.first
+        readingHistoryGalleries = history.map(\.gallery)
+        localFavoriteGalleries = localFavoriteGalleries.map { latest[$0.key]?.gallery ?? $0 }
+    }
     let downloadStore = DownloadStore()
     let imageCache = ImageCache()
     let network: NetworkClient
@@ -184,6 +195,7 @@ final class AppState {
             self.latestResumeEntry = derived.latestResume
             self.localFavoriteGalleries = derived.favorites
             self.readingHistoryGalleries = derived.history
+            syncHistory()
         }
         loadCatalog(browseState.request)
         if preferences.autoCheckUpdates {
@@ -202,21 +214,15 @@ final class AppState {
         _ entries: [String: LibraryEntry]
     ) async -> (latestResume: LibraryEntry?, favorites: [Gallery], history: [Gallery]) {
         await Task.detached(priority: .userInitiated) {
-            var latest: LibraryEntry?
             var favEntries: [LibraryEntry] = []
             var histEntries: [LibraryEntry] = []
             for entry in entries.values {
                 if entry.favorite { favEntries.append(entry) }
-                if entry.page > 0 {
-                    histEntries.append(entry)
-                    if latest == nil || entry.timestamp > latest!.timestamp {
-                        latest = entry
-                    }
-                }
+                if entry.page > 0 { histEntries.append(entry) }
             }
             favEntries.sort { $0.timestamp > $1.timestamp }
             histEntries.sort { $0.timestamp > $1.timestamp }
-            return (latest, favEntries.map(\.gallery), histEntries.map(\.gallery))
+            return (histEntries.first, favEntries.map(\.gallery), histEntries.map(\.gallery))
         }.value
     }
 
@@ -746,6 +752,7 @@ final class AppState {
 
     func recordProgress(gallery: Gallery, page: Int) {
         guard let updated = libraryStore.recordProgress(gallery: gallery, page: page) else { return }
+        historySync.progress(libraryStore, update: updateHistory)
         library[gallery.key] = updated
         if latestResumeEntry == nil || updated.timestamp >= latestResumeEntry!.timestamp {
             latestResumeEntry = updated
@@ -780,11 +787,15 @@ final class AppState {
         if latestResumeEntry?.gallery.key == gallery.key {
             latestResumeEntry = readingHistoryGalleries.first.flatMap { library[$0.key] }
         }
+        historySync.deleted(gallery.url)
+        syncHistory()
         showToast("已清除阅读进度")
     }
 
     func clearHistory() {
+        historySync.deleted("*")
         library = libraryStore.clearHistory()
+        syncHistory()
         latestResumeEntry = nil
         readingHistoryGalleries = []
         showToast("已清空阅读历史")

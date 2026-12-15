@@ -329,11 +329,12 @@ enum HTMLParser {
             group.tags.compactMap { CatalogTag("\(group.namespace):\($0)", color: group.colors[$0]) }
         }
         if !parsedTags.isEmpty { gallery.catalogTags = parsedTags }
+        gallery.historyUploader = doc.byId("gdn")?.first(tag: "a")?.text
         let favoriteLabel = doc.byId("favoritelink")?.text ?? ""
         return GalleryDetail(
             gallery: gallery,
             originalTitle: doc.byId("gj")?.text ?? "",
-            uploader: doc.byId("gdn")?.first(tag: "a")?.text ?? "",
+            uploader: gallery.historyUploader ?? "",
             size: info["File Size"] ?? "",
             favoritedCount: favLocalized,
             isCloudFavorite: !favoriteLabel.isEmpty && favoriteLabel.caseInsensitiveCompare("Add to Favorites") != .orderedSame,

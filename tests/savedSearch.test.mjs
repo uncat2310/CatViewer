@@ -2,6 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localTags, taggedGallery, readSearches, tagColor, tagPaint, validSearch } from '../src/savedSearch.ts';
 
+test('tag color indexes preserve the first match and follow palette replacements', () => {
+  const group = { namespace: 'artist' };
+  const items = [{ key: 'artist:a', color: 0 }, { key: 'artist:a', color: 25 }];
+  assert.equal(tagColor(group, 'A', items), 0);
+  assert.equal(tagColor(group, 'A', items.slice(1)), 25);
+  assert.equal(tagColor(group, 'A', items), 0);
+});
+
 test('saved searches keep the original tag operators and category mask', () => {
   const saved = [{ query: 'language:"japanese$" artist:one', mask: 17 }, { query: '', mask: 2 }];
   assert.deepEqual(readSearches(JSON.stringify(saved), 1023), saved);

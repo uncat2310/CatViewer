@@ -201,6 +201,7 @@ object HtmlParser {
                 rating = doc.selectedText("#rating_label").removePrefix("Average: ").takeIf { it.toFloatOrNull() != null }.orEmpty(),
                 posted = info["Posted"].orEmpty(),
                 id = gid,
+                historyUploader = doc.selectedText("#gdn a"),
                 tagKeys = tags.flatMap { (ns, values) -> values.map { TagTools.key(ns, it) } },
                 tagColors = tagColors,
                 highlights = tagColors.values.distinct().take(4)

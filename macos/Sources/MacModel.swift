@@ -15,6 +15,15 @@ enum Book: Codable, Hashable {
 @MainActor @Observable
 final class MacModel {
     let library = LibraryStore()
+    let historySync = HistorySync()
+    func syncHistory(_ delay: Int = 300) {
+        historySync.schedule(library, delay: delay, update: updateHistory)
+    }
+    func updateHistory(_ latest: [String: LibraryEntry]) {
+        entries = latest
+        lastRead = nil
+        libraryRevision += 1
+    }
     let files = DownloadStore()
     let covers = ImageCache()
     let updates = UpdateCheck()
@@ -118,7 +127,9 @@ final class MacModel {
     }
 
     func clearHistory() {
+        historySync.deleted("*")
         entries = library.clearHistory()
+        syncHistory()
         lastRead = nil
         libraryRevision += 1
     }
@@ -126,6 +137,9 @@ final class MacModel {
     func forget(_ gallery: Gallery) {
         libraryRevision += 1
         let item = library.removeProgress(gallery: gallery)
+        historySync.deleted(gallery.url)
+        syncHistory()
+        lastRead = nil
         entries[gallery.key] = item?.favorite == true ? item : nil
     }
 
@@ -134,6 +148,7 @@ final class MacModel {
         case .gallery(let gallery, _, _):
             if let item = library.recordProgress(gallery: gallery, page: page) {
                 if entries[gallery.key]?.page ?? 0 == 0 || lastRead != gallery.key { libraryRevision += 1 }
+                historySync.progress(library, update: updateHistory)
                 lastRead = gallery.key
                 entries[gallery.key] = item
             }

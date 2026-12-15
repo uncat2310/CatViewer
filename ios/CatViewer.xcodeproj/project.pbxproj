@@ -18,6 +18,7 @@
 		CDF2F5FCF51D53FBDE80D0E8 /* ImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49B26771A8DB4DA991EFE793 /* ImageCache.swift */; };
 		661537DEEBF81DE37A57A922 /* NetworkClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D94C23A2781CAC57BA4D340D /* NetworkClient.swift */; };
 		590BB01F5E79B5FABB29C6A4 /* Stores.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CBD802A51F1AEC57E64F889 /* Stores.swift */; };
+		E6239A21B21C9AD9D31F11D1 /* HistorySync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6239A21B21C9AD9D31F11D0 /* HistorySync.swift */; };
 		345ADF4C12E162D4F355B155 /* ZipWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C4A500CC12308AE9CC8987B /* ZipWriter.swift */; };
 		4928630334C39ABDEE31E7A8 /* CatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6394A9A117019A6C55AEA611 /* CatTheme.swift */; };
 		4701AADFDA2DF2AD5BBFAD52 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3640DC529758E36F00CCE39 /* Components.swift */; };
@@ -63,6 +64,7 @@
 		49B26771A8DB4DA991EFE793 /* ImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ImageCache.swift; path = "CatViewer/Core/ImageCache.swift"; sourceTree = SOURCE_ROOT; };
 		D94C23A2781CAC57BA4D340D /* NetworkClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NetworkClient.swift; path = "CatViewer/Core/NetworkClient.swift"; sourceTree = SOURCE_ROOT; };
 		8CBD802A51F1AEC57E64F889 /* Stores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Stores.swift; path = "CatViewer/Core/Stores.swift"; sourceTree = SOURCE_ROOT; };
+		E6239A21B21C9AD9D31F11D0 /* HistorySync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HistorySync.swift; path = "CatViewer/Core/HistorySync.swift"; sourceTree = SOURCE_ROOT; };
 		7C4A500CC12308AE9CC8987B /* ZipWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ZipWriter.swift; path = "CatViewer/Core/ZipWriter.swift"; sourceTree = SOURCE_ROOT; };
 		6394A9A117019A6C55AEA611 /* CatTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CatTheme.swift; path = "CatViewer/DesignSystem/CatTheme.swift"; sourceTree = SOURCE_ROOT; };
 		D3640DC529758E36F00CCE39 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Components.swift; path = "CatViewer/DesignSystem/Components.swift"; sourceTree = SOURCE_ROOT; };
@@ -121,6 +123,7 @@
 				49B26771A8DB4DA991EFE793 /* ImageCache.swift */,
 				D94C23A2781CAC57BA4D340D /* NetworkClient.swift */,
 				8CBD802A51F1AEC57E64F889 /* Stores.swift */,
+				E6239A21B21C9AD9D31F11D0 /* HistorySync.swift */,
 				7C4A500CC12308AE9CC8987B /* ZipWriter.swift */,
 				6394A9A117019A6C55AEA611 /* CatTheme.swift */,
 				D3640DC529758E36F00CCE39 /* Components.swift */,
@@ -244,6 +247,7 @@
 				CDF2F5FCF51D53FBDE80D0E8 /* ImageCache.swift in Sources */,
 				661537DEEBF81DE37A57A922 /* NetworkClient.swift in Sources */,
 				590BB01F5E79B5FABB29C6A4 /* Stores.swift in Sources */,
+				E6239A21B21C9AD9D31F11D1 /* HistorySync.swift in Sources */,
 				345ADF4C12E162D4F355B155 /* ZipWriter.swift in Sources */,
 				4928630334C39ABDEE31E7A8 /* CatTheme.swift in Sources */,
 				4701AADFDA2DF2AD5BBFAD52 /* Components.swift in Sources */,
@@ -287,10 +291,10 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 30109;
+				CURRENT_PROJECT_VERSION = 30110;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 3.1.7;
+				MARKETING_VERSION = 3.1.8;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -307,10 +311,10 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 30109;
+				CURRENT_PROJECT_VERSION = 30110;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 3.1.7;
+				MARKETING_VERSION = 3.1.8;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";

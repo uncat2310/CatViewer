@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -102,11 +104,23 @@ private fun <T> AppearanceSetting(
 fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
+    var showSync by remember { mutableStateOf(false) }
+    val syncStatus by vm.app.historySync.message.collectAsStateWithLifecycle()
+    if (showSync) HistorySheet(vm.app.historySync) { showSync = false }
     val busy by vm.accountBusy.collectAsStateWithLifecycle()
     val error by vm.accountError.collectAsStateWithLifecycle()
     val quota by vm.quota.collectAsStateWithLifecycle()
     val updateState by vm.updateInfo.collectAsStateWithLifecycle()
     val updateProgress by vm.updateProgress.collectAsStateWithLifecycle()
+    val revealUpdate by vm.revealUpdate.collectAsStateWithLifecycle()
+    val settingsList = rememberLazyListState()
+    LaunchedEffect(revealUpdate) {
+        if (revealUpdate) {
+            // One lazy item per section, after account, appearance, reading and network.
+            settingsList.scrollToItem(4)
+            vm.revealUpdate.value = false
+        }
+    }
     val bytes by vm.cacheBytes.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -139,16 +153,19 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
     val extra = LocalEhColors.current
 
     Column(Modifier.fillMaxSize().topSafePadding()) {
-        ScreenTitle("设置", showDivider = true)
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            ScreenTitle("设置", modifier = Modifier.widthIn(max = 760.dp), showDivider = true)
+        }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
+                state = settingsList,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPad),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.widthIn(max = 760.dp).fillMaxSize().clipToBounds()
             ) {
             // 1. Account & Image Quota Group (Apple ID-style progressive disclosure)
             item(key = "account") {
-                InsetGroup(title = "账号与站点") {
+                InsetGroup(titleInset = 16.dp, title = "账号与站点") {
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -240,7 +257,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         }
                     }
 
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
 
                     InsetRow(
                         title = "标签配色",
@@ -254,7 +271,10 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                             }
                         }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
+
+                    InsetRow("阅读记录同步", subtitle = syncStatus, value = "设置", onClick = { showSync = true })
+                    InsetDivider(endInset = 16.dp)
 
                     // Structured Image Quota Row (pill aligned with title, full-width summary below)
                     Column(
@@ -333,7 +353,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
 
             // 2. Appearance Group (Inline Segmented Controls!)
             item(key = "appearance") {
-                InsetGroup(title = "外观") {
+                InsetGroup(titleInset = 16.dp, title = "外观") {
                     AppearanceSetting(
                         title = "界面主题",
                         items = Appearance.entries,
@@ -341,7 +361,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         label = Appearance::label,
                         onSelect = { theme -> store.update { it.copy(appearance = theme) } }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     AppearanceSetting(
                         title = "画廊列表布局",
                         items = catalogLayoutOptions,
@@ -349,7 +369,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         label = { if (it) "详细列表" else "封面网格" },
                         onSelect = { compact -> store.update { it.copy(compactCatalog = compact) } }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     AppearanceSetting(
                         title = "列表浏览方式",
                         items = browsePagingOptions,
@@ -362,27 +382,27 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
 
             // 3. Reading & Image Quality Group
             item(key = "reading") {
-                InsetGroup(title = "阅读与画质") {
+                InsetGroup(titleInset = 16.dp, title = "阅读与画质") {
                     InsetRow(
                         title = "默认阅读模式",
                         value = prefs.mode.label,
                         onClick = { sheet = "mode" }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     InsetRow(
                         title = "图片画质",
                         subtitle = prefs.quality.subtitle,
                         value = prefs.quality.label,
                         onClick = { sheet = "quality" }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     if (prefs.mode != ReadingMode.Scroll) {
                         InsetRow(
                             title = "画面适配方式",
                             value = prefs.fit.label,
                             onClick = { sheet = "fit" }
                         )
-                        InsetDivider()
+                        InsetDivider(endInset = 16.dp)
                     }
                     InsetRow(
                         title = "预读页数",
@@ -390,44 +410,44 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         value = if (prefs.prefetch == 0) "关闭" else "${prefs.prefetch} 页",
                         onClick = { sheet = "prefetch" }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     ReaderToggleRows(prefs, store)
                 }
             }
 
             // 4. Network & Cache Storage Group
             item(key = "network") {
-                InsetGroup(title = "网络与缓存") {
+                InsetGroup(titleInset = 16.dp, title = "网络与缓存") {
                     InsetRow(
                         title = "自定义代理",
                         subtitle = if (prefs.proxy.isBlank()) "当前跟随系统网络 / VPN" else prefs.proxy,
                         value = if (prefs.proxy.isBlank()) "系统默认" else "已开启",
                         onClick = { dialog = "proxy" }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     InsetRow(
                         title = "离线下载并发数",
                         subtitle = "优先原图最多同时下载 2 张，严格原图每次 1 张",
                         value = "${prefs.downloadParallelism} 线程",
                         onClick = { sheet = "parallel" }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     SettingsSwitch("仅在 Wi-Fi 下离线下载", prefs.wifiOnlyDownload) { on ->
                         store.update { it.copy(wifiOnlyDownload = on) }
                     }
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     InsetRow(
                         title = "列表与详情缓存时长",
                         value = if (prefs.metaMinutes == 0) "关闭" else "${prefs.metaMinutes} 分钟",
                         onClick = { sheet = "meta" }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     InsetRow(
                         title = "图片缓存上限",
                         value = "${prefs.cacheMb} MB",
                         onClick = { sheet = "cacheMb" }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     // Visual Cache Meter Row
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -463,11 +483,11 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                 val hasNew = uInfo?.hasUpdate == true
                 val progress = updateProgress
                 val downloading = progress != null
-                InsetGroup(title = "软件更新") {
+                InsetGroup(titleInset = 16.dp, title = "软件更新") {
                     SettingsSwitch("启动时检查更新", prefs.autoCheckUpdates) { on ->
                         store.update { it.copy(autoCheckUpdates = on) }
                     }
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -479,19 +499,13 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        "当前版本 v$CURRENT_APP_VERSION",
+                                        if (hasNew) "新版 v${uInfo?.latestVersion}" else "当前版本 v$CURRENT_APP_VERSION",
                                         style = MaterialTheme.typography.bodyLarge.copy(
                                             fontWeight = FontWeight.Medium,
                                             fontFeatureSettings = "tnum"
                                         )
                                     )
-                                    if (uInfo != null && uInfo.hasUpdate) {
-                                        StatusPill(
-                                            text = "新版 v${uInfo.latestVersion}",
-                                            containerColor = colors.primaryContainer,
-                                            contentColor = colors.primary
-                                        )
-                                    } else if (uInfo != null && updateState.error == null) {
+                                    if (!hasNew && uInfo != null && updateState.error == null) {
                                         StatusPill(
                                             text = "已是最新",
                                             containerColor = extra.successContainer,
@@ -504,7 +518,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                                     updateState.busy -> "正在连接 GitHub 检查更新…"
                                     updateState.error != null -> updateState.error.orEmpty()
                                     uInfo != null && uInfo.hasUpdate -> buildString {
-                                        append("发现新版本 v${uInfo.latestVersion}")
+                                        append("当前版本 v$CURRENT_APP_VERSION")
                                         if (uInfo.assetSize > 0L) append(" · ${storageSize(uInfo.assetSize)}")
                                     }
                                     uInfo != null -> "当前已是 GitHub 最新发布版本"
@@ -546,13 +560,12 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         }
 
                         if (!downloading && uInfo != null && uInfo.hasUpdate) {
-                            if (uInfo.releaseNotes.isNotBlank()) {
-                                Text(
-                                    uInfo.releaseNotes.take(400),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant
-                                )
-                            }
+                            Text("更新说明", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                uInfo.releaseNotes.ifBlank { "此版本未附更新说明，可查看发布页。" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurface
+                            )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 TextButton(onClick = {
                                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uInfo.releaseUrl.toUri())) }
@@ -565,7 +578,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
 
             // 6. About Group
             item(key = "about") {
-                InsetGroup(title = "关于") {
+                InsetGroup(titleInset = 16.dp, title = "关于") {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -585,7 +598,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                             )
                         }
                     }
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     InsetRow(
                         title = "恢复推荐默认设置",
                         subtitle = "重置阅读、预读与缓存参数为最佳开箱配置（不影响账号与代理）",
@@ -648,12 +661,12 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                         value = if (session.privateReady) "已就绪" else "点击获取",
                         onClick = { sheet = ""; vm.refreshPass() }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     InsetRow(
                         title = "验证当前会话",
                         onClick = { sheet = ""; vm.probeSession() }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     InsetRow(
                         title = "切换 / 重新登录",
                         onClick = {
@@ -662,7 +675,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                             vm.setLogin(true)
                         }
                     )
-                    InsetDivider()
+                    InsetDivider(endInset = 16.dp)
                     InsetRow(
                         title = "导入 Cookie",
                         onClick = { sheet = ""; dialog = "cookies" }
@@ -790,7 +803,7 @@ fun SettingsScreen(vm: ReaderViewModel, bottomPad: Dp = 84.dp) {
                                         Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
                                     }
                                 }
-                                if (idx < spec.options.lastIndex) InsetDivider()
+                                if (idx < spec.options.lastIndex) InsetDivider(endInset = 16.dp)
                             }
                         }
                     }

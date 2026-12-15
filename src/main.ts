@@ -1,7 +1,10 @@
+import { releaseNotes } from './releaseNotes';
+import { cachePollDelay, progressDelay } from './historyTiming';
+import { bindFolderStrip, namedFirst } from './folderStrip';
 import { readSearches, validSearch, tagColor, tagPaint, localTags, taggedGallery, type SavedSearch } from './savedSearch';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { api, localImage, pageSrc, thumbSrc } from './api';
+import { type HistoryProfile, api, localImage, pageSrc, thumbSrc } from './api';
 import { bindReaderMotion, firstPaint, turnDirection, waitForSpread } from './readerMotion';
 import { ReaderPreviews } from './readerPreview';
 import appLogoUrl from './assets/app-logo.png';
@@ -31,7 +34,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.7';
+const APP_VERSION = '3.1.8';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -116,6 +119,8 @@ const ICONS: Record<string, string> = {
   winClose: '<path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/>',
   minus: '<path d="M5 12h14"/>',
   plus: '<path d="M5 12h14M12 5v14"/>',
+  rename: '<path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4"/>',
+  folderMore: '<path d="m5 6 6 6-6 6m8-12 6 6-6 6"/>',
   pagePicker: '<path d="m7 9 5-5 5 5M7 15l5 5 5-5"/>',
   arrowUp: '<path d="M12 18.5V5.5m0 0-5 5M12 5.5l5 5"/>',
   pages: '<rect x="3.5" y="5" width="7" height="14" rx="1.6"/><rect x="13.5" y="5" width="7" height="14" rx="1.6"/>',
@@ -256,7 +261,7 @@ function invalidateCloudTabs() {
   tabStates.delete(tabKey('private', 'cloud_favorites'));
 }
 let preferredFavSection: 'cloud_favorites' | 'favorites' = 'favorites';
-let cloudFavSlotsCache: CloudFavSlot[] | null = null;
+let cloudFavSlotsCache: (CloudFavSlot & { count?: number })[] | null = null;
 
 // Auto-update state
 let updateInfo: UpdateInfo | null = null;
@@ -347,6 +352,7 @@ let readerHudHidden = false;
 let readerFullscreen = false;
 let readerCachedPages = new Set<number>();
 let readerReturnView: 'detail' | 'downloads' | 'list' = 'detail';
+let wakeCachePoll: (() => void) | undefined;
 let cancelCachePoll: (() => void) | null = null;
 let webtoonObserver: IntersectionObserver | null = null;
 let webtoonScrollCleanup: (() => void) | null = null;
@@ -426,7 +432,7 @@ function patchArmedDestructiveInPlace(key: string | null, armed: boolean): boole
     if (!btn) return false;
     btn.classList.toggle('armed', armed);
     const span = btn.querySelector('span');
-    if (span) span.textContent = armed ? '确认清空历史？' : '清空历史';
+    if (span) span.textContent = armed ? '确认清空？已连接设备也会清空' : '清空历史';
     return true;
   }
   if (key === 'clear-cache') {
@@ -684,7 +690,9 @@ async function runWithDeferredSkeleton(
 ) {
   clearSkeletonTimer();
   errorText = '';
-  const switching = view === section && isFeedSection(section) && !catalog;
+  const outgoingFolders = section === 'cloud_favorites'
+    && document.querySelector('.fav-folder-bar + .gallery-grid:has(.gallery-card)');
+  const switching = view === section && isFeedSection(section) && !catalog && !outgoingFolders;
   if (switching) {
     loading = true;
     renderShell(false, false);
@@ -763,6 +771,7 @@ async function loadCatalog(
           slot: f.slot,
           name: f.name,
           color: f.color,
+          count: f.count,
         }));
       }
       cursor = data.current_url || nextCursor;
@@ -1252,6 +1261,11 @@ function saveReadProgress(gallery: Gallery, page: number, total: number) {
   pendingProgress = { gallery, page, total };
   if (progressSaveTimer !== null) window.clearTimeout(progressSaveTimer);
   progressSaveTimer = window.setTimeout(flushReadProgress, 1200);
+  if (!gallery.url.startsWith('local:')) {
+    const now = performance.now();
+    firstTurn ??= now;
+    if (!urgentSync) queueHistory(progressDelay(now, firstTurn, lastTurnSync), true);
+  }
 }
 
 async function shareGallery(gallery: Gallery, urlOnly = false) {
@@ -2153,21 +2167,19 @@ function renderCatalogView(): string {
   const folderBarHtml = section === 'cloud_favorites'
     ? `<div class="fav-folder-bar" role="group" aria-label="云端收藏分类">
         <button type="button" aria-pressed="${cloudFavCat === null}" class="fav-folder-pill${cloudFavCat === null ? ' active' : ''}" data-fav-folder="all">全部</button>
-        <div class="fav-folder-scroll">
-          ${defaultCloudFavSlots().map(f => {
-            const count = catalog?.fav_folders.find(folder => folder.slot === f.slot)?.count;
-            return `<button type="button" aria-pressed="${cloudFavCat === f.slot}" class="fav-folder-pill${cloudFavCat === f.slot ? ' active' : ''}" data-fav-folder="${f.slot}">
+        <div class="fav-folder-strip">
+          ${namedFirst(defaultCloudFavSlots()).map(f => {
+            const count = catalog?.fav_folders.find(folder => folder.slot === f.slot)?.count
+              ?? cloudFavSlotsCache?.find(folder => folder.slot === f.slot)?.count;
+            return `<button type="button" aria-pressed="${cloudFavCat === f.slot}" class="fav-folder-pill${cloudFavCat === f.slot ? ' active' : ''}" data-fav-folder="${f.slot}" title="${esc(folderLabel(f))}">
               <span class="card-cat-dot" style="background:${esc(f.color)}"></span>
-              <span>${esc(folderLabel(f))}</span>
+              <span class="folder-label">${esc(folderLabel(f))}</span>
               ${!count ? '' : `<span class="fav-folder-count">${count}</span>`}
             </button>`;
           }).join('')}
+          <button type="button" class="icon-btn folder-more" aria-label="更多收藏夹" title="更多收藏夹" popovertarget="ctx-menu" aria-haspopup="menu">${icon('folderMore')}</button>
         </div>
-        <select class="ui-select folder-jump" aria-label="管理收藏夹">
-          <option value="" hidden selected>管理收藏夹</option>
-          <option value="rename">重命名收藏夹…</option>
-          ${defaultCloudFavSlots().map(f => `<option value="${f.slot}">${f.slot === cloudFavCat ? '✓ ' : ''}${esc(folderLabel(f))}</option>`).join('')}
-        </select>
+        <button type="button" class="btn folder-jump" aria-haspopup="dialog">管理收藏夹</button>
       </div>` : '';
 
   if (loading && !catalog) {
@@ -2424,8 +2436,55 @@ function refreshLibraryPalette() {
   }).catch(() => { if (request === paletteRequest) paletteTime = 0; });
 }
 
+const historyRepairs = new Map<string, number>();
+let repairingHistory = false;
+
+async function repairVisibleHistory() {
+  if (repairingHistory || view !== 'history' || document.hidden) return;
+  const card = [...document.querySelectorAll<HTMLElement>('.gallery-card[data-open]')].find(el => {
+    const url = el.dataset.open!;
+    const item = entries.get(url);
+    if (!item?.page || (item.gallery.cover && item.gallery.category)) return false;
+    if (url.startsWith('https://exhentai.org/') && !session.has_igneous) return false;
+    if ((historyRepairs.get(url) ?? 0) > Date.now()) return false;
+    const bounds = el.getBoundingClientRect();
+    return bounds.bottom > 0 && bounds.top < window.innerHeight;
+  });
+  if (!card) return;
+  const url = card.dataset.open!;
+  repairingHistory = true;
+  historyRepairs.set(url, Date.now() + 180000);
+  try {
+    const result = await api.repairHistory(url);
+    const current = entries.get(url);
+    if (!result || !current?.page || result.visited !== current.visited || result.page !== current.page) return;
+    entries.put({ ...current, gallery: result.gallery, total: result.total });
+    if (view !== 'history') return;
+    const live = document.querySelector<HTMLElement>('.gallery-card[data-open="' + CSS.escape(url) + '"]');
+    if (!live) return;
+    const template = document.createElement('template');
+    template.innerHTML = renderCardItemsHtml([localTags(result.gallery, activeTagPalette())]);
+    const updated = template.content.querySelector('.gallery-card');
+    if (updated) live.replaceChildren(...updated.childNodes);
+  } catch {
+    // Keep progress usable while offline or logged out.
+  } finally {
+    window.setTimeout(() => { repairingHistory = false; void repairVisibleHistory(); }, 900);
+  }
+}
+
+let repairTimer = 0;
+function scheduleHistoryRepair() {
+  if (view !== 'history' || repairingHistory) return;
+  window.clearTimeout(repairTimer);
+  repairTimer = window.setTimeout(repairVisibleHistory, 350);
+}
+document.addEventListener('scroll', scheduleHistoryRepair, { capture: true, passive: true });
+document.addEventListener('visibilitychange', scheduleHistoryRepair);
+
 function renderLocalCollection(kind: 'favorites' | 'history'): string {
   const list = entries.list(kind);
+  if (kind === 'history') scheduleHistoryRepair();
   if (list.length) refreshLibraryPalette();
 
   const totalPages = Math.max(1, Math.ceil(list.length / LOCAL_PAGE_SIZE));
@@ -2447,7 +2506,7 @@ function renderLocalCollection(kind: 'favorites' | 'history'): string {
         ? `<div class="view-strip">
             <span class="view-strip-meta">共 ${list.length.toLocaleString()} 条记录${pageHint}</span>
             <button type="button" class="btn destructive ${armedDestructive === 'clear-history' ? 'armed' : ''}" data-action="clear-history">${icon('trash', 14)}<span>${
-              armedDestructive === 'clear-history' ? '确认清空历史？' : '清空历史'
+              armedDestructive === 'clear-history' ? '确认清空？已连接设备也会清空' : '清空历史'
             }</span></button>
           </div>`
         : '';
@@ -2538,6 +2597,127 @@ function renderDownloadsView(): string {
   </div>`;
 }
 
+let syncTimer = 0;
+let historyFollowUp = 0;
+let urgentSync = false;
+let firstTurn: number | undefined;
+let lastTurnSync: number | undefined;
+let syncingHistory = false;
+let historyMessage = 'WebDAV · 在其他设备上继续阅读';
+function updateSyncMessage(message: string) {
+  historyMessage = message;
+  const status = document.querySelector('#history-status');
+  if (status) status.textContent = message;
+}
+function queueHistory(delay = 180, turning = false) {
+  urgentSync = !turning;
+  window.clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(async () => {
+    if (syncingHistory) return queueHistory(1500);
+    if (document.querySelector('#history-modal[open]')) return queueHistory(2500);
+    syncingHistory = true;
+    urgentSync = false;
+    try {
+      if (firstTurn !== undefined) {
+        lastTurnSync = performance.now();
+        firstTurn = undefined;
+        await flushReadProgress();
+      }
+      if (!await api.historySync(null, true)) return;
+      const rows = await api.libraryList();
+      entries.replace(rows);
+      if (view === 'history' || view === 'detail') renderShell(true);
+    } catch {
+      updateSyncMessage('自动同步未完成，请检查同步设置');
+    } finally { syncingHistory = false; }
+  }, delay);
+}
+function checkHistory(delay = 180) {
+  queueHistory(delay);
+  window.clearTimeout(historyFollowUp);
+  historyFollowUp = window.setTimeout(() => {
+    if (view === 'history' && document.hasFocus()) queueHistory();
+  }, 6000);
+}
+window.addEventListener('focus', () => checkHistory(600));
+window.addEventListener('blur', () => {
+  if (firstTurn !== undefined) queueHistory(0);
+});
+window.addEventListener('online', () => queueHistory(600));
+
+async function openHistorySettings() {
+  const opener = document.activeElement as HTMLElement;
+  const dialog = ensureModalDialog({
+    id: 'history-modal', titleId: 'history-title', isBusy: () => syncingHistory,
+    onClose: () => { dialog.replaceChildren(); return opener; }, setup: () => {},
+  });
+  const empty = (): HistoryProfile => ({ address: '', user: '', token: '', auto: true });
+  let saved: HistoryProfile | null;
+  try { saved = await api.historyProfile(); }
+  catch { updateSyncMessage('无法读取 Windows 加密设置'); return; }
+  const draw = (p: HistoryProfile, hint = '') => {
+    dialog.innerHTML = `<form autocomplete="off" class="modal-form">
+      <h1 id="history-title">阅读记录同步</h1>
+      <label class="modal-field">WebDAV 地址<input name="address" type="url" required placeholder="https://dav.jianguoyun.com/dav/" /></label>
+      <label class="modal-field">账号<input name="user" type="text" required /></label>
+      <label class="modal-field">应用密码<input name="token" type="password" required autocomplete="new-password" /></label>
+      <label><input name="auto" type="checkbox" /> 自动同步</label>
+      <span class="row-desc">自动创建 CatViewer 文件夹，密钥也保存在该目录。删除和清空历史也会同步。</span>
+      <span role="status" class="row-desc"></span>
+      <div class="actions modal-form-actions">
+        ${saved ? '<button type="button" class="btn" data-forget>断开</button>' : ''}
+        <button type="button" class="btn" data-close>关闭</button>
+        <button class="btn prominent" type="submit">${saved ? '立即同步' : '连接并同步'}</button>
+      </div></form>`;
+    const form = dialog.querySelector('form')!;
+    const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+    const status = form.querySelector('[role=status]')!;
+    status.textContent = hint;
+    field('address').value = p.address;
+    field('user').value = p.user;
+    field('token').value = p.token;
+    field('auto').checked = p.auto;
+    field('auto').onchange = async () => {
+      if (!saved) return;
+      const checkbox = field('auto');
+      checkbox.disabled = true;
+      try {
+        await api.historyAuto(checkbox.checked);
+        saved.auto = checkbox.checked;
+        status.textContent = checkbox.checked ? '已开启自动同步' : '已改为手动同步';
+        updateSyncMessage(status.textContent);
+      } catch (e) { checkbox.checked = saved.auto; status.textContent = errMsg(e); }
+      finally { checkbox.disabled = false; }
+    };
+    form.querySelector('[data-close]')!.addEventListener('click', () => dialog.close());
+    const submit = async (value: HistoryProfile | null) => {
+      if (syncingHistory) { status.textContent = '同步正在进行，请稍后再试'; return; }
+      syncingHistory = true;
+      const controls = form.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button,input');
+      controls.forEach(c => c.disabled = true);
+      status.textContent = '正在同步…';
+      try {
+        saved = await api.historySync(value);
+        entries.replace(await api.libraryList());
+        const message = saved ? '同步成功 · ' + new Date().toLocaleTimeString() : '已断开，云端数据保留';
+        updateSyncMessage(message);
+        draw(saved ?? empty(), message);
+      } catch (e) { status.textContent = String(e); }
+      finally { syncingHistory = false; controls.forEach(c => c.disabled = false); }
+    };
+    form.querySelector('[data-forget]')?.addEventListener('click', () => {
+      if (confirm('断开本机的 WebDAV 同步？云端记录会保留。')) void submit(null);
+    });
+    form.onsubmit = e => {
+      e.preventDefault();
+      void submit({ ...p, address: field('address').value.trim(), user: field('user').value.trim(),
+        token: field('token').value, auto: field('auto').checked });
+    };
+  };
+  draw(saved ?? empty());
+  dialog.showModal();
+}
+
 function renderSettingsView(): string {
   const noticeHtml = settingsNotice
     ? `<div class="callout ${settingsNotice.kind}" role="status">${icon(settingsNotice.kind === 'ok' ? 'check' : 'alert', 16)}<span>${esc(settingsNotice.text)}</span></div>`
@@ -2576,6 +2756,24 @@ function renderSettingsView(): string {
       <div class="inset-card">
         <div class="inset-row">
           <div class="row-copy">
+            <span class="row-title">${session.logged_in ? '账号管理' : '登录账号'}</span>
+            <span class="row-desc">${session.logged_in ? '管理登录状态与里站权限' : '使用浏览器登录，或导入已有会话'}</span>
+          </div>
+          <div class="actions">
+            ${
+              session.logged_in
+                ? `<button type="button" class="btn prominent" data-action="refresh-igneous">${icon('refresh', 14)}<span>刷新里站通行证</span></button>
+                   <button type="button" class="btn" data-action="start-browser-sync">重新同步</button>
+                   <button type="button" class="btn destructive" data-action="logout">退出登录</button>`
+                : `<button type="button" class="btn prominent" data-action="start-browser-sync">${icon('globe', 14)}<span>浏览器同步</span></button>
+                   <button type="button" class="btn" data-action="open-login">内置登录</button>
+                   <button type="button" class="btn" data-action="open-cookie-modal">粘贴 Cookie</button>`
+            }
+          </div>
+        </div>
+        ${syncGuide}
+        <div class="inset-row">
+          <div class="row-copy">
             <span class="row-title">E-Hentai 表站</span>
             <span class="row-desc">解锁云端收藏、关注列表与更高图片配额</span>
           </div>
@@ -2596,27 +2794,16 @@ function renderSettingsView(): string {
           </div>
           <button type="button" class="btn" data-open-external="https://e-hentai.org/mytags">打开网页</button>
         </div>
-        <div class="inset-row">
-          <div class="row-copy">
-            <span class="row-title">账号同步</span>
-            <span class="row-desc">复用默认浏览器登录态，或内置登录 / 粘贴 Cookie</span>
-          </div>
-          <div class="actions">
-            ${
-              session.logged_in
-                ? `<button type="button" class="btn prominent" data-action="refresh-igneous">${icon('refresh', 14)}<span>刷新里站通行证</span></button>
-                   <button type="button" class="btn" data-action="start-browser-sync">重新同步</button>
-                   <button type="button" class="btn destructive" data-action="logout">退出登录</button>`
-                : `<button type="button" class="btn prominent" data-action="start-browser-sync">${icon('globe', 14)}<span>浏览器同步</span></button>
-                   <button type="button" class="btn" data-action="open-login">内置登录</button>
-                   <button type="button" class="btn" data-action="open-cookie-modal">粘贴 Cookie</button>`
-            }
-          </div>
-        </div>
-        ${syncGuide}
       </div>
     </section>
 
+    <section class="group-section">
+      <div class="group-label">阅读记录</div>
+      <div class="inset-card"><div class="inset-row">
+        <div class="row-copy"><span class="row-title">跨设备同步</span><span class="row-desc" id="history-status">${esc(historyMessage)}</span></div>
+        <button type="button" class="btn" data-action="history-sync">同步设置</button>
+      </div></div>
+    </section>
     <div id="settings-all-form" class="settings-stack">
       <section class="group-section">
         <div class="group-label">外观与阅读</div>
@@ -2764,12 +2951,12 @@ function renderSettingsView(): string {
             <button type="button" class="btn" data-action="check-update">重试</button>
           </div>
         </div>`;
-      } else if (hasNew && updateInfo?.release_notes) {
+      } else if (hasNew && updateInfo) {
         updateBand = `<div class="sync-band">
           <div class="row-copy">
             <span class="row-title">v${esc(updateInfo.latest_version)} 更新内容</span>
           </div>
-          <pre class="update-notes">${esc(updateInfo.release_notes)}</pre>
+          <div class="update-notes" role="status">${esc(releaseNotes(updateInfo.release_notes) || '此版本未附更新说明，可查看发布页。')}</div>
         </div>`;
       }
 
@@ -2956,6 +3143,7 @@ function syncSidebarUpdateDot() {
   const gear = document.querySelector<HTMLSpanElement>('.account-gear');
   if (!gear) return;
   const existing = gear.querySelector('.update-dot');
+  gear.closest('button')?.setAttribute('aria-label', updateInfo?.has_update ? '设置，有新版本' : '设置');
   if (updateInfo?.has_update) {
     if (!existing) {
       const dot = document.createElement('span');
@@ -3010,27 +3198,6 @@ async function runUpdateCheck(silent = false) {
     updateInfo = info;
     updateError = '';
     syncSidebarUpdateDot();
-    if (info.has_update) {
-      if (silent) {
-        showStatus(
-          `发现新版本 v${info.latest_version}`,
-          {
-            label: '前往更新',
-            onClick: () => {
-              openSettingsPage();
-              window.setTimeout(() => {
-                document.querySelector('#update-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              }, 80);
-            },
-          },
-          7000,
-        );
-      } else {
-        showStatus(`发现新版本 v${info.latest_version}，点击「立即更新并重启」即可自动完成。`);
-      }
-    } else if (!silent) {
-      showStatus(`当前 v${info.current_version} 已是最新版本。`);
-    }
   } catch (e) {
     if (!silent) {
       updateError = errMsg(e);
@@ -3040,6 +3207,7 @@ async function runUpdateCheck(silent = false) {
     const cookieOpen = document.querySelector<HTMLDialogElement>('#cookie-modal')?.open === true;
     if (view === 'settings' && !cookieOpen && (!silent || updateInfo?.has_update)) {
       renderShell(false, false);
+      if (!silent && updateInfo?.has_update) focusUpdateSection();
     }
   }
 }
@@ -3082,22 +3250,49 @@ function folderLabel(f: CloudFavSlot): string {
   return f.name && f.name !== `Favorites ${f.slot}` ? f.name : `收藏夹 ${f.slot + 1}`;
 }
 
-function cloudInput(opener: HTMLElement, comment: boolean) {
+function openFolderManager(opener: HTMLButtonElement, inner: HTMLElement) {
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('aria-labelledby', 'folder-manager-title');
+  dialog.className = 'folder-manager';
+  dialog.innerHTML = `<div class="actions"><h1 id="folder-manager-title">管理收藏夹</h1>
+    <button type="button" class="icon-btn" aria-label="关闭" title="关闭" data-close>${icon('close',18)}</button></div>
+    <div class="folder-options">${namedFirst(defaultCloudFavSlots()).map(f => `
+      <div class="folder-option">
+        <button type="button" data-jump="${f.slot}" aria-pressed="${f.slot === cloudFavCat}">
+          <span class="card-cat-dot" style="background:${esc(f.color)}"></span>
+          <span class="folder-name">${esc(folderLabel(f))}</span>${f.slot === cloudFavCat ? icon('check') : ''}
+        </button>
+        <button type="button" data-rename="${f.slot}" aria-label="重命名${esc(folderLabel(f))}" title="重命名">${icon('rename')}</button>
+      </div>`).join('')}</div>`;
+  dialog.onclick = e => {
+    const btn = (e.target as HTMLElement).closest('button');
+    if (!btn) return;
+    dialog.close();
+    if (btn.dataset.rename) cloudInput(opener, false, Number(btn.dataset.rename));
+    if (btn.dataset.jump) inner.querySelector<HTMLButtonElement>(`[data-fav-folder="${btn.dataset.jump}"]`)?.click();
+  };
+  dialog.onclose = () => dialog.remove();
+  attachDialogBackdropFallback(dialog, () => true);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function cloudInput(opener: HTMLElement, comment: boolean, selected = 0) {
   const target = comment ? detail?.gallery.url : undefined;
   const member = session.member_id;
   if (!session.logged_in || (comment && !target)) return;
   const slots = defaultCloudFavSlots();
   const dialog = document.createElement('dialog');
+  dialog.className = 'cloud-editor';
   dialog.setAttribute('aria-labelledby', 'cloud-input-title');
   dialog.innerHTML = `<h2 id="cloud-input-title">${comment ? '发表评论' : '重命名收藏夹'}</h2>
     <form class="modal-form">
-      ${comment ? '' : `<label class="modal-field">收藏夹<select name="folder">
-        ${slots.map(f => `<option value="${f.slot}"${f.slot === (cloudFavCat ?? 0) ? ' selected' : ''}>${esc(folderLabel(f))}</option>`).join('')}
-      </select></label>`}
-      <label class="modal-field">${comment ? '评论内容' : '新名称'}
-        ${comment ? '<textarea rows="5" required></textarea>' : '<input type="text" maxlength="20" required />'}
+      ${comment ? '' : `<div class="actions"><span class="card-cat-dot" style="background:${esc(slots[selected].color)}"></span>${esc(folderLabel(slots[selected]))}</div>`}
+      <label class="modal-field">${comment
+        ? '<textarea rows="6" placeholder="写下你的评论" aria-label="评论内容" aria-describedby="cloud-input-hint" required></textarea>'
+        : '新名称<input type="text" maxlength="20" required />'}
       </label>
-      <span class="modal-subtitle">${comment ? '评论会以当前账号公开发表。' : '同步到站点，最多 20 个字符。'}</span>
+      <span class="modal-subtitle" id="cloud-input-hint">${comment ? '评论会以当前账号公开发表。' : '同步到站点，最多 20 个字符。'}</span>
       <div class="modal-error" role="alert"></div>
       <div class="actions modal-form-actions">
         <button type="button" class="btn">取消</button>
@@ -3105,12 +3300,11 @@ function cloudInput(opener: HTMLElement, comment: boolean) {
       </div>
     </form>`;
   const form = dialog.querySelector('form')!;
-  const select = form.querySelector('select');
   const field = form.querySelector<HTMLInputElement | HTMLTextAreaElement>('input,textarea')!;
   const save = form.querySelector<HTMLButtonElement>('[type=submit]')!;
   const cancel = form.querySelector<HTMLButtonElement>('[type=button]')!;
   const message = form.querySelector<HTMLElement>('.modal-error')!;
-  const current = () => slots[Number(select?.value ?? 0)];
+  const current = () => slots[selected];
   const validate = () => {
     save.disabled = !field.value.trim() || (!comment && field.value.trim() === folderLabel(current()));
   };
@@ -3119,8 +3313,10 @@ function cloudInput(opener: HTMLElement, comment: boolean) {
     message.textContent = '';
     validate();
   };
-  select?.addEventListener('change', fill);
-  field.addEventListener('input', validate);
+  field.addEventListener('input', () => {
+    message.textContent = '';
+    validate();
+  });
   cancel.onclick = () => dialog.close();
   dialog.oncancel = e => { if (field.disabled) e.preventDefault(); };
   dialog.onclose = () => {
@@ -3131,7 +3327,6 @@ function cloudInput(opener: HTMLElement, comment: boolean) {
     e.preventDefault();
     if (field.disabled || save.disabled || session.member_id !== member) return;
     field.disabled = save.disabled = cancel.disabled = true;
-    if (select) select.disabled = true;
     const value = field.value.trim();
     const slot = current().slot;
     message.textContent = '';
@@ -3142,7 +3337,6 @@ function cloudInput(opener: HTMLElement, comment: boolean) {
     } catch (err) {
       message.textContent = errMsg(err);
       field.disabled = save.disabled = cancel.disabled = false;
-      if (select) select.disabled = false;
       save.textContent = comment ? '发表' : '保存';
       return;
     }
@@ -3243,7 +3437,7 @@ function renderCloudFavDialogBody() {
   if (!dialog || !cloudFavDialog) return;
   const st = cloudFavDialog;
   dialog.setAttribute('closedby', st.saving ? 'none' : 'any');
-  const slots = st.options?.slots ?? defaultCloudFavSlots();
+  const slots = namedFirst(st.options?.slots ?? defaultCloudFavSlots());
   const detailKnownFav =
     detail && detail.gallery.url === st.url && detail.cloud_fav_slot !== null;
   const isFavorited = st.options
@@ -3662,6 +3856,7 @@ async function runArchiveDownload(opt: { dltype: string; dlcheck: string; label:
   }
 }
 
+let folderObserver: ResizeObserver | undefined;
 function renderShell(restoreScroll = false, animate = false) {
   flushSettingInput();
   stopReaderTimers();
@@ -3708,7 +3903,7 @@ function renderShell(restoreScroll = false, animate = false) {
           <button type="button" class="seg-btn ${settings.site === 'private' ? 'active' : ''}" aria-pressed="${settings.site === 'private'}" data-site="private">${icon(session.has_igneous ? 'unlock' : 'lock', 12)}<span>里站</span></button>
         </div>`;
 
-  const sidebarHtml = `<button type="button" class="account-header" data-action="open-settings"${view === 'settings' ? ' aria-current="page"' : ''} title="${esc(acctTooltip)}">
+  const sidebarHtml = `<button type="button" class="account-header" aria-label="${updateInfo?.has_update ? '设置，有新版本' : '设置'}" data-action="open-settings"${view === 'settings' ? ' aria-current="page"' : ''} title="${esc(acctTooltip)}">
         <span class="account-avatar${session.logged_in ? '' : ' guest'}" aria-hidden="true">
           ${icon('account', 18)}
           <span class="account-status-dot${dotClass ? ` ${dotClass}` : ''}"></span>
@@ -3802,22 +3997,24 @@ function renderShell(restoreScroll = false, animate = false) {
   if (inner) {
     stopRowTagObserver();
     inner.innerHTML = pageHtml;
-    const jump = inner.querySelector<HTMLSelectElement>('.folder-jump');
-    jump?.addEventListener('change', () => {
-      const choice = jump.value;
-      jump.value = '';
-      if (choice === 'rename') cloudInput(jump, false);
-      else inner.querySelector<HTMLButtonElement>(`[data-fav-folder="${choice}"]`)?.click();
-    });
-    const strip = inner.querySelector<HTMLElement>('.fav-folder-scroll');
-    const chosen = strip?.querySelector<HTMLElement>('.active');
-    if (strip && chosen) strip.scrollLeft = chosen.offsetLeft - (strip.clientWidth - chosen.offsetWidth) / 2;
-    strip?.addEventListener('wheel', event => {
-      if (!event.deltaY || event.deltaX || event.ctrlKey) return;
-      const before = strip.scrollLeft;
-      strip.scrollLeft += event.deltaY;
-      if (strip.scrollLeft !== before) event.preventDefault();
-    }, { passive: false });
+    const jump = inner.querySelector<HTMLButtonElement>('.folder-jump');
+    jump?.addEventListener('click', () => openFolderManager(jump, inner));
+    folderObserver?.disconnect();
+    const strip = inner.querySelector<HTMLElement>('.fav-folder-strip');
+    if (ctxOpener?.classList.contains('folder-more')) document.querySelector<HTMLElement>('#ctx-menu:popover-open')?.hidePopover();
+    if (strip) ensureContextMenuDom();
+    folderObserver = strip ? bindFolderStrip(strip, (opener, buttons) => {
+      const menu = document.querySelector<HTMLElement>('#ctx-menu:popover-open');
+      if (menu && ctxOpener === opener) {
+        menu.hidePopover();
+        return;
+      }
+      const bounds = opener.getBoundingClientRect();
+      showContextMenu(bounds.left, bounds.bottom + 4, '更多收藏夹', buttons.map(button => ({
+        kind: 'cmd', label: button.title, iconName: 'folderOpen', run: () => button.click(),
+      })), opener);
+      document.querySelector<HTMLButtonElement>('#ctx-menu .ctx-item')?.focus({ preventScroll: true });
+    }) : undefined;
     for (const img of inner.querySelectorAll<HTMLImageElement>('img')) {
       if (img.complete && img.naturalWidth) img.classList.add('img-ready');
     }
@@ -3918,6 +4115,7 @@ function preparePage(galleryUrl: string, page: number, total: number) {
 }
 
 function predecodeUpcoming(galleryUrl: string, current: number, total: number) {
+  wakeCachePoll?.();
   const count = Math.min(2, Math.max(0, settings.preload_count));
   if (count <= 0) return;
   const rapid = !!previews && settings.reader_mode !== 'webtoon' && performance.now() - lastPagedTurn < 550;
@@ -3972,16 +4170,36 @@ function startReaderCachePoll() {
   const { gallery, total } = detail;
   let stopped = false;
   let timer: number | undefined;
+  let idle = 0;
+  let inFlight = false;
+  const wake = () => {
+    if (stopped || document.hidden || inFlight || readerCachedPages.size >= total) return;
+    window.clearTimeout(timer);
+    idle = 0;
+    void refresh();
+  };
+  const visibility = () => {
+    if (document.hidden) window.clearTimeout(timer);
+    else wake();
+  };
+  document.addEventListener('visibilitychange', visibility);
+  wakeCachePoll = () => { if (idle >= 3) wake(); };
   cancelCachePoll = () => {
+    document.removeEventListener('visibilitychange', visibility);
+    wakeCachePoll = undefined;
     stopped = true;
     window.clearTimeout(timer);
   };
   const refresh = async () => {
+    if (document.hidden || stopped) return;
+    inFlight = true;
     try {
       const pages = await api.cachedPages(gallery.url, total);
       if (stopped) return;
       const previousCount = readerCachedPages.size;
-      readerCachedPages = new Set(pages);
+      const changed = pages.length !== previousCount || pages.some(page => !readerCachedPages.has(page));
+      idle = changed ? 0 : idle + 1;
+      if (changed) readerCachedPages = new Set(pages);
       if (settings.image_quality !== 'standard' && settings.reader_mode !== 'webtoon' && settings.preload_count > 0) {
         const start = readerSpreadStart(readerPage, total, settings.reader_mode) + readerStride(settings.reader_mode);
         prepareUpcomingImages(gallery.url, start, total, Math.min(2, settings.preload_count));
@@ -3992,9 +4210,13 @@ function startReaderCachePoll() {
         document.querySelector('#reader-cache-dot')?.classList.toggle('ready', readerCachedPages.size >= total);
       }
     } catch {
-      // A transient failure should not stop polling.
+      idle++;
+    } finally {
+      inFlight = false;
     }
-    if (!stopped && readerCachedPages.size < total) timer = window.setTimeout(refresh, 2000);
+    if (!stopped && !document.hidden && readerCachedPages.size < total) {
+      timer = window.setTimeout(refresh, cachePollDelay(idle));
+    }
   };
   void refresh();
 }
@@ -4654,6 +4876,7 @@ async function exitReader() {
     view = 'detail';
   }
   await flushReadProgress();
+  queueHistory();
   renderShell(readerReturnView !== 'detail', true);
 }
 
@@ -4672,6 +4895,7 @@ function returnFromDetail() {
 }
 
 function navigateToSection(nextSec: Section) {
+  if (nextSec === 'history') checkHistory();
   if (view === nextSec && section === nextSec) {
     document.querySelector('#content-scroller')?.scrollTo({ top: 0, behavior: 'smooth' });
     return;
@@ -4702,6 +4926,12 @@ function navigateToSection(nextSec: Section) {
     savedScroll = sectionScrolls.get(nextSec) ?? 0;
     renderShell(true, false);
   }
+}
+
+function focusUpdateSection() {
+  requestAnimationFrame(() => {
+    if (view === 'settings') document.getElementById('update-section')?.scrollIntoView({ block: 'center' });
+  });
 }
 
 function openSettingsPage() {
@@ -4760,6 +4990,7 @@ async function openExternalUrl(url: string) {
 async function removeHistoryEntry(url: string) {
   try {
     const updated = await api.libraryRemoveHistory(url);
+    queueHistory();
     if (updated) entries.put(updated);
     else entries.delete(url);
     showStatus('已从阅读历史移除。');
@@ -5153,6 +5384,11 @@ app.addEventListener('click', async (event) => {
   if (button.dataset.favFolder !== undefined) {
     const nextCat = button.dataset.favFolder === 'all' ? null : Number(button.dataset.favFolder);
     if (nextCat === cloudFavCat && section === 'cloud_favorites') return;
+    for (const pill of document.querySelectorAll<HTMLButtonElement>('.fav-folder-bar [data-fav-folder]')) {
+      const selected = pill === button;
+      pill.classList.toggle('active', selected);
+      pill.setAttribute('aria-pressed', String(selected));
+    }
     catalog = null;
     cloudFavCat = nextCat;
     void loadCatalog(null, false, 1);
@@ -5348,6 +5584,7 @@ app.addEventListener('click', async (event) => {
       break;
     case 'open-settings':
       openSettingsPage();
+      if (updateInfo?.has_update) focusUpdateSection();
       break;
     case 'check-update':
       void runUpdateCheck(false);
@@ -5471,6 +5708,7 @@ app.addEventListener('click', async (event) => {
         showStatus(errMsg(e));
       }
       break;
+    case 'history-sync': void openHistorySettings(); break;
     case 'open-cookie-modal':
       modalReturnFocusSelector = '[data-action="open-cookie-modal"]';
       document.querySelector<HTMLDialogElement>('#cookie-modal')?.showModal();
@@ -5496,6 +5734,7 @@ app.addEventListener('click', async (event) => {
       clearArmedDestructive();
       try {
         const remaining = await api.libraryClearHistory();
+        queueHistory();
         entries.replace(remaining);
         showStatus('阅读历史已清空（本地收藏完整保留）。');
         renderShell(false, true);
@@ -5799,6 +6038,7 @@ async function bootstrap() {
     .libraryList()
     .then((loadedEntries) => {
       entries.replace(loadedEntries);
+      queueHistory(900);
     })
     .catch(() => {});
   const downloadsPromise = api
