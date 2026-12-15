@@ -427,6 +427,10 @@ final class AccountTests: XCTestCase {
             switch (url.host, url.path) {
             case ("e-hentai.org", "/home.php") where authenticated:
                 fields["Set-Cookie"] = "sk=profileKey; Domain=.e-hentai.org; Path=/; Secure"
+            case ("e-hentai.org", "/s/key/1-1"):
+                body = header.contains("sk=profileKey") ? "profiled" : "default"
+            case ("api.e-hentai.org", "/api.php") where header.contains("sk=profileKey"):
+                body = #"{"i3":"<img id='img' src='https://ehgt.org/profiled.jpg'>"}"#
             case ("e-hentai.org", "/watched"):
                 body = header.contains("sk=profileKey") ? "watched" : "empty"
             case ("e-hentai.org", "/expired"):
@@ -502,6 +506,20 @@ final class AccountTests: XCTestCase {
     }
 
     extension AccountTests {
+        func testReadingUsesAccountSettingsOnFirstPageAndShowPage() async throws {
+            let transport = AccountFixture.transport()
+            defer { transport.invalidateAndCancel() }
+            let account = Session(member: "12", hash: "fixtureOnly")
+            let page = try XCTUnwrap(URL(string: "https://e-hentai.org/s/key/1-1"))
+            let client = NetworkClient(testSession: transport)
+            let html = try await client.fetchHTML(page, session: account)
+            XCTAssertEqual(html, "profiled")
+            let gallery = Gallery(url: "https://e-hentai.org/g/1/0123456789/", title: "Test")
+            let next = try await client.fetchShowPage(
+                pageURL: page, gallery: gallery, number: 2, showKey: "test", auth: account)
+            XCTAssertEqual(next.image.lastPathComponent, "profiled.jpg")
+        }
+
         func testMissingSettingsKeyLoadsBeforeWatchedAndStaysAccountScoped() async throws {
             let transport = AccountFixture.transport()
             defer { transport.invalidateAndCancel() }

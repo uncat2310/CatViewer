@@ -30,7 +30,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.3';
+const APP_VERSION = '3.1.4';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -361,8 +361,18 @@ function alignWebtoon(slot: Element) {
   webtoonAnchor = slot;
   slot.scrollIntoView({ behavior: 'instant' });
 }
-let settingsSaveSeq = 0;
-const predecodedUrls = new Set<string>();
+let savedSettings = settings;
+let savingSettings = 0;
+let settingsQueue = Promise.resolve();
+let draftField: HTMLInputElement | undefined;
+let draftTimer: number | undefined;
+const preparedPages = new Map<string, HTMLImageElement>();
+let slowPageTimer: number | undefined;
+
+function clearPageWait() {
+  window.clearTimeout(slowPageTimer);
+  document.getElementById('reader-counter-slot')?.removeAttribute('aria-busy');
+}
 const pageReloadNonces = new Map<number, number>();
 let progressQueue = Promise.resolve();
 
@@ -1105,34 +1115,82 @@ function themeButtonMeta(): { iconName: string; title: string; label: string } {
   };
 }
 
-async function persistSettingPatch(patch: Partial<AppSettings>) {
-  const previous = settings;
-  const seq = ++settingsSaveSeq;
-  const themeChanged = patch.theme !== undefined && patch.theme !== settings.theme;
+// Project changes into the UI immediately. Serialize disk writes against the last
+// accepted settings so an invalid proxy cannot poison subsequent, unrelated edits.
+function persistSettingPatch(patch: Partial<AppSettings>): Promise<boolean> {
+  const keys = Object.keys(patch) as (keyof AppSettings)[];
+  if (keys.every(key => settings[key] === patch[key])) return Promise.resolve(true);
   settings = { ...settings, ...patch };
-  if (themeChanged) {
-    try {
-      const resolved = await api.applyThemeNow(settings.theme);
-      if (settings.theme === 'system') osTheme = resolved;
-      applyTheme(settings.theme, resolved);
-    } catch {
-      applyTheme(settings.theme);
-    }
+  if (patch.theme !== undefined) {
+    applyTheme(settings.theme);
     syncThemeUiInPlace();
   }
-  try {
-    const saved = await api.saveSettings(settings);
-    if (seq === settingsSaveSeq) {
-      settings = saved;
+  savingSettings++;
+  const job = settingsQueue.then(async () => {
+    try {
+      const saved = await api.saveSettings({ ...savedSettings, ...patch });
+      savedSettings = saved;
+      if (patch.theme === 'system' && settings.theme === 'system') {
+        const resolved = await api.applyThemeNow('system').catch(() => osTheme);
+        if (settings.theme === 'system') {
+          osTheme = resolved;
+          applyTheme('system', resolved);
+          syncThemeUiInPlace();
+        }
+      }
+      return true;
+    } catch (error) {
+      const rollback = keys.filter(key => settings[key] === patch[key]);
+      settings = { ...settings, ...Object.fromEntries(rollback.map(key => [key, savedSettings[key]])) };
+      for (const key of rollback) {
+        const field = document.querySelector<HTMLInputElement | HTMLSelectElement>(`#settings-all-form [name="${key}"]`);
+        if (field && field !== draftField) field.value = String(settings[key]);
+      }
+      if (rollback.includes('theme')) {
+        applyTheme(settings.theme);
+        syncThemeUiInPlace();
+      }
+      showStatus(patch.proxy_url !== undefined ? '代理地址无效，已保留原设置。' : `保存设置失败：${errMsg(error)}`);
+      return false;
+    } finally {
+      if (--savingSettings === 0) settings = savedSettings;
     }
-  } catch (e) {
-    if (seq === settingsSaveSeq && patch.continuous_scroll !== undefined) {
-      settings = { ...settings, continuous_scroll: previous.continuous_scroll };
+  });
+  settingsQueue = job.then(() => {});
+  return job;
+}
+
+function saveField(field: HTMLSelectElement | HTMLInputElement, final = true) {
+  const key = field.name as keyof AppSettings;
+  if (!Object.hasOwn(settings, key)) return;
+  const value = field.value.trim();
+  const numeric = typeof settings[key] === 'number';
+  if (numeric && (!value || !field.validity.valid || !Number.isInteger(Number(value)))) {
+    if (final && field instanceof HTMLInputElement) {
+      field.value = String(settings[key]);
+      showStatus(`请输入 ${field.min} 到 ${field.max} 之间的整数，已保留原设置。`);
     }
-    showStatus(`保存设置失败：${errMsg(e)}`);
-    return false;
+    return;
   }
-  return true;
+  if (key === 'proxy_url' && !final && value && !/^(?:https?|socks5h?):\/\/\S+:\d+\/?$/i.test(value)) return;
+  if (field === draftField) {
+    window.clearTimeout(draftTimer);
+    draftField = undefined;
+  }
+  if (final) field.value = value;
+  void persistSettingPatch({ [key]: numeric ? Number(value) : value }).then(saved => {
+    if (saved && view === 'settings' && (key === 'cache_limit_mb' || key === 'mem_cache_mb')) {
+      patchCacheMeterInPlace();
+    }
+  });
+}
+
+function flushSettingInput() {
+  if (!draftField) return;
+  const field = draftField;
+  draftField = undefined;
+  window.clearTimeout(draftTimer);
+  saveField(field);
 }
 
 function flushReadProgress(): Promise<void> {
@@ -2504,7 +2562,7 @@ function renderSettingsView(): string {
       </div>
     </section>
 
-    <form id="settings-all-form" class="settings-stack">
+    <div id="settings-all-form" class="settings-stack">
       <section class="group-section">
         <div class="group-label">外观与阅读</div>
         <div class="inset-card">
@@ -2613,10 +2671,7 @@ function renderSettingsView(): string {
         </div>
       </section>
 
-      <div class="settings-footer">
-        <button type="submit" class="btn prominent">保存设置</button>
-      </div>
-    </form>
+    </div>
 
     ${(() => {
       const curVer = updateInfo?.current_version || APP_VERSION;
@@ -3431,6 +3486,7 @@ async function runArchiveDownload(opt: { dltype: string; dlcheck: string; label:
 }
 
 function renderShell(restoreScroll = false, animate = false) {
+  flushSettingInput();
   stopReaderTimers();
   stopCatalogContinuousTrackers();
   ensureSavedSearchPopover();
@@ -3640,6 +3696,8 @@ let hudTimer: number | undefined;
 
 function stopReaderTimers() {
   window.clearTimeout(hudTimer);
+  clearPageWait();
+  preparedPages.clear();
   motion?.dispose();
   motion = undefined;
   cancelCachePoll?.();
@@ -3650,20 +3708,22 @@ function stopReaderTimers() {
 function predecodeUpcoming(galleryUrl: string, current: number, total: number) {
   const count = Math.min(2, Math.max(0, settings.preload_count));
   if (count <= 0) return;
-  // Local files are already on disk. A speculative no-store request would read and
-  // decompress each page twice, and webtoon mode already has a bounded live window.
-  if (localBook) return;
-  void api.prefetchPages(galleryUrl, current, total).catch(() => {});
-  for (let offset = 1; offset <= count; offset++) {
-    const p = current + offset;
-    if (p > total) break;
-    const url = pageSrc(galleryUrl, p, total);
-    if (predecodedUrls.has(url)) continue;
-    addBounded(predecodedUrls, url, 40);
-    const img = new Image();
-    img.decoding = 'async';
-    img.src = url;
+  if (!localBook) void api.prefetchPages(galleryUrl, current, total).catch(() => {});
+  if (settings.reader_mode === 'webtoon') return;
+  // Retain the actual decoded elements, including no-store local images, for one upcoming spread.
+  const start = current + readerStride(settings.reader_mode);
+  const wanted = new Set<string>();
+  for (let page = start; page < start + count && page <= total; page++) {
+    const url = pageSrc(galleryUrl, page, total);
+    wanted.add(url);
+    if (preparedPages.has(url)) continue;
+    const img = readerImage(galleryUrl, page, total, 'low');
+    preparedPages.set(url, img);
+    void img.decode().catch(() => {
+      if (preparedPages.get(url) === img) preparedPages.delete(url);
+    });
   }
+  for (const key of preparedPages.keys()) if (!wanted.has(key)) preparedPages.delete(key);
 }
 
 function openReader(startPage: number, returnTo: 'detail' | 'downloads' | 'list' = 'detail') {
@@ -3962,17 +4022,28 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
   overlay.innerHTML = `<div class="spinner"></div><span>正在加载第 ${pageNum} 页…</span>`;
   box.appendChild(overlay);
 
-  const img = readerImage(galleryUrl, pageNum, total, 'high');
+  const url = pageSrc(galleryUrl, pageNum, total);
+  const prepared = pageReloadNonces.has(pageNum) ? undefined : preparedPages.get(url);
+  preparedPages.delete(url);
+  const img = prepared ?? readerImage(galleryUrl, pageNum, total, 'high');
+  img.fetchPriority = 'high';
   img.className = 'reader-img';
   img.style.opacity = '0';
-  img.addEventListener('load', () => {
+  const reveal = () => {
     overlay.remove();
     img.style.opacity = '1';
-  });
-  img.addEventListener('error', () => {
+  };
+  const failed = () => {
     overlay.innerHTML = `<span class="reader-err-text">第 ${pageNum} 页加载失败${localBook ? "（文件损坏或缺少解码器）" : "（节点可能繁忙）"}</span>
       <button type="button" class="btn prominent" data-reload-specific="${pageNum}">${localBook ? "重新读取" : "换源重试"}</button>`;
-  });
+  };
+  if (img.complete) {
+    if (img.naturalWidth) reveal();
+    else failed();
+  } else {
+    img.addEventListener('load', reveal, { once: true });
+    img.addEventListener('error', failed, { once: true });
+  }
 
   box.appendChild(img);
   return box;
@@ -4052,11 +4123,13 @@ function updateReaderStage(direction = 0) {
 
   stopWebtoonTrackers();
   const revision = ++spreadRevision;
+  clearPageWait();
+  motion?.prepare(direction);
 
   const mode = settings.reader_mode;
   const fit = settings.fit_mode;
   readerPage = Math.max(1, Math.min(d.total, Math.floor(readerPage) || 1));
-  stage.className = 'reader-stage';
+  if (!direction) stage.className = 'reader-stage';
   if (fit === 'width') stage.classList.add('fit-width');
   if (fit === 'original') stage.classList.add('fit-original');
   if (mode === 'double-rtl' || mode === 'double-ltr') stage.classList.add('double-mode');
@@ -4067,6 +4140,7 @@ function updateReaderStage(direction = 0) {
   stage.classList.toggle('zoomed', !!motion?.zoomed());
   document.querySelector<HTMLSelectElement>('#reader-turn')!.disabled = mode === 'webtoon';
   if (mode === 'webtoon') {
+    preparedPages.clear();
     stage.classList.add('webtoon-mode');
     stage.innerHTML = '';
     const frag = document.createDocumentFragment();
@@ -4179,28 +4253,29 @@ function updateReaderStage(direction = 0) {
   for (const p of pagesToShow) {
     spread.appendChild(makeReaderImageNode(d.gallery.url, p, d.total));
   }
+  const images = Array.from(spread.querySelectorAll('img'));
   const commit = () => {
     if (revision !== spreadRevision || !stage.isConnected) return;
-    motion?.commit(spread, direction);
-    for (const img of spread.querySelectorAll('img')) {
+    clearPageWait();
+    for (const img of images) {
       if (img.complete && img.naturalWidth) {
         img.style.opacity = '1';
         img.previousElementSibling?.remove();
         pageReloadNonces.delete(Number(img.parentElement?.dataset.page));
       }
     }
+    motion?.commit(spread, direction);
+    predecodeUpcoming(d.gallery.url, readerSpreadStart(readerPage, d.total, mode), d.total);
   };
   if (stage.querySelector('.reader-spread img')) {
-    // Keep the last spread while the next one decodes. Slow and failed loads still show retry UI.
-    const deadline = window.setTimeout(commit, 220);
-    void Promise.allSettled(Array.from(spread.querySelectorAll('img'), img => img.decode())).then(() => {
-      window.clearTimeout(deadline);
-      if (!spread.isConnected) commit();
-    });
+    // Keep the current page visible until decode succeeds or the retry UI is ready.
+    slowPageTimer = window.setTimeout(() => {
+      document.getElementById('reader-counter-slot')?.setAttribute('aria-busy', 'true');
+    }, 300);
+    void Promise.allSettled(images.map(img => img.decode())).then(commit);
   } else {
     commit();
   }
-  predecodeUpcoming(d.gallery.url, readerSpreadStart(readerPage, d.total, mode), d.total);
 }
 
 function jumpReaderTo(page: number) {
@@ -4544,27 +4619,6 @@ app.addEventListener('submit', async (event) => {
     const target = field.valueAsNumber;
     if (form.id === 'floating-jump-form') closeFloatingJumpInPlace(true);
     void goToCatalogPage(target);
-  } else if (form.id === 'settings-all-form') {
-    try {
-      settings = await api.saveSettings({
-        ...settings,
-        proxy_url: String(fd.get('proxy_url') ?? '').trim(),
-        preload_count: Number(fd.get('preload_count') ?? 8),
-        concurrency: Number(fd.get('concurrency') ?? 6),
-        reader_mode: String(fd.get('reader_mode') ?? 'single') as AppSettings['reader_mode'],
-        fit_mode: String(fd.get('fit_mode') ?? 'contain') as AppSettings['fit_mode'],
-        page_turn: String(fd.get('page_turn') ?? 'slide') as AppSettings['page_turn'],
-        cache_limit_mb: Number(fd.get('cache_limit_mb') ?? 1024),
-        mem_cache_mb: Number(fd.get('mem_cache_mb') ?? 96),
-        meta_cache_minutes: Number(fd.get('meta_cache_minutes') ?? 15),
-      });
-      cacheStatsData = await api.cacheStats();
-      settingsNotice = { kind: 'ok', text: '设置已保存并立即生效。' };
-      renderShell(false, false);
-    } catch (e) {
-      settingsNotice = { kind: 'error', text: errMsg(e) };
-      renderShell(false, false);
-    }
   } else if (form.id === 'cookie-import-form') {
     const dialog = document.querySelector<HTMLDialogElement>('#cookie-modal');
     const errBox = document.querySelector<HTMLDivElement>('#cookie-modal-error');
@@ -4605,6 +4659,11 @@ app.addEventListener('submit', async (event) => {
 
 app.addEventListener('change', (event) => {
   const el = event.target as HTMLElement;
+  if (el.closest('#settings-all-form') && (el instanceof HTMLSelectElement || el instanceof HTMLInputElement)) {
+    if (el === draftField) flushSettingInput();
+    else saveField(el);
+    return;
+  }
   if (el.id === 'cloud-sort' && el instanceof HTMLSelectElement) {
     const byPosted = el.value === 'posted';
     if (byPosted === cloudSortByPosted) return;
@@ -4648,6 +4707,13 @@ app.addEventListener('change', (event) => {
 
 app.addEventListener('input', (event) => {
   const el = event.target as HTMLElement;
+  if (el instanceof HTMLInputElement && el.closest('#settings-all-form')) {
+    if (draftField && draftField !== el) flushSettingInput();
+    draftField = el;
+    window.clearTimeout(draftTimer);
+    draftTimer = window.setTimeout(() => saveField(el, false), el.name === 'proxy_url' ? 750 : 350);
+    return;
+  }
   if (el instanceof HTMLInputElement && el.classList.contains('page-jump-input')) {
     checkPageInput(el);
     return;
@@ -4800,7 +4866,7 @@ app.addEventListener('click', async (event) => {
   }
   if (button.dataset.autoUpdate !== undefined) {
     const enabled = button.dataset.autoUpdate === 'true';
-    await persistSettingPatch({ auto_check_updates: enabled });
+    if (!await persistSettingPatch({ auto_check_updates: enabled })) return;
     syncAutoUpdateUiInPlace();
     showStatus(enabled ? '已开启启动时自动检测更新。' : '已关闭启动时自动检测更新。');
     return;
@@ -4877,7 +4943,7 @@ app.addEventListener('click', async (event) => {
   }
   if (button.dataset.qualityChoice) {
     const nextQ = button.dataset.qualityChoice as AppSettings['image_quality'];
-    await persistSettingPatch({ image_quality: nextQ });
+    if (!await persistSettingPatch({ image_quality: nextQ })) return;
     syncQualityUiInPlace();
     const label =
       nextQ === 'strict_original'
@@ -4900,7 +4966,8 @@ app.addEventListener('click', async (event) => {
       void getCurrentWindow().toggleMaximize();
       break;
     case 'win-close':
-      await flushReadProgress();
+      flushSettingInput();
+      await Promise.all([settingsQueue, flushReadProgress()]);
       void getCurrentWindow().close();
       break;
     case 'toggle-layout':
@@ -5158,7 +5225,7 @@ app.addEventListener('click', async (event) => {
       clearArmedDestructive();
       try {
         cacheStatsData = await api.clearCache();
-        predecodedUrls.clear();
+        preparedPages.clear();
         prefetchedDetailUrls.clear();
         tabStates.clear();
         showStatus('缓存已清空（离线下载完整保留）。');
@@ -5299,6 +5366,12 @@ app.addEventListener(
 // Desktop Standard Keyboard Shortcuts (keyboards.md, sidebars.md, settings.md)
 document.addEventListener('keydown', (event) => {
   if (document.querySelector('dialog[open]')) return;
+  if (event.key === 'Enter' && !event.isComposing && event.target instanceof HTMLInputElement &&
+      event.target.closest('#settings-all-form')) {
+    event.preventDefault();
+    event.target.blur();
+    return;
+  }
   const activeTag = (event.target as HTMLElement | null)?.tagName;
   const inInput = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
 
@@ -5462,8 +5535,16 @@ async function bootstrap() {
   const firstCatalog = openedFile ? Promise.resolve() : loadCatalog(null, false, 1, Promise.all([libraryPromise, downloadsPromise]));
 
   // 3. Register all Tauri window & event listeners concurrently in parallel
+  savedSettings = settings;
   const win = getCurrentWindow();
   void Promise.all([
+    win.onCloseRequested(async event => {
+      flushSettingInput();
+      if (!savingSettings) return;
+      event.preventDefault();
+      await settingsQueue;
+      await win.close();
+    }),
     win
       .theme()
       .then((winTheme) => {

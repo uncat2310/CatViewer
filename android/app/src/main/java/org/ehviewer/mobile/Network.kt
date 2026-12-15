@@ -176,7 +176,8 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
     suspend fun html(url: HttpUrl, form: FormBody? = null, session: Session = sessions.value): String {
         val path = url.encodedPath
         val personalized = form == null && url.isSite() &&
-            (path == "/" || path == "/watched" || path == "/popular" || path == "/toplist.php" || path.startsWith("/g/"))
+            (path == "/" || path == "/watched" || path == "/popular" || path == "/toplist.php" ||
+                path.startsWith("/g/") || path.startsWith("/s/"))
         val auth = if (personalized) withProfile(session) else session
         return response(url, auth, form, allowImages = false) { it.body?.string().orEmpty() }
     }
@@ -187,7 +188,7 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         val data = JSONObject().put("method", "showpage").put("gid", gallery.id.toLong())
             .put("page", number).put("imgkey", imageKey).put("showkey", key)
         val payload = data.toString().toRequestBody(JSON_MEDIA_TYPE)
-        return response(endpoint, session, payload, allowImages = false, pageApiReferer = pageUrl,
+        return response(endpoint, withProfile(session), payload, allowImages = false, pageApiReferer = pageUrl,
             callTimeoutMs = 5000) { reply ->
             HtmlParser.showPage(pageUrl, JSONObject(reply.body?.string().orEmpty()))
         }

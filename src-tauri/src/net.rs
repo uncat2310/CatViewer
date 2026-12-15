@@ -363,10 +363,11 @@ impl Network {
         referer: Option<&Url>,
     ) -> Result<String, String> {
         let endpoint = api_url(is_private);
-        let session = self.session();
+        let mut session = self.session();
         if is_private && !session.has_valid_igneous() {
             return Err("里站需要有效的 igneous 通行证。".into());
         }
+        self.with_profile(&mut session).await?;
         let body = serde_json::json!({
             "method": "showpage",
             "gid": gid,
@@ -496,7 +497,8 @@ impl Network {
         let limit = if is_image { IMAGE_LIMIT } else { HTML_LIMIT };
         let mut session = self.session();
         if !is_image && site_url(&url)
-            && (matches!(url.path(), "/" | "/watched" | "/popular" | "/toplist.php") || url.path().starts_with("/g/"))
+            && (matches!(url.path(), "/" | "/watched" | "/popular" | "/toplist.php")
+                || url.path().starts_with("/g/") || url.path().starts_with("/s/"))
         {
             self.with_profile(&mut session).await?;
         }

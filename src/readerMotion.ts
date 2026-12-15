@@ -23,62 +23,67 @@ function reducedMotion() {
   return matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-// Animate decoded nodes only. The old spread is removed on interruption, too.
-function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, rect: DOMRect,
-                     direction: number, effect: AppSettings['page_turn']) {
-  const dest = next.getBoundingClientRect();
+// Translate inside the page area so neither sheet flashes in the side margins.
+function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, direction: number,
+                     effect: AppSettings['page_turn'], done: () => void) {
   const forward = direction > 0;
   const moving = forward ? old : next;
   const still = forward ? next : old;
-  old.className = 'reader-outgoing';
-  old.inert = true;
-  Object.assign(old.style, { position: 'fixed', top: rect.top + 'px', left: rect.left + 'px' });
-  stage.append(old);
-  stage.classList.add('turning');
   moving.style.zIndex = '1';
   const timing: KeyframeAnimationOptions = {
-    duration: effect === 'curl' ? 315 : 205,
-    easing: 'cubic-bezier(.24,.68,.26,1)',
+    duration: effect === 'curl' ? 235 : 170,
+    easing: 'cubic-bezier(.23,.6,.32,1)',
     direction: forward ? 'normal' : 'reverse',
     fill: 'both',
   };
-  const distance = Math.ceil((rect.width + dest.width) / 2);
-  const shift = (x: number) => ({ transform: 'translate3d(' + x + 'px,0,0)' });
-  let frames: Keyframe[] = [shift(0), shift(-distance)];
-  let second: Animation | undefined;
-  if (effect === 'slide') {
-    second = still.animate([shift(distance), shift(0)], timing);
-  } else if (effect === 'curl') {
+  const shift = (x: number) => ({ transform: 'translate3d(' + x + '%,0,0)' });
+  const animations: Animation[] = [];
+  if (effect === 'curl') {
+    // Animate transform and opacity, keeping the gradient and clip static.
     moving.classList.add('turn-fold');
-    frames = [
-      { transform: 'perspective(1800px) rotateY(0deg)', clipPath: 'polygon(0 0, 100% 0, 100% 100%, 0 100%)' },
-      { transform: 'perspective(1800px) rotateY(-15deg)', clipPath: 'polygon(0 0, 62% 0, 44% 100%, 0 100%)', offset: .48 },
-      { transform: 'perspective(1800px) rotateY(-48deg)', clipPath: 'polygon(0 0, 0 0, 0 100%, 0 100%)' },
-    ];
-    second = moving.animate([{ transform: 'translateX(115%)' }, { transform: 'translateX(-56%)' }],
-      { ...timing, pseudoElement: '::after' });
+    animations.push(moving.animate([
+      { transform: 'perspective(2400px) rotateY(0deg) scaleX(1)' },
+      { transform: 'perspective(2400px) rotateY(42deg) scaleX(.83)', offset: .45 },
+      { transform: 'perspective(2400px) rotateY(90deg) scaleX(.45)' },
+    ], timing));
+    animations.push(moving.animate([{ opacity: 0 }, { opacity: 1, offset: .4 }, { opacity: .75 }],
+      { ...timing, pseudoElement: '::after' }));
   } else {
-    moving.classList.add('turn-cover');
+    if (effect === 'cover') moving.classList.add('turn-cover');
+    animations.push(moving.animate([shift(0), shift(-100)], timing));
+    if (effect === 'slide') animations.push(still.animate([shift(100), shift(0)], timing));
   }
-  const primary = moving.animate(frames, timing);
-  const cleanup = () => {
-    second?.cancel();
+  let finished = false;
+  function finish() {
+    if (finished) return;
+    finished = true;
     old.remove();
-    if (next.parentElement !== stage) return;
     next.classList.remove('turn-cover', 'turn-fold');
     next.style.zIndex = '';
     stage.classList.remove('turning');
-    primary.onfinish = null;
-    primary.cancel();
+    stage.style.removeProperty('--turn-width');
+    for (const animation of animations) {
+      animation.onfinish = null;
+      animation.cancel();
+    }
+    done();
+  }
+  animations[0].onfinish = finish;
+  return {
+    finish,
+    hurry: () => animations.forEach(animation => animation.updatePlaybackRate(2.5)),
   };
-  primary.onfinish = cleanup;
-  return cleanup;
 }
 
 export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings, step: (n: number) => void,
                                  releaseAnchor: () => void) {
   let zoom = 1;
-  let stopTurn: (() => void) | undefined;
+  let turn: ReturnType<typeof animateTurn> | undefined;
+  let pending: (() => void) | undefined;
+  function interrupt() {
+    pending = undefined;
+    turn?.finish();
+  }
   const label = document.getElementById('zoom-percent')!;
   const range = document.querySelector<HTMLInputElement>('#reader-zoom')!;
   const plus = document.querySelector<HTMLButtonElement>('#zoom-plus')!;
@@ -86,8 +91,7 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
   const current = () => stage.querySelector<HTMLElement>('.reader-spread');
   const webtoon = () => settings().reader_mode === 'webtoon';
 
-  function layout() {
-    const spread = current();
+  function layout(spread = current()) {
     if (!spread) return;
     const images = Array.from(spread.querySelectorAll('img'));
     const sizes = images.map(img => ({ width: img.naturalWidth || 260, height: img.naturalHeight || 350 }));
@@ -97,7 +101,7 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
       img.style.height = Math.floor(scale * sizes[i].height) + 'px';
     });
   }
-  const observer = new ResizeObserver(layout);
+  const observer = new ResizeObserver(() => { if (!turn) layout(); });
   observer.observe(stage);
   stage.addEventListener('load', event => {
     if ((event.target as Element).closest('.reader-spread')) layout();
@@ -106,7 +110,7 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
   function setZoom(value: number, x = stage.clientWidth / 2, y = stage.clientHeight / 2) {
     const scale = clampZoom(value);
     if (zoom === scale) return;
-    if (stage.classList.contains('turning')) stopTurn?.();
+    turn?.finish();
     releaseAnchor();
     const target = current() ?? document.elementFromPoint(x, y)?.closest('.webtoon-slot')
       ?? document.elementFromPoint(stage.clientWidth / 2, y)?.closest('.webtoon-slot');
@@ -184,23 +188,50 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
     e.stopPropagation();
   }, true);
 
+  function commit(next: HTMLElement, direction: number) {
+    if (turn) {
+      pending = () => commit(next, direction);
+      return;
+    }
+    const old = current();
+    const effect = settings().page_turn;
+    const ready = (node: HTMLElement) => Array.from(node.querySelectorAll('img')).every(i => i.naturalWidth > 0);
+    const animate = old && direction && zoom === 1 && effect !== 'none' && !reducedMotion()
+      && ready(old) && ready(next);
+    layout(next);
+    if (animate && old) {
+      const width = Math.max(old.offsetWidth, Array.from(next.querySelectorAll('img'))
+        .reduce((sum, img) => sum + parseFloat(img.style.width) + 4, -4));
+      const top = old.getBoundingClientRect().top;
+      stage.style.setProperty('--turn-width', width + 'px');
+      stage.classList.add('turning');
+      old.className = 'reader-outgoing';
+      old.inert = true;
+      old.style.top = top + 'px';
+      stage.append(next);
+      stage.scrollTo(0, 0);
+      turn = animateTurn(stage, old, next, direction, effect, () => {
+        turn = undefined;
+        const deliver = pending;
+        pending = undefined;
+        deliver?.();
+      });
+    } else {
+      stage.replaceChildren(next);
+      stage.scrollTo(0, 0);
+    }
+  }
+
   return {
-    dispose: () => { observer.disconnect(); stopTurn?.(); },
+    dispose: () => { observer.disconnect(); interrupt(); },
+    prepare: (direction: number) => {
+      pending = undefined;
+      if (!direction) interrupt();
+      else turn?.hurry();
+    },
     reset: () => setZoom(1),
     zoomed: () => zoom !== 1,
     zoomBy: (factor: number) => setZoom(factor ? zoom * factor : 1),
-    commit(next: HTMLElement, direction: number) {
-      const old = current();
-      const effect = settings().page_turn;
-      const ready = (node: HTMLElement) => Array.from(node.querySelectorAll('img')).every(i => i.naturalWidth > 0);
-      const rect = direction && old && zoom === 1 && effect !== 'none' && !reducedMotion()
-        && !stage.classList.contains('turning') && ready(old) && ready(next) ? old.getBoundingClientRect() : null;
-      stopTurn?.();
-      stopTurn = undefined;
-      stage.replaceChildren(next);
-      stage.scrollTo(0, 0);
-      layout();
-      if (old && rect) stopTurn = animateTurn(stage, old, next, rect, direction, effect);
-    },
+    commit,
   };
 }

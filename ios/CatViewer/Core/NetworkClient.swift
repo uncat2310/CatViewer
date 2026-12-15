@@ -156,7 +156,8 @@ actor NetworkClient {
             return Data(encoded.utf8)
         }
         let personalized = form == nil && url.isCatSite &&
-            (["/", "/watched", "/popular", "/toplist.php"].contains(url.path) || url.path.hasPrefix("/g/"))
+            (["/", "/watched", "/popular", "/toplist.php"].contains(url.path) ||
+             url.path.hasPrefix("/g/") || url.path.hasPrefix("/s/"))
         let effective = personalized ? try await withProfile(auth) : auth
         let (data, _) = try await requestData(
             start: url,
@@ -191,7 +192,7 @@ actor NetworkClient {
         let body = try JSONSerialization.data(withJSONObject: payload)
         let (data, _) = try await requestData(
             start: endpoint,
-            auth: auth,
+            auth: try await withProfile(auth),
             postBody: body,
             contentType: "application/json",
             pageAPIReferer: pageURL,

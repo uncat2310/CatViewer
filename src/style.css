@@ -1966,11 +1966,6 @@ body:has(.floating-pager-wrap, .reader-root) .status-toast {
   color: var(--secondary);
   font-variant-numeric: tabular-nums;
 }
-.settings-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
 .settings-stack {
   display: grid;
   gap: 24px;
@@ -2838,7 +2833,31 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   user-select: none;
   touch-action: none;
 }
-.reader-stage.turning { overflow: clip; }
+#reader-counter-slot[aria-busy="true"]::before {
+  content: "";
+  position: absolute;
+  right: 50%;
+  bottom: calc(100% + 6px);
+  height: 3px;
+  width: 26px;
+  transform: translateX(50%);
+  border-radius: 2px;
+  background: var(--reader-accent-hi);
+}
+.reader-stage.turning {
+  overflow: clip;
+  clip-path: inset(0 max(0px, (100% - var(--turn-width)) / 2));
+}
+.reader-stage.turning > div {
+  width: var(--turn-width);
+  justify-content: center;
+  background: var(--reader-bg);
+}
+.reader-stage.turning .reader-outgoing {
+  position: absolute;
+  inset-inline: 0;
+  margin-inline: auto;
+}
 .reader-stage.webtoon-mode {
   flex-direction: column;
   align-items: safe center;
@@ -2865,8 +2884,8 @@ dialog h1 { font-size: 17px; font-weight: 700; }
 .turn-fold::after {
   content: "";
   position: absolute;
-  inset: -15% 0;
-  background: linear-gradient(98deg, transparent 30%, var(--reader-track) 42%, var(--reader-glass) 48%, var(--reader-scrim) 65%);
+  inset: 0;
+  background: linear-gradient(90deg, var(--reader-track), transparent 14%, transparent 68%, var(--reader-glass) 95%, var(--reader-track));
 }
 .reader-img-box { position: relative; display: grid; place-items: center; flex: none; }
 .reader-img { display: block; max-width: none; }
