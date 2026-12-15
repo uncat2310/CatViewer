@@ -2,11 +2,6 @@ import SwiftUI
 
 /// The site uses opaque cursors, not numeric page URLs. A new query or account gets a new ledger.
 struct CatalogPages {
-    // Never use the outgoing feed to resolve navigation or append the next page.
-    var outgoing: Catalog?
-
-    init(outgoing: Catalog? = nil) { self.outgoing = outgoing }
-
     mutating func rerouteRanking(to site: Site) {
         guard let catalog, catalog.url.path == "/toplist.php" else { return }
         self.site = site
@@ -38,7 +33,6 @@ struct CatalogPages {
 
     mutating func show(_ value: Catalog, page: Int, visited: [Int: URL]? = nil, site: Site = .public) {
         self.site = site
-        outgoing = nil
         let displayed = value.displayed(on: site)
         catalog = displayed
         galleryKeys = Set(displayed.galleries.lazy.map(\.key))

@@ -135,13 +135,12 @@ final class CatViewerCoreTests: XCTestCase {
         let cached = previous.showing(item, page: 2, busy: true)
         let live = previous.showing(item, page: 2)
         let switched = live.switching(to: CatalogRequest(site: .private)).replacingResult(LoadState(busy: true))
-        XCTAssertEqual(switched.visibleResult.value, item)
         XCTAssertNil(switched.result.value)
         XCTAssertTrue(switched.pages.isEmpty)
         XCTAssertEqual(switched.scrollResetToken, live.scrollResetToken)
-        XCTAssertNil(switched.replacingResult(LoadState(error: "offline")).visibleResult.value)
-        XCTAssertNil(switched.showing(item, page: 1).outgoing)
-        XCTAssertNil(live.switching(to: CatalogRequest(site: .public, channel: .cloud)).outgoing)
+        XCTAssertNil(switched.replacingResult(LoadState(error: "offline")).result.value)
+        XCTAssertEqual(switched.showing(item, page: 1).result.value, item)
+        XCTAssertNil(live.switching(to: CatalogRequest(site: .public, channel: .cloud)).result.value)
         XCTAssertTrue(cached.result.busy)
         XCTAssertFalse(live.result.busy)
         XCTAssertEqual(live.scrollResetToken, cached.scrollResetToken)
@@ -152,6 +151,23 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(failed.result.value, item)
         XCTAssertEqual(failed.pages, live.pages)
         XCTAssertEqual(failed.scrollResetToken, live.scrollResetToken)
+    }
+
+    func testRankingAndChannelChangesNeverPresentThePreviousFeed() {
+        let old = CatalogRequest(site: .public, channel: .top, toplist: "15")
+        let value = Catalog(
+            galleries: [Gallery(url: "https://e-hentai.org/g/1/0123456789/", title: "Old")],
+            url: old.url(), first: nil, previous: nil, next: nil, last: nil, folders: [], resultCount: "")
+        let loaded = BrowseState(request: old).showing(value, page: 1)
+        for request in [
+            CatalogRequest(site: .public, channel: .popular),
+            CatalogRequest(site: .public, channel: .top, toplist: "11"),
+        ] {
+            let pending = loaded.switching(to: request).replacingResult(LoadState(busy: true))
+            XCTAssertNil(pending.result.value)
+            XCTAssertTrue(pending.pages.isEmpty)
+            XCTAssertEqual(pending.request, request)
+        }
     }
 
     func testNewSearchDropsPreviousResultsAndCursor() throws {
@@ -165,15 +181,15 @@ final class CatViewerCoreTests: XCTestCase {
         let saved = SavedSearch("  天空 & 海  ", 2)
         let next = CatalogRequest(site: .public, query: saved.query, exclude: saved.exclude)
         let pending = previous.switching(to: next).replacingResult(LoadState(busy: true))
-        XCTAssertNil(pending.visibleResult.value)
+        XCTAssertNil(pending.result.value)
         XCTAssertTrue(pending.pages.isEmpty)
         XCTAssertEqual(pending.activeVisiblePage, 1)
         XCTAssertEqual(pending.request.url().queryValue(for: "f_search"), "天空 & 海")
         XCTAssertEqual(pending.request.url().queryValue(for: "f_cats"), "2")
         XCTAssertNil(pending.request.url().queryValue(for: "next"))
-        XCTAssertNil(previous.switching(to: CatalogRequest(site: .public, query: "mountain")).outgoing)
-        XCTAssertNil(previous.switching(to: CatalogRequest(site: .public, query: "landscape", exclude: 2)).outgoing)
-        XCTAssertNil(previous.switching(to: CatalogRequest(site: .public)).outgoing)
+        XCTAssertNil(previous.switching(to: CatalogRequest(site: .public, query: "mountain")).result.value)
+        XCTAssertNil(previous.switching(to: CatalogRequest(site: .public, query: "landscape", exclude: 2)).result.value)
+        XCTAssertNil(previous.switching(to: CatalogRequest(site: .public)).result.value)
     }
 
     func testCloudSortAndCursor() throws {

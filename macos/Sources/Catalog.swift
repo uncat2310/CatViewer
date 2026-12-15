@@ -60,6 +60,9 @@ extension CatalogRequest {
 
 struct CatalogView: View {
     let model: MacModel
+    #if DEBUG
+        var onTileAppear: ((Gallery) -> Void)?
+    #endif
     @Environment(\.openWindow) private var open
     @Environment(\.openSettings) private var openSettings
     @State private var destination: Destination? = .history
@@ -89,8 +92,6 @@ struct CatalogView: View {
     }
 
     private var catalog: Catalog? { pages.catalog }
-    private var visibleCatalog: Catalog? { catalog ?? pages.outgoing }
-    @State private var gridPosition = ScrollPosition(edge: .top)
     @State private var revision = 0
     @State private var forced = false
     @State private var cursor: URL?
@@ -114,11 +115,11 @@ struct CatalogView: View {
             destination: place, url: cursor ?? request.url(), revision: revision,
             network: model.networkRevision)
     }
-    private var hasItems: Bool { online ? visibleCatalog?.galleries.isEmpty == false : !local.isEmpty }
+    private var hasItems: Bool { online ? catalog?.galleries.isEmpty == false : !local.isEmpty }
 
     private var items: [Gallery] {
         if !online { return Array(local.dropFirst(max(0, page - 1) * 60).prefix(60)) }
-        return visibleCatalog?.galleries ?? []
+        return catalog?.galleries ?? []
     }
 
     private var signedIn: Bool { model.session.connected && !model.loginExpired }
@@ -239,7 +240,7 @@ struct CatalogView: View {
                 closeInspector()
                 pages.rerouteRanking(to: request.site)
             } else {
-                reset(retainingContent: true)
+                reset()
             }
         }
         .onChange(of: model.networkRevision) {
@@ -247,7 +248,7 @@ struct CatalogView: View {
             editing = nil
             removing = nil
             archiving = nil
-            reset()
+            reset(showFirstPage: false)
         }
         .onChange(of: model.sessionRevision) {
             // A new login for the same account can resume the failed cursor
@@ -268,10 +269,10 @@ struct CatalogView: View {
         .onChange(of: search) {
             if online && search.isEmpty && !request.query.isEmpty {
                 request.query = ""
-                reset(retainingContent: true)
+                reset()
             }
         }
-        .task(id: key) { await fetch(key) }
+        .task(id: key) { [key] in await fetch(key) }
         .task(id: "\(place.title)-\(model.session.cacheKey)") {
             if place == .history || place == .favorites {
                 await model.tagPalette.load(session: model.session, repository: model.repository)
@@ -369,7 +370,7 @@ struct CatalogView: View {
                 if let failure { recovery(failure) }
                 if !hasItems {
                     if busy {
-                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ProgressView(loadingTitle).frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if failure == nil {
                         if place == .history && search.isEmpty {
                             startReading
@@ -381,20 +382,15 @@ struct CatalogView: View {
                         Spacer()
                     }
                 } else if listMode {
-                    table.allowsHitTesting(pages.outgoing == nil).accessibilityHidden(pages.outgoing != nil)
+                    table
                 } else {
-                    grid.allowsHitTesting(pages.outgoing == nil).accessibilityHidden(pages.outgoing != nil)
+                    grid
                 }
                 if let appendError { recovery(appendError, appending: true) }
             }
-            .overlay(alignment: .topTrailing) {
-                if pages.outgoing != nil {
-                    ProgressView().controlSize(.small).padding(8).allowsHitTesting(false)
-                }
-            }
             .overlay(alignment: floatingPagerAlignment) {
                 if shouldShowFloatingPager {
-                    floatingPager.disabled(pages.outgoing != nil)
+                    floatingPager
                         .padding(.horizontal, CatalogLayout.inset)
                         .padding(.bottom, 16)
                 }
@@ -410,7 +406,7 @@ struct CatalogView: View {
                     get: { request.folder },
                     set: { folder in
                         request.folder = folder
-                        reset(retainingContent: true)
+                        reset()
                     })
             ) {
                 Text("全部收藏夹").tag(nil as Int?)
@@ -426,7 +422,7 @@ struct CatalogView: View {
                     get: { request.sortByPosted },
                     set: { posted in
                         request.sortByPosted = posted
-                        reset(retainingContent: true)
+                        reset()
                     })
             ) {
                 Text("最近收藏").tag(false)
@@ -459,6 +455,13 @@ struct CatalogView: View {
         #endif
     }
 
+    private var loadingTitle: String {
+        if place == .feed(.top), let period = ToplistPeriod.all.first(where: { $0.code == request.toplist }) {
+            return "正在加载\(period.label)…"
+        }
+        return "正在加载\(place.title)…"
+    }
+
     private var rankingOptions: some View {
         CatalogSegments(
             title: "榜单周期", values: ToplistPeriod.all.map(\.code),
@@ -467,7 +470,7 @@ struct CatalogView: View {
                 set: { code in
                     guard code != request.toplist else { return }
                     request.toplist = code
-                    reset(retainingContent: true)
+                    reset()
                 }), label: { code in ToplistPeriod.all.first { $0.code == code }?.label ?? code }
         )
         .pickerStyle(.segmented)
@@ -633,7 +636,7 @@ struct CatalogView: View {
                 }
             }
         }
-        if place != .downloads && place != .files && (hasItems || selected != nil) {
+        if place != .downloads && place != .files && (online || hasItems || selected != nil) {
             ToolbarItem {
                 Button(
                     listMode ? "切换为封面网格" : "切换为详细列表",
@@ -644,7 +647,7 @@ struct CatalogView: View {
                 .help(listMode ? "切换为封面网格" : "切换为详细列表")
             }
         }
-        if selected != nil || ((place != .downloads && place != .files) && hasItems) {
+        if selected != nil || online || ((place != .downloads && place != .files) && hasItems) {
             ToolbarItem {
                 Button("显示详情", systemImage: "sidebar.right") { inspecting.toggle() }
                     .disabled(selected == nil).keyboardShortcut("i")
@@ -714,6 +717,9 @@ struct CatalogView: View {
                         gallery: gallery, selected: selected?.key == gallery.key
                     )
                     .equatable()
+                    #if DEBUG
+                        .onAppear { onTileAppear?(gallery) }
+                    #endif
                     .galleryActivation(select: { inspect(gallery) }, read: { read(gallery) })
                     .contextMenu { actions(gallery) }
                     .accessibilityElement(children: .combine)
@@ -731,12 +737,12 @@ struct CatalogView: View {
             guard let first = indices.min(), let last = indices.max() else { return }
             visibleItems(first: first, last: last, count: values.count)
         }
-        .scrollPosition($gridPosition)
-        .onChange(of: scrollIdentity) { gridPosition.scrollTo(edge: .top) }
+        // A new feed gets new visibility targets even if the previous feed had the same row indices.
+        .id(scrollIdentity)
     }
 
     private var scrollIdentity: String {
-        let source = online ? visibleCatalog?.url.absoluteString ?? "" : "\(place.title)-\(page)"
+        let source = online ? catalog?.url.absoluteString ?? "" : "\(place.title)-\(page)"
         return "\(source)#\(scrollReset)"
     }
 
@@ -938,7 +944,7 @@ struct CatalogView: View {
         tableSelection = nil
     }
 
-    private func reset(retainingContent: Bool = false) {
+    private func reset(showFirstPage: Bool = true) {
         cancelAppend()
         busy = online && !needsLogin
         scrolledPastTop = false
@@ -946,21 +952,26 @@ struct CatalogView: View {
         cursor = nil
         page = 1
         targetPage = 1
-        pages = CatalogPages(outgoing: retainingContent && busy ? visibleCatalog : nil)
+        pages = CatalogPages()
+        if showFirstPage, busy, request.channel != .cloud, request.channel != .watched,
+            request.site == .public || model.privateVerified,
+            let hit = model.repository.cachedCatalog(url: request.url(), session: model.session)
+        {
+            pages.show(hit, page: 1, site: request.site)
+        }
         forced = false
         failure = nil
         closeInspector()
     }
 
-    private func select(_ new: Destination, using next: CatalogRequest? = nil) {
-        let retain = online && place != .feed(.cloud) && new != .feed(.cloud)
+    private func select(_ new: Destination, using next: CatalogRequest? = nil, showFirstPage: Bool = true) {
         destination = new
         local = []
         search = next?.query ?? ""
         if case .feed(let channel) = new {
             request = next ?? CatalogRequest(site: model.preferences.site, channel: channel)
         }
-        reset(retainingContent: retain)
+        reset(showFirstPage: showFirstPage)
     }
 
     private func scopedSearch(_ query: String) {
@@ -974,7 +985,7 @@ struct CatalogView: View {
 
     private func goBack() {
         guard let location = backStack.popLast() else { return }
-        select(location.place, using: location.request)
+        select(location.place, using: location.request, showFirstPage: location.page == 1)
         search = location.search
         if online {
             cursor = location.url
@@ -993,7 +1004,7 @@ struct CatalogView: View {
         } else if place == .feed(.latest) || place == .feed(.cloud) || place == .feed(.watched) {
             request.query = value
             search = value
-            reset(retainingContent: true)
+            reset()
         } else {
             select(.feed(.latest), using: CatalogRequest(site: model.preferences.site, query: value))
         }
@@ -1096,14 +1107,12 @@ struct CatalogView: View {
         guard !Task.isCancelled, token == key else { return }
         guard online, !needsLogin else {
             busy = false
-            pages.outgoing = nil
             return
         }
         busy = true
         failure = nil
         defer {
             if !Task.isCancelled && token == key {
-                pages.outgoing = nil
                 busy = false
             }
         }

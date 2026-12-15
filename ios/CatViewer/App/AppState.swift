@@ -11,27 +11,15 @@ struct BrowseState: Equatable {
     var appendError: String? = nil
     var activeVisiblePage: Int = 1
     var scrollResetToken: Int = 0
-    // The previous tiles are presentation only. Never reuse their URLs or cursors for a new feed.
-    var outgoing: Catalog?
-
-    var visibleResult: LoadState<Catalog> {
-        if result.busy, result.value == nil, let outgoing { return LoadState(value: outgoing, busy: true) }
-        return result
-    }
 
     func switching(to next: CatalogRequest) -> BrowseState {
-        let canRetain = next.channel != .cloud && next.query == request.query && next.exclude == request.exclude
-        return BrowseState(
-            request: next, scrollResetToken: scrollResetToken,
-            outgoing: canRetain ? visibleResult.value : nil
-        )
+        BrowseState(request: next, scrollResetToken: scrollResetToken)
     }
 
     /// Keep page offsets and the scroll token when loading or restoring the previous results.
     func replacingResult(_ result: LoadState<Catalog>) -> BrowseState {
         var next = self
         next.result = result
-        if !result.busy || result.value != nil { next.outgoing = nil }
         next.appendingMore = false
         next.appendError = nil
         return next
@@ -408,6 +396,15 @@ final class AppState {
         let current = catalogState(for: slot)
         let base = current.request == request ? current : current.switching(to: request)
         let targetURL = base.result.value?.url ?? request.url()
+        if current.request != request, !fresh, request.channel != .watched, request.channel != .cloud,
+            let hit = repository.cachedCatalog(url: targetURL, session: session)
+        {
+            cancelSlotTasks(slot)
+            setCatalogState(base.showing(hit, page: 1), for: slot)
+            imageCache.prewarmCovers(hit.galleries, network: network, session: session)
+            scheduleNextPagePrefetch(slot: slot, nextURL: hit.next)
+            return Task {}
+        }
         return fetchCatalog(slot: slot, base: base, url: targetURL, pageIndex: base.pageIndex, fresh: fresh)
     }
 

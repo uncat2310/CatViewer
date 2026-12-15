@@ -1,14 +1,14 @@
 # CatViewer for Windows
 
-**[下载 v3.1.4 便携版 EXE](https://github.com/uncat2310/CatViewer/releases/download/v3.1.4/CatViewer-Desktop_3.1.4_x64_portable.exe)** · [查看界面](../README.md#界面预览) · [全部平台](../README.md#下载与安装)
+**[下载 v3.1.5 便携版 EXE](https://github.com/uncat2310/CatViewer/releases/download/v3.1.5/CatViewer-Desktop_3.1.5_x64_portable.exe)** · [查看界面](../README.md#界面预览) · [全部平台](../README.md#下载与安装)
 
 ## 安装和更新
 
-1. 在 Windows 10 或 11 的 x64 电脑上下载 `CatViewer-Desktop_3.1.4_x64_portable.exe`。
+1. 在 Windows 10 或 11 的 x64 电脑上下载 `CatViewer-Desktop_3.1.5_x64_portable.exe`。
 2. 将文件放到自己有写入权限的固定文件夹，双击运行。若系统缺少 WebView2，请安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 3. 在「设置 → 软件更新」中选择「检查更新」。有新版时，点击「立即更新并重启」。手动升级时请先退出旧版，替换原文件，并检查快捷方式是否仍指向新版。
 
-[发布说明与 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.4)
+[发布说明与 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.5)
 
 设置修改后自动保存。使用「标准画质」时，新加载的页面跟随站点账号的图片宽度。已缓存的页面和离线下载会保留原有尺寸。
 
@@ -18,7 +18,7 @@
 
 文件夹只读取当前层图片，按文件名自然排序。CBZ 和 ZIP 可以包含子目录，按页读取，无需整包解压。支持常规 Store 和 Deflate，单页压缩前后均限 64 MiB。加密包、分卷包和 ZIP64 不支持。部分图片格式需要系统提供解码器。
 
-点击阅读器左下角的百分比调节缩放或选择平移、覆盖、仿真和无动画。双击画面中部可在放大和还原之间切换，放大后按住鼠标左键拖动画面。条漫使用连续滚动。启用系统的减少动态效果时会跳过翻页动画。
+点击阅读器左下角的百分比调节缩放或选择平移、覆盖、仿真和无动画。按住鼠标左键横向拖动可预览相邻页面，松手完成翻页，向回拖可取消。双击画面中部可在放大和还原之间切换，放大后按住鼠标左键拖动画面。条漫使用连续滚动。启用系统的减少动态效果时会跳过翻页动画。
 
 ## 快捷键
 

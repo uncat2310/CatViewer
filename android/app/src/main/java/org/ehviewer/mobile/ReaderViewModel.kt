@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -55,11 +56,8 @@ data class BrowseState(
     val appending: Boolean = false,
     val appendError: String? = null,
     val scrollResetToken: Int = 0,
-    val pullRefreshing: Boolean = false,
-    val outgoing: Catalog? = null
-) {
-    val visibleCatalog get() = result.value ?: outgoing
-}
+    val pullRefreshing: Boolean = false
+)
 
 @Immutable
 data class DetailState(
@@ -451,8 +449,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             }
         }
         val base = if (sameRequest) state.value else BrowseState(
-            request, scrollResetToken = state.value.scrollResetToken,
-            outgoing = if (isCloud) null else state.value.visibleCatalog
+            request, scrollResetToken = state.value.scrollResetToken
         )
         val retainedValue = if (sameRequest) state.value.result.value else null
         val fetchUrl = if (sameRequest) base.result.value?.url ?: request.url() else request.url()
@@ -605,7 +602,6 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         val targetResetToken = if (resetScroll) baseToken + 1 else baseToken
         fun pageState(catalog: Catalog, busy: Boolean = false) = current.copy(
             result = Load(catalog, busy = busy),
-            outgoing = null,
             index = index,
             pages = when {
                 index <= 0 -> current.pages
@@ -622,7 +618,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
             result = Load(retainedValue, busy = true),
             appending = false,
             appendError = null,
-            scrollResetToken = if (retainedValue == null && current.outgoing == null) targetResetToken else baseToken,
+            scrollResetToken = if (retainedValue == null) targetResetToken else baseToken,
             pullRefreshing = fromPull && retainedValue != null
         )
         val job = viewModelScope.launch {
@@ -632,6 +628,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 val snap = (if (useStartup) app.consumeStartupSnapshot(current.request) else null)
                     ?: readerResult { app.repository.catalogSnapshot(url) }.getOrNull()
                     ?: return false
+                coroutineContext.ensureActive()
                 // An empty watched snapshot must never mask a failed refresh or a new watch.
                 if (current.request.channel == Channel.Watched && snap.catalog.galleries.isEmpty()) return false
                 shownSnapshot = snap.catalog
@@ -679,12 +676,14 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                 app.repository.catalog(url, fresh || checkWatches || shownSnapshot != null)
             }.fold(
                 { result ->
+                    coroutineContext.ensureActive()
                     // Identical keys alone do not imply unchanged page counts, folders or titles.
                     if (shownSnapshot?.galleries != result.galleries) prewarmCovers(result.galleries)
                     commitCatalog(state, pageState(result))
                     scheduleNextCatalogPrefetch(cloud, result.next)
                 },
                 { error ->
+                    coroutineContext.ensureActive()
                     val snapCatalog = shownSnapshot
                     if (snapCatalog != null) {
                         // Keep cached content usable when offline or temporarily unreachable without marking it fresh.
@@ -694,7 +693,6 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                         val usable = retainedValue?.takeIf { it.galleries.isNotEmpty() }
                         if (usable != null) message.value = error.userMessage()
                         state.value = current.copy(
-                            outgoing = null,
                             result = Load(usable, error = if (usable == null) error.userMessage() else null),
                             appending = false,
                             appendError = null,

@@ -23,23 +23,44 @@ function reducedMotion() {
   return matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-// Translate inside the page area so neither sheet flashes in the side margins.
+// Same release thresholds as Android's PageTurnMotion. Velocity is in spread widths/s.
+export function shouldFinishTurn(progress: number, velocity: number) {
+  if (velocity < -.55) return false;
+  return velocity > .75 || progress >= .22;
+}
+
+function ready(node: HTMLElement) {
+  return Array.from(node.querySelectorAll('img')).every(i => i.complete && i.naturalWidth > 0);
+}
+
 function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, direction: number,
-                     effect: AppSettings['page_turn'], done: () => void) {
+                     effect: AppSettings['page_turn'], interactive: boolean, done: () => void) {
+  const width = Math.max(1, old.offsetWidth, Array.from(next.querySelectorAll('img'))
+    .reduce((sum, img) => sum + parseFloat(img.style.width) + 4, -4));
+  const top = old.getBoundingClientRect().top - stage.getBoundingClientRect().top;
+  const scrollTop = stage.scrollTop;
+  stage.style.setProperty('--turn-width', width + 'px');
+  stage.classList.add('turning');
+  old.className = 'reader-outgoing';
+  old.inert = true;
+  old.style.top = top + 'px';
+  stage.append(next);
+  stage.scrollTo(0, 0);
+
   const forward = direction > 0;
   const moving = forward ? old : next;
   const still = forward ? next : old;
   moving.style.zIndex = '1';
+  const duration = effect === 'curl' ? 235 : 170;
   const timing: KeyframeAnimationOptions = {
-    duration: effect === 'curl' ? 235 : 170,
-    easing: 'cubic-bezier(.23,.6,.32,1)',
+    duration,
+    easing: interactive ? 'linear' : 'cubic-bezier(.23,.6,.32,1)',
     direction: forward ? 'normal' : 'reverse',
     fill: 'both',
   };
   const shift = (x: number) => ({ transform: 'translate3d(' + x + '%,0,0)' });
   const animations: Animation[] = [];
   if (effect === 'curl') {
-    // Animate transform and opacity, keeping the gradient and clip static.
     moving.classList.add('turn-fold');
     animations.push(moving.animate([
       { transform: 'perspective(2400px) rotateY(0deg) scaleX(1)' },
@@ -53,34 +74,69 @@ function animateTurn(stage: HTMLElement, old: HTMLElement, next: HTMLElement, di
     animations.push(moving.animate([shift(0), shift(-100)], timing));
     if (effect === 'slide') animations.push(still.animate([shift(100), shift(0)], timing));
   }
+
+  let accepted = !interactive;
   let finished = false;
+  let frame = 0;
+  let progress = 0;
   function finish() {
     if (finished) return;
     finished = true;
-    old.remove();
-    next.classList.remove('turn-cover', 'turn-fold');
-    next.style.zIndex = '';
-    stage.classList.remove('turning');
-    stage.style.removeProperty('--turn-width');
+    cancelAnimationFrame(frame);
     for (const animation of animations) {
       animation.onfinish = null;
       animation.cancel();
     }
+    (accepted ? old : next).remove();
+    moving.classList.remove('turn-cover', 'turn-fold');
+    moving.style.zIndex = '';
+    stage.classList.remove('turning');
+    stage.style.removeProperty('--turn-width');
+    if (!accepted) {
+      old.className = 'reader-spread';
+      old.inert = false;
+      old.style.top = '';
+      stage.scrollTop = scrollTop;
+    }
     done();
   }
-  animations[0].onfinish = finish;
+  function seek(value: number) {
+    progress = Math.min(1, Math.max(0, value));
+    for (const animation of animations) animation.currentTime = progress * duration;
+  }
+  function settle(commit: boolean, velocity: number) {
+    accepted = commit;
+    const start = progress;
+    const distance = (commit ? 1 : 0) - start;
+    if (Math.abs(distance) < .001 || reducedMotion()) return finish();
+    // Match release velocity and decelerate to rest without overshooting either edge.
+    const base = commit ? (effect === 'curl' ? 310 : 245) : 175;
+    const ms = Math.max(85, base * Math.abs(distance) / (1 + .12 * Math.abs(velocity)));
+    const slope = Math.min(3, Math.max(0, velocity * ms / (1000 * distance)));
+    const begin = performance.now();
+    function tick(now: number) {
+      const t = Math.max(0, (now - begin) / ms);
+      if (t >= 1) return finish();
+      seek(start + distance * (t * t * (3 - 2 * t) + slope * t * (1 - t) ** 2));
+      frame = requestAnimationFrame(tick);
+    }
+    frame = requestAnimationFrame(tick);
+  }
+  if (interactive) animations.forEach(animation => animation.pause());
+  else animations[0].onfinish = finish;
   return {
-    finish,
-    hurry: () => animations.forEach(animation => animation.updatePlaybackRate(2.5)),
+    next, width, finish, seek, settle,
+    hurry: () => interactive ? finish() : animations.forEach(animation => animation.updatePlaybackRate(2.5)),
   };
 }
 
-export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings, step: (n: number) => void,
-                                 releaseAnchor: () => void) {
+export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings, step: (n: number, spread?: HTMLElement) => void,
+                                 releaseAnchor: () => void, preview: (n: number) => HTMLElement | null) {
   let zoom = 1;
   let turn: ReturnType<typeof animateTurn> | undefined;
   let pending: (() => void) | undefined;
   function interrupt() {
+    clearDrag();
     pending = undefined;
     turn?.finish();
   }
@@ -101,6 +157,8 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
       img.style.height = Math.floor(scale * sizes[i].height) + 'px';
     });
   }
+  // Fit-width pages acquire a vertical scrollbar after layout. Refit to the new
+  // content width, but don't cancel a drag when clipping temporarily hides that bar.
   const observer = new ResizeObserver(() => { if (!turn) layout(); });
   observer.observe(stage);
   stage.addEventListener('load', event => {
@@ -110,6 +168,7 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
   function setZoom(value: number, x = stage.clientWidth / 2, y = stage.clientHeight / 2) {
     const scale = clampZoom(value);
     if (zoom === scale) return;
+    clearDrag();
     turn?.finish();
     releaseAnchor();
     const target = current() ?? document.elementFromPoint(x, y)?.closest('.webtoon-slot')
@@ -150,37 +209,106 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
     }
   });
 
-  let drag: { id: number; x: number; y: number; left: number; top: number; pan: boolean } | undefined;
+  type Drag = {
+    id: number; x: number; y: number; left: number; top: number;
+    pan: boolean; width: number; dx: number; time: number; velocity: number;
+    direction: number; preview?: HTMLElement;
+  };
+  let drag: Drag | undefined;
   let moved = false;
+  let loading = false;
+  function clearDrag() {
+    const id = drag?.id;
+    drag = undefined;
+    stage.classList.remove('dragging');
+    if (id !== undefined && stage.hasPointerCapture(id)) stage.releasePointerCapture(id);
+  }
+
+  function startTurn(old: HTMLElement, next: HTMLElement, direction: number, interactive: boolean) {
+    turn = animateTurn(stage, old, next, direction, settings().page_turn, interactive, () => {
+      turn = undefined;
+      const deliver = pending;
+      pending = undefined;
+      deliver?.();
+    });
+    return turn;
+  }
+
+  function previewDrag(d: Drag, direction: number) {
+    turn?.finish();
+    d.direction = direction;
+    d.preview = undefined;
+    const old = current();
+    if (!direction || loading || !old || !ready(old) || reducedMotion() || settings().page_turn === 'none') return;
+    const next = preview(direction * (settings().reader_mode === 'double-rtl' ? -1 : 1));
+    if (!next) return;
+    d.preview = next;
+    // A late decode must never restart a cancelled drag or replace a newer selection.
+    const show = () => {
+      if (drag !== d || d.preview !== next || !stage.isConnected || !ready(next)) return;
+      layout(next);
+      const active = startTurn(old, next, direction, true);
+      d.width = active.width;
+      active.seek(Math.abs(d.dx) / d.width);
+    };
+    if (ready(next)) show();
+    else void Promise.allSettled(Array.from(next.querySelectorAll('img'), img => img.decode())).then(show);
+  }
+
   stage.addEventListener('pointerdown', e => {
     if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest('button')) return;
     moved = false;
-    const pan = zoom !== 1 || webtoon() || stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight;
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop, pan };
+    const pan = zoom !== 1 || webtoon()
+      || (settings().fit_mode === 'original' && !turn && stage.scrollWidth > stage.clientWidth + 1);
+    drag = {
+      id: e.pointerId, x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop,
+      pan, width: Math.max(1, current()?.offsetWidth || stage.clientWidth), dx: 0,
+      time: e.timeStamp, velocity: 0, direction: 0,
+    };
   });
   stage.addEventListener('pointermove', e => {
-    if (!drag || e.pointerId !== drag.id || !(e.buttons & 1)) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    const d = drag;
+    if (!d || e.pointerId !== d.id || !(e.buttons & 1)) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
     if (!moved && Math.hypot(dx, dy) < 5) return;
     if (!moved) {
       stage.setPointerCapture(e.pointerId);
       stage.classList.add('dragging');
       releaseAnchor();
+      d.pan ||= Math.abs(dy) > Math.abs(dx);
       moved = true;
     }
-    if (drag.pan) stage.scrollTo(drag.left - dx, drag.top - dy);
-  });
-  function endDrag(e: PointerEvent) {
-    if (!drag || e.pointerId !== drag.id) return;
-    const dx = e.clientX - drag.x;
-    if (moved && !drag.pan && e.type === 'pointerup' && Math.abs(dx) > Math.max(48, Math.abs(e.clientY - drag.y))) {
-      step(Math.sign(dx) * (settings().reader_mode === 'double-rtl' ? 1 : -1));
+    if (d.pan) {
+      stage.scrollTo(d.left - dx, d.top - dy);
+      return;
     }
-    drag = undefined;
-    stage.classList.remove('dragging');
+    const elapsed = e.timeStamp - d.time;
+    if (elapsed > 0) {
+      const speed = (dx - d.dx) * 1000 / elapsed;
+      d.velocity = elapsed > 80 ? 0 : d.velocity + Math.min(1, elapsed / 32) * (speed - d.velocity);
+      d.time = e.timeStamp;
+    }
+    d.dx = dx;
+    const direction = -Math.sign(dx);
+    if (direction !== d.direction) previewDrag(d, direction);
+    else if (d.preview && turn?.next === d.preview) turn.seek(Math.abs(dx) / d.width);
+  });
+  function endDrag(e?: PointerEvent) {
+    const d = drag;
+    if (!d || (e && e.pointerId !== d.id)) return;
+    clearDrag();
+    if (!moved || d.pan || !d.direction) return;
+    const distance = Math.abs(d.dx);
+    const speed = e && e.timeStamp - d.time <= 100 ? -d.direction * d.velocity / d.width : 0;
+    const accept = e?.type === 'pointerup' && distance >= 12 && shouldFinishTurn(distance / d.width, speed);
+    if (d.preview && turn?.next === d.preview) turn.settle(accept, speed);
+    if (accept) step(d.direction * (settings().reader_mode === 'double-rtl' ? -1 : 1), d.preview);
   }
+  const cancelDrag = () => endDrag();
+  window.addEventListener('blur', cancelDrag);
   stage.addEventListener('pointerup', endDrag);
   stage.addEventListener('pointercancel', endDrag);
+  stage.addEventListener('lostpointercapture', endDrag);
   stage.addEventListener('click', e => {
     if (!moved || !e.detail || (e.target as Element).closest('button')) return;
     moved = false;
@@ -189,33 +317,19 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
   }, true);
 
   function commit(next: HTMLElement, direction: number) {
+    loading = false;
+    if (turn?.next === next || current() === next) return;
     if (turn) {
       pending = () => commit(next, direction);
       return;
     }
     const old = current();
     const effect = settings().page_turn;
-    const ready = (node: HTMLElement) => Array.from(node.querySelectorAll('img')).every(i => i.naturalWidth > 0);
     const animate = old && direction && zoom === 1 && effect !== 'none' && !reducedMotion()
       && ready(old) && ready(next);
     layout(next);
     if (animate && old) {
-      const width = Math.max(old.offsetWidth, Array.from(next.querySelectorAll('img'))
-        .reduce((sum, img) => sum + parseFloat(img.style.width) + 4, -4));
-      const top = old.getBoundingClientRect().top;
-      stage.style.setProperty('--turn-width', width + 'px');
-      stage.classList.add('turning');
-      old.className = 'reader-outgoing';
-      old.inert = true;
-      old.style.top = top + 'px';
-      stage.append(next);
-      stage.scrollTo(0, 0);
-      turn = animateTurn(stage, old, next, direction, effect, () => {
-        turn = undefined;
-        const deliver = pending;
-        pending = undefined;
-        deliver?.();
-      });
+      startTurn(old, next, direction, false);
     } else {
       stage.replaceChildren(next);
       stage.scrollTo(0, 0);
@@ -223,8 +337,15 @@ export function bindReaderMotion(stage: HTMLElement, settings: () => AppSettings
   }
 
   return {
-    dispose: () => { observer.disconnect(); interrupt(); },
-    prepare: (direction: number) => {
+    dispose: () => {
+      window.removeEventListener('blur', cancelDrag);
+      observer.disconnect();
+      interrupt();
+    },
+    prepare: (direction: number, preview?: HTMLElement) => {
+      loading = true;
+      if (preview && turn?.next === preview) return;
+      clearDrag();
       pending = undefined;
       if (!direction) interrupt();
       else turn?.hurry();

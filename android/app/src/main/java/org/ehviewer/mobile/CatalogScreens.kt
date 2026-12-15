@@ -322,7 +322,7 @@ fun BrowseScreen(
                 compact = prefs.compactCatalog,
                 topPad = 0.dp,
                 bottomPad = bottomPad,
-                loadingEmpty = state.visibleCatalog == null && state.result.busy,
+                loadingEmpty = state.result.value == null && state.result.busy,
                 pageFor = { entries[it.key]?.page ?: 0 },
                 headerCount = if (activeResume == null) 1 else 2,
                 top = {
@@ -335,8 +335,8 @@ fun BrowseScreen(
                         }
                     }
                 },
-                items = state.visibleCatalog?.galleries.orEmpty(),
-                onOpen = { if (state.outgoing == null) vm.showDetail(it) },
+                items = state.result.value?.galleries.orEmpty(),
+                onOpen = { vm.showDetail(it) },
                 footer = {
                     full("browse-footer") {
                         val needsLogin = state.request.channel == Channel.Watched && !session.connected

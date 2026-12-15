@@ -4,14 +4,90 @@ import XCTest
 @testable import CatViewer
 
 final class CatalogParityTests: XCTestCase {
+    #if DEBUG
+        @MainActor
+        func testCatalogSwitchesWithoutScrolling() async throws {
+            guard #available(macOS 26, *) else { throw XCTSkip("Requires toolbar ranking picker") }
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = MacModel(defaults: PreferencesStore(defaults: defaults))
+            let requests =
+                [CatalogRequest(site: .public), CatalogRequest(site: .public, channel: .popular)]
+                + ToplistPeriod.all.map { CatalogRequest(site: .public, channel: .top, toplist: $0.code) }
+            for (index, request) in requests.enumerated() {
+                let galleries = (0..<16).map { row in
+                    Gallery(
+                        url: "https://e-hentai.org/g/\(1000 + 20 * index + row)/0123456789/",
+                        title: "Fixture \(index) / \(row)")
+                }
+                let value = Catalog(
+                    galleries: galleries, url: request.url(), first: nil, previous: nil,
+                    next: nil, last: nil, folders: [], resultCount: "")
+                await model.repository.rememberCatalog(
+                    value, for: request.url(), session: model.session, expires: .distantFuture)
+                XCTAssertNil(
+                    model.repository.cachedCatalog(
+                        url: request.url(), session: Session(member: "12", hash: "fixtureOnly")))
+            }
+            let panel = NSPanel(
+                contentRect: NSRect(x: -3000, y: 20, width: 1140, height: 640),
+                styleMask: [.titled, .nonactivatingPanel, .closable, .resizable, .fullSizeContentView],
+                backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            panel.toolbar = NSToolbar(identifier: "CatalogSwitchTest")
+            var firstTile = ""
+            var catalog = CatalogView(model: model)
+            catalog.onTileAppear = { gallery in
+                if gallery.title.hasSuffix(" / 0") { firstTile = gallery.title }
+            }
+            panel.contentViewController = NSHostingController(rootView: catalog.defaultAppStorage(defaults))
+            panel.setContentSize(NSSize(width: 1140, height: 640))
+            panel.orderBack(nil)
+            panel.makeKey()
+            defer { panel.close() }
+            try await Task.sleep(for: .milliseconds(400))
+            let content = try XCTUnwrap(panel.contentView)
+            let root = try XCTUnwrap(content.superview)
+            func descendants<T: NSView>(_ view: NSView, _ type: T.Type) -> [T] {
+                if let value = view as? T { return [value] }
+                return view.subviews.flatMap { descendants($0, type) }
+            }
+            let sidebar = try XCTUnwrap(descendants(content, NSTableView.self).first { $0.numberOfRows > 5 })
+            func click(_ point: NSPoint) async throws {
+                try await mouse(panel, .leftMouseDown, point.x, y: point.y)
+                try await mouse(panel, .leftMouseUp, point.x, y: point.y)
+            }
+            for index in [0, 1, 2, 3, 4, 5, 2, 0, 1] {
+                if index < 2 || panel.title != "排行榜" {
+                    let row = sidebar.rect(ofRow: sidebar.numberOfRows - (index == 2 ? 1 : 4 - index))
+                    try await click(sidebar.convert(NSPoint(x: row.midX, y: row.midY), to: nil))
+                } else {
+                    let control = try XCTUnwrap(
+                        descendants(root, NSSegmentedControl.self).first {
+                            $0.segmentCount == 4 && !$0.isHiddenOrHasHiddenAncestor
+                        })
+                    let rect = control.convert(control.bounds, to: nil)
+                    try await click(NSPoint(x: rect.minX + rect.width * (CGFloat(index - 2) + 0.5) / 4, y: rect.midY))
+                }
+                let expected = "Fixture \(index) / 0"
+                for _ in 0..<20 where firstTile != expected { try await Task.sleep(for: .milliseconds(25)) }
+                XCTAssertEqual(firstTile, expected, "Expected \(requests[index].url()) without scrolling")
+            }
+        }
+
+    #endif
+
     func testDetailColorFallbackAndPastedCookieHeader() throws {
         let list = try XCTUnwrap(CatalogTag("other:full_color", color: 0x3377cc))
         let group = TagGroup(namespace: "other", tags: ["full color", "sample"], colors: ["sample": 0])
         let shown = group.fillingMissingColors(from: [list], palette: ["other:sample": 0xabcdef])
         XCTAssertEqual(shown.colors["full color"], 0x3377cc)
         XCTAssertEqual(shown.colors["sample"], 0)
-        XCTAssertTrue(TagGroup(namespace: "artist", tags: ["full color"]).fillingMissingColors(from: [list]).colors.isEmpty)
-        let session = try Session.fromCookies("Cookie: ipb_member_id=123;\nCookie: ipb_pass_hash=\"abcde123\"; sk=key12")
+        XCTAssertTrue(
+            TagGroup(namespace: "artist", tags: ["full color"]).fillingMissingColors(from: [list]).colors.isEmpty)
+        let session = try Session.fromCookies(
+            "Cookie: ipb_member_id=123;\nCookie: ipb_pass_hash=\"abcde123\"; sk=key12")
         XCTAssertEqual(session.member, "123")
         XCTAssertEqual(session.hash, "abcde123")
         XCTAssertEqual(session.accessKey, "key12")
@@ -80,12 +156,11 @@ final class CatalogParityTests: XCTestCase {
             """
         let parsed = try HTMLParser.catalog(base: url, html: html)
         let restored = try JSONDecoder().decode(Catalog.self, from: JSONEncoder().encode(parsed))
-        var pages = CatalogPages(outgoing: restored)
+        var pages = CatalogPages()
         XCTAssertNil(pages.catalog)
         XCTAssertNil(pages.next)
         XCTAssertTrue(pages.known.isEmpty)
         pages.show(restored, page: 1)
-        XCTAssertNil(pages.outgoing)
         for i in 0..<100 {
             let site: Site = i.isMultiple(of: 2) ? .private : .public
             pages.rerouteRanking(to: site)

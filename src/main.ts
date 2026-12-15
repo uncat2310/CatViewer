@@ -30,7 +30,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.4';
+const APP_VERSION = '3.1.5';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -677,13 +677,18 @@ async function runWithDeferredSkeleton(
 ) {
   clearSkeletonTimer();
   errorText = '';
-  const outgoing = document.querySelector<HTMLElement>('#content-inner .gallery-grid:has(.gallery-card)');
+  const switching = view === section && isFeedSection(section) && !catalog;
+  if (switching) {
+    loading = true;
+    renderShell(false, false);
+  }
+  const outgoing = switching ? null : document.querySelector<HTMLElement>('#content-inner .gallery-grid:has(.gallery-card)');
   if (outgoing) {
     outgoing.inert = true;
     syncSiteUiInPlace();
     syncSegmented('data-ranking-period', rankingPeriod);
   }
-  skeletonTimer = window.setTimeout(() => {
+  if (!switching) skeletonTimer = window.setTimeout(() => {
     if (seq === requestSeq && !isReaderActive()) {
       if (outgoing?.isConnected) {
         outgoing.setAttribute('aria-busy', 'true');
@@ -3850,7 +3855,7 @@ function mountReaderDom() {
       </div>
     </div>
   </div>`;
-  motion = bindReaderMotion(document.getElementById('reader-stage')!, () => settings, stepReader, releaseWebtoonAnchor);
+  motion = bindReaderMotion(document.getElementById('reader-stage')!, () => settings, stepReader, releaseWebtoonAnchor, previewReaderStep);
   bindReaderPreviews(document.getElementById('reader-previews')!, d, hasPreviews);
 }
 
@@ -4115,7 +4120,22 @@ function reloadActiveReaderSpread() {
   reloadReaderPages(pages, label);
 }
 
-function updateReaderStage(direction = 0) {
+function readerSpread(galleryUrl: string, page: number, total: number) {
+  const spread = document.createElement('div');
+  spread.className = 'reader-spread';
+  for (const p of readerSpreadPages(page, total, settings.reader_mode)) {
+    spread.appendChild(makeReaderImageNode(galleryUrl, p, total));
+  }
+  return spread;
+}
+
+function previewReaderStep(delta: number) {
+  if (!detail) return null;
+  const dest = readerStepDestination(readerPage, delta, detail.total, settings.reader_mode);
+  return dest === null ? null : readerSpread(detail.gallery.url, dest, detail.total);
+}
+
+function updateReaderStage(direction = 0, preview?: HTMLElement) {
   if (!detail) return;
   const d = detail;
   const stage = document.querySelector<HTMLDivElement>('#reader-stage');
@@ -4124,7 +4144,7 @@ function updateReaderStage(direction = 0) {
   stopWebtoonTrackers();
   const revision = ++spreadRevision;
   clearPageWait();
-  motion?.prepare(direction);
+  motion?.prepare(direction, preview);
 
   const mode = settings.reader_mode;
   const fit = settings.fit_mode;
@@ -4247,12 +4267,7 @@ function updateReaderStage(direction = 0) {
     return;
   }
 
-  const spread = document.createElement('div');
-  spread.className = 'reader-spread';
-  const pagesToShow = readerSpreadPages(readerPage, d.total, mode);
-  for (const p of pagesToShow) {
-    spread.appendChild(makeReaderImageNode(d.gallery.url, p, d.total));
-  }
+  const spread = preview ?? readerSpread(d.gallery.url, readerPage, d.total);
   const images = Array.from(spread.querySelectorAll('img'));
   const commit = () => {
     if (revision !== spreadRevision || !stage.isConnected) return;
@@ -4267,7 +4282,7 @@ function updateReaderStage(direction = 0) {
     motion?.commit(spread, direction);
     predecodeUpcoming(d.gallery.url, readerSpreadStart(readerPage, d.total, mode), d.total);
   };
-  if (stage.querySelector('.reader-spread img')) {
+  if (!spread.isConnected && stage.querySelector('.reader-spread img')) {
     // Keep the current page visible until decode succeeds or the retry UI is ready.
     slowPageTimer = window.setTimeout(() => {
       document.getElementById('reader-counter-slot')?.setAttribute('aria-busy', 'true');
@@ -4278,7 +4293,7 @@ function updateReaderStage(direction = 0) {
   }
 }
 
-function jumpReaderTo(page: number) {
+function jumpReaderTo(page: number, preview?: HTMLElement) {
   if (!detail) return;
   const next = Math.max(1, Math.min(detail.total, Math.floor(page) || 1));
   if (next === readerPage) return;
@@ -4303,15 +4318,15 @@ function jumpReaderTo(page: number) {
     predecodeUpcoming(detail.gallery.url, readerPage, detail.total);
   } else {
     const start = (p: number) => readerSpreadStart(p, detail!.total, settings.reader_mode);
-    updateReaderStage(turnDirection(start(next) - start(previous), settings.reader_mode));
+    updateReaderStage(turnDirection(start(next) - start(previous), settings.reader_mode), preview);
   }
 }
 
-function stepReader(delta: number) {
+function stepReader(delta: number, preview?: HTMLElement) {
   if (!detail) return;
   const dest = readerStepDestination(readerPage, delta, detail.total, settings.reader_mode);
   if (dest !== null) {
-    jumpReaderTo(dest);
+    jumpReaderTo(dest, preview);
   }
 }
 
@@ -4607,6 +4622,7 @@ app.addEventListener('submit', async (event) => {
       return;
     }
     saveTabState();
+    catalog = null;
     query = raw;
     if (!isFeedSection(section) || section === 'popular' || section === 'top') section = 'front';
     void loadCatalog(null, false, 1);
@@ -4825,6 +4841,7 @@ app.addEventListener('click', async (event) => {
   }
   if (button.dataset.searchTag) {
     saveTabState();
+    catalog = null;
     query = button.dataset.searchTag;
     section = 'front';
     void loadCatalog(null, false, 1);
@@ -4860,6 +4877,7 @@ app.addEventListener('click', async (event) => {
   if (button.dataset.favFolder !== undefined) {
     const nextCat = button.dataset.favFolder === 'all' ? null : Number(button.dataset.favFolder);
     if (nextCat === cloudFavCat && section === 'cloud_favorites') return;
+    catalog = null;
     cloudFavCat = nextCat;
     void loadCatalog(null, false, 1);
     return;
@@ -4966,9 +4984,7 @@ app.addEventListener('click', async (event) => {
       void getCurrentWindow().toggleMaximize();
       break;
     case 'win-close':
-      flushSettingInput();
-      await Promise.all([settingsQueue, flushReadProgress()]);
-      void getCurrentWindow().close();
+      await getCurrentWindow().close();
       break;
     case 'toggle-layout':
       toggleGalleryLayout(button);
@@ -5538,12 +5554,10 @@ async function bootstrap() {
   savedSettings = settings;
   const win = getCurrentWindow();
   void Promise.all([
-    win.onCloseRequested(async event => {
+    // The Tauri listener destroys the window after this promise resolves, for both X and Alt+F4.
+    win.onCloseRequested(async () => {
       flushSettingInput();
-      if (!savingSettings) return;
-      event.preventDefault();
-      await settingsQueue;
-      await win.close();
+      await Promise.allSettled([settingsQueue, flushReadProgress()]);
     }),
     win
       .theme()

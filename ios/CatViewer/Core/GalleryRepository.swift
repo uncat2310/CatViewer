@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 #if os(macOS)
 import Darwin
 #endif
@@ -165,7 +166,8 @@ actor GalleryRepository {
         var lastUsed: Date
     }
 
-    private var catalogMemoryCache: [String: TimedCatalog] = [:]
+    // Allow navigation to read a warm page in the selection transaction. No I/O under the lock.
+    private nonisolated let catalogMemoryCache = OSAllocatedUnfairLock(initialState: [String: TimedCatalog]())
     private var inflightCatalogs: [String: Task<Catalog, Error>] = [:]
     private var detailsCache: [String: TimedDetail] = [:]
     private var routesCache: [String: RouteKey] = [:]
@@ -204,45 +206,51 @@ actor GalleryRepository {
 
     // MARK: - Catalog & SWR Snapshots
 
-    func cachedCatalog(url: URL, session: Session) -> Catalog? {
-        let key = "\(session.cacheKey)|\(url.absoluteString)"
-        let now = Date()
-        if var mem = catalogMemoryCache[key], mem.expires > now {
-            mem.lastUsed = now
-            catalogMemoryCache[key] = mem
-            return mem.value
+    private nonisolated func memorySnapshot(_ key: String) -> (catalog: Catalog, fresh: Bool)? {
+        catalogMemoryCache.withLock { entries in
+            guard var entry = entries[key] else { return nil }
+            entry.lastUsed = Date()
+            entries[key] = entry
+            return (entry.value, entry.expires > entry.lastUsed)
         }
-        return nil
+    }
+
+    nonisolated func cachedCatalog(url: URL, session: Session) -> Catalog? {
+        guard let hit = memorySnapshot("\(session.cacheKey)|\(url.absoluteString)"), hit.fresh else { return nil }
+        return hit.catalog
+    }
+
+    func rememberCatalog(_ catalog: Catalog, for url: URL, session: Session, expires: Date) {
+        let key = "\(session.cacheKey)|\(url.absoluteString)"
+        catalogMemoryCache.withLock { entries in
+            entries[key] = TimedCatalog(value: catalog, expires: expires, lastUsed: Date())
+            trimDictionary(&entries, maxCount: 36, sortKey: \.lastUsed)
+        }
     }
 
     func catalogSnapshot(url: URL, session: Session, metaMinutes: Int) async -> (catalog: Catalog, fresh: Bool)? {
         let key = "\(session.cacheKey)|\(url.absoluteString)"
-        let now = Date()
-        if var mem = catalogMemoryCache[key] {
-            mem.lastUsed = now
-            catalogMemoryCache[key] = mem
-            return (mem.value, mem.expires > now)
-        }
+        if let hit = memorySnapshot(key) { return hit }
         let file = snapshotsDir.appendingPathComponent("\(sha256Hex(key)).json")
-        return await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: file),
-                  let snap = try? JSONDecoder().decode(CatalogSnapshot.self, from: data)
-            else { return nil }
-            // Disk snapshots can predate changes to hidden tags or language exclusions.
-            let checkProfile = session.connected && url.path == "/" && url.query == nil
-            let fresh = !checkProfile && isSnapshotFresh(savedAt: snap.savedAt, metaMinutes: metaMinutes)
-            return (snap.catalog, fresh)
+        let snapshot = await Task.detached(priority: .userInitiated) { () -> CatalogSnapshot? in
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            return try? JSONDecoder().decode(CatalogSnapshot.self, from: data)
         }.value
+        // A concurrent refresh takes precedence over an older disk read.
+        if let hit = memorySnapshot(key) { return hit }
+        guard let snapshot else { return nil }
+        let checkProfile = session.connected && url.path == "/" && url.query == nil
+        let fresh = !checkProfile && isSnapshotFresh(savedAt: snapshot.savedAt, metaMinutes: metaMinutes)
+        if fresh {
+            let expires = Date(timeIntervalSince1970: snapshot.savedAt + TimeInterval(metaMinutes * 60))
+            rememberCatalog(snapshot.catalog, for: url, session: session, expires: expires)
+        }
+        return (snapshot.catalog, fresh)
     }
 
     func catalog(url: URL, session: Session, metaMinutes: Int, fresh: Bool = false) async throws -> Catalog {
         let key = "\(session.cacheKey)|\(url.absoluteString)"
-        let now = Date()
-        if !fresh, var mem = catalogMemoryCache[key], mem.expires > now {
-            mem.lastUsed = now
-            catalogMemoryCache[key] = mem
-            return mem.value
-        }
+        if !fresh, let hit = cachedCatalog(url: url, session: session) { return hit }
         if !fresh, let existing = inflightCatalogs[key] {
             return try await existing.value
         }
@@ -257,9 +265,7 @@ actor GalleryRepository {
         defer { inflightCatalogs.removeValue(forKey: key) }
         let result = try await task.value
         let ttl = TimeInterval(max(metaMinutes, 1) * 60)
-        let stamp = Date()
-        catalogMemoryCache[key] = TimedCatalog(value: result, expires: stamp.addingTimeInterval(ttl), lastUsed: stamp)
-        trimDictionary(&catalogMemoryCache, maxCount: 36, sortKey: \.lastUsed)
+        rememberCatalog(result, for: url, session: session, expires: Date().addingTimeInterval(ttl))
         return result
     }
 
@@ -701,7 +707,7 @@ actor GalleryRepository {
         return msg.contains("配额") || msg.contains("原图链接") || msg.contains("过于频繁")
     }
 
-    private func trimDictionary<K, V>(_ dict: inout [K: V], maxCount: Int, sortKey: (V) -> Date) {
+    private nonisolated func trimDictionary<K, V>(_ dict: inout [K: V], maxCount: Int, sortKey: (V) -> Date) {
         guard dict.count > maxCount else { return }
         let toRemove = dict.count - (maxCount / 2)
         let victims = dict.sorted { sortKey($0.value) < sortKey($1.value) }.prefix(toRemove)
@@ -798,7 +804,7 @@ actor GalleryRepository {
     }
 
     func invalidateCloudFavoriteCaches(for gallery: Gallery, session: Session) async {
-        catalogMemoryCache = catalogMemoryCache.filter { !$0.key.contains("favorites.php") }
+        catalogMemoryCache.withLock { entries in entries = entries.filter { !$0.key.contains("favorites.php") } }
         let snapDir = snapshotsDir
         let metaDir = metadataDir
         let scope = session.cacheKey
@@ -894,7 +900,7 @@ actor GalleryRepository {
     }
 
     func clearCatalogCache() async {
-        catalogMemoryCache.removeAll()
+        catalogMemoryCache.withLock { $0.removeAll() }
         detailsCache.removeAll()
         routesCache.removeAll()
         pageMetaCache.removeAll()

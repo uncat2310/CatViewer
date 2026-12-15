@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clampZoom, pageScale, turnDirection } from '../src/readerMotion.ts';
+import { clampZoom, pageScale, shouldFinishTurn, turnDirection } from '../src/readerMotion.ts';
 
 test('zoom bounds and reset', () => {
   assert.deepEqual([0, .75, 1, 6.1, NaN].map(clampZoom), [.35, .75, 1, 6, 1]);
@@ -23,4 +23,11 @@ test('animate adjacent spreads only, reverse for RTL', () => {
   assert.equal(turnDirection(4, 'double-rtl'), 0);
   assert.equal(turnDirection(0, 'single'), 0);
   assert.equal(turnDirection(1, 'webtoon'), 0);
+});
+
+test('release respects distance, quick flick and reverse velocity as on Android', () => {
+  assert.equal(shouldFinishTurn(.21, 0), false);
+  assert.equal(shouldFinishTurn(.22, 0), true);
+  assert.equal(shouldFinishTurn(.08, .8), true);
+  assert.equal(shouldFinishTurn(.65, -.6), false);
 });
