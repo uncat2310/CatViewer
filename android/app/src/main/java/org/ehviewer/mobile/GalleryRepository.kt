@@ -482,7 +482,7 @@ class GalleryRepository(
         target: File,
         quickTimeout: Boolean = false
     ) {
-        network.response(url, session, quickTimeout = quickTimeout) { reply ->
+        network.response(url, session, quickTimeout = quickTimeout, imageRead = true) { reply ->
             val body = requireNotNull(reply.body)
             val source = body.source()
             val prefix = source.peek().readByteArray(minOf(16, if (source.request(16)) 16 else source.buffer.size))

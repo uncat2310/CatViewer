@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import androidx.annotation.RequiresApi
 import android.webkit.CookieManager
+import android.webkit.WebView
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
@@ -44,12 +45,18 @@ import java.net.URI
 import java.net.UnknownHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import javax.net.ssl.SSLException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
-private const val browserAgent = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
+internal fun chromeAgent(version: String?): String {
+    val major = version?.substringBefore('.')?.toIntOrNull()?.takeIf { it in 50..999 } ?: 131
+    return "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36"
+}
+
+private val browserAgent by lazy { chromeAgent(runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull()) }
+private const val HTML_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
 private val PRIVATE_ORIGIN_URL = "https://exhentai.org/".toHttpUrl()
 private val PUBLIC_API_URL = "https://api.e-hentai.org/api.php".toHttpUrl()
 private val PRIVATE_API_URL = "https://exhentai.org/api.php".toHttpUrl()
@@ -73,36 +80,47 @@ internal fun publicAnswers(hostname: String, addresses: List<InetAddress>): List
     addresses.filter(::isPublicAddress).distinct().ifEmpty { throw UnknownHostException(hostname) }
 
 private val siteDns = object : Dns {
-    override fun lookup(hostname: String) = publicAnswers(hostname, Dns.SYSTEM.lookup(hostname))
+    override fun lookup(hostname: String): List<InetAddress> =
+        if (Build.VERSION.SDK_INT >= 29 && isGalleryHost(hostname)) dualStack(hostname, false)
+        else publicAnswers(hostname, Dns.SYSTEM.lookup(hostname))
 }
 
+private fun isGalleryHost(host: String) = Site.entries.any { it.host == host } ||
+    host == "api.e-hentai.org" || host == "ehgt.org" || host.endsWith(".ehgt.org") ||
+    host == "s.exhentai.org" || host.endsWith(".hath.network")
+
 @RequiresApi(29)
-private fun freshAnswers(hostname: String): List<InetAddress> {
-    // OkHttp's synchronous DNS hook runs on a worker. Respect the current network and Private DNS.
-    val signal = CancellationSignal()
-    val ready = CountDownLatch(1)
-    var answers = emptyList<InetAddress>()
+private fun dualStack(hostname: String, fresh: Boolean): List<InetAddress> {
+    val results = LinkedBlockingQueue<List<InetAddress>>()
+    val signals = listOf(CancellationSignal(), CancellationSignal())
+    val flags = if (fresh) DnsResolver.FLAG_NO_CACHE_LOOKUP else DnsResolver.FLAG_EMPTY
     try {
-        DnsResolver.getInstance().query(
-            null, hostname, DnsResolver.FLAG_NO_CACHE_LOOKUP,
-            { it.run() }, signal, object : DnsResolver.Callback<List<InetAddress>> {
-                override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
-                    if (rcode == 0) answers = answer
-                    ready.countDown()
-                }
-                override fun onError(error: DnsResolver.DnsException) = ready.countDown()
-            }
-        )
-        if (ready.await(2, TimeUnit.SECONDS) && answers.isNotEmpty()) return publicAnswers(hostname, answers)
+        val resolver = DnsResolver.getInstance()
+        // Ask the current network's resolver for A and AAAA concurrently, including on VPNs.
+        for ((index, type) in listOf(DnsResolver.TYPE_AAAA, DnsResolver.TYPE_A).withIndex()) {
+            resolver.query(null, hostname, type, flags, { it.run() }, signals[index],
+                object : DnsResolver.Callback<List<InetAddress>> {
+                    override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
+                        results.offer(if (rcode == 0) answer.filter(::isPublicAddress) else emptyList())
+                    }
+                    override fun onError(error: DnsResolver.DnsException) { results.offer(emptyList()) }
+                })
+        }
+        val first = results.poll(2, TimeUnit.SECONDS)
+        if (first != null) {
+            val second = results.poll(if (first.isEmpty()) 1500L else 150L, TimeUnit.MILLISECONDS)
+            val answers = (first + second.orEmpty()).distinct()
+            if (answers.isNotEmpty()) return answers
+        }
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
         throw java.io.InterruptedIOException("DNS interrupted")
     } catch (_: RuntimeException) {
-        // Vendor resolver not available. Fall back to the normal network-aware resolver.
+        // Vendor resolver unavailable.
     } finally {
-        signal.cancel()
+        signals.forEach { it.cancel() }
     }
-    return siteDns.lookup(hostname)
+    return publicAnswers(hostname, Dns.SYSTEM.lookup(hostname))
 }
 
 // Per-call phase only. Do not include URLs, addresses or cookies in user-facing errors.
@@ -110,6 +128,7 @@ internal class SiteTrace : EventListener() {
     enum class Phase { START, DNS, CONNECT, TLS, RESPONSE }
     @Volatile var phase = Phase.START
     @Volatile var viaProxy = false
+    @Volatile var switchedEngine = false
     @Volatile var lastAddress: InetAddress? = null
 
     override fun dnsStart(call: Call, domainName: String) { phase = Phase.DNS }
@@ -138,7 +157,7 @@ internal fun recoveryClient(base: OkHttpClient, failed: InetAddress? = null): Ok
         builder.dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
                 if (Site.entries.none { it.host == hostname }) return base.dns.lookup(hostname)
-                val answers = if (Build.VERSION.SDK_INT >= 29) freshAnswers(hostname) else base.dns.lookup(hostname)
+                val answers = if (Build.VERSION.SDK_INT >= 29) dualStack(hostname, true) else base.dns.lookup(hostname)
                 return retryOrder(answers, failed)
             }
         })
@@ -151,7 +170,7 @@ internal suspend fun <T> recoverRead(request: Request, allowed: Boolean, execute
         return execute(false)
     } catch (error: IOException) {
         currentCoroutineContext().ensureActive()
-        if (!allowed || request.method != "GET" || !request.url.isSite() ||
+        if (!allowed || request.tag(SiteTrace::class.java)?.switchedEngine == true || request.method != "GET" || !request.url.isSite() ||
             (error !is UnknownHostException && error !is SocketException && error !is SocketTimeoutException &&
                 error !is java.io.EOFException && !(error is java.io.InterruptedIOException && error.message == "timeout"))
         ) throw error
@@ -187,13 +206,18 @@ internal fun thumbnailOrigin(url: HttpUrl): String? = when {
     else -> null
 }
 
-class Network(private val preferences: PreferencesStore, private val sessions: SessionStore) {
+class Network(context: Context, private val preferences: PreferencesStore, private val sessions: SessionStore) {
+    private val transport = SiteTransport(
+        context, { preferences.state.value.proxy.isNotBlank() }, ::withCoverHeaders
+    )
     private val pool = ConnectionPool(28, 5, TimeUnit.MINUTES)
     private val core = OkHttpClient.Builder()
         .connectionPool(pool)
         .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
         .followRedirects(false).followSslRedirects(false)
         .eventListenerFactory { call -> call.request().tag(SiteTrace::class.java) ?: EventListener.NONE }
+        .fastFallback(true)
+        .addInterceptor(transport)
         .dns(siteDns)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -206,17 +230,23 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
     fun observeDefaultNetwork(context: Context) {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) = pool.evictAll()
-            override fun onLost(network: android.net.Network) = pool.evictAll()
+            override fun onAvailable(network: android.net.Network) = refreshRoutes()
+            override fun onLost(network: android.net.Network) = refreshRoutes()
         }
         // Some vendor builds restrict network callbacks. Requests must still work.
         runCatching { manager.registerDefaultNetworkCallback(callback) }
     }
 
+    private fun refreshRoutes() {
+        transport.reset()
+        pool.evictAll()
+    }
+
     suspend fun prewarm(site: Site) {
         val active = client()
         covers()
-        if (preferences.state.value.proxy.isNotBlank()) return
+        if (preferences.state.value.proxy.isNotBlank() ||
+            transport.hasSystemProxy(Request.Builder().url("https://${site.host}/").build())) return
         val hosts = listOf(site.host, if (site == Site.Private) "s.exhentai.org" else "ehgt.org", "api.e-hentai.org")
         coroutineScope {
             hosts.forEach { host -> launch(Dispatchers.IO) { runCatching { active.dns.lookup(host) } } }
@@ -227,8 +257,11 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
     fun client(): OkHttpClient {
         val input = preferences.state.value.proxy
         if (configured.first == input) return configured.second
-        pool.evictAll()
-        configured = input to (proxy(input)?.let { core.newBuilder().proxy(it).dns(Dns.SYSTEM).build() } ?: core)
+        refreshRoutes()
+        configured = input to (proxy(input)?.let {
+            core.newBuilder().proxy(it).dns(Dns.SYSTEM)
+                .apply { interceptors().remove(transport) }.build()
+        } ?: core)
         return configured.second
     }
 
@@ -247,23 +280,25 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
     private val coverDispatcher = Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 12 }
     @Volatile private var coverClient: Pair<OkHttpClient, OkHttpClient>? = null
 
+    private fun withCoverHeaders(original: Request): Request {
+        val request = original.newBuilder().removeHeader("Referer").removeHeader("Cookie")
+            .header("User-Agent", browserAgent)
+        thumbnailOrigin(original.url)?.let { origin ->
+            request.header("Referer", origin)
+            if (original.url.host == "s.exhentai.org" && original.url.port == 443) {
+                sessions.value.header(PRIVATE_ORIGIN_URL)?.let { request.header("Cookie", it) }
+            }
+        }
+        return request.build()
+    }
+
     @Synchronized
     fun covers(): OkHttpClient {
         val reader = client()
         val current = coverClient
         if (current?.first === reader) return current.second
         val covers = reader.newBuilder().dispatcher(coverDispatcher).followRedirects(true)
-            .addNetworkInterceptor { chain ->
-                val original = chain.request()
-                val request = original.newBuilder().removeHeader("Referer").header("User-Agent", browserAgent)
-                thumbnailOrigin(original.url)?.let { origin ->
-                    request.header("Referer", origin)
-                    if (original.url.host == "s.exhentai.org") {
-                        sessions.value.header(PRIVATE_ORIGIN_URL)?.let { request.header("Cookie", it) }
-                    }
-                }
-                chain.proceed(request.build())
-            }.build()
+            .addNetworkInterceptor { chain -> chain.proceed(withCoverHeaders(chain.request())) }.build()
         coverClient = reader to covers
         return covers
     }
@@ -335,6 +370,7 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
         allowImages: Boolean = true,
         pageApiReferer: HttpUrl? = null,
         quickTimeout: Boolean = false,
+        imageRead: Boolean = false,
         callTimeoutMs: Long = 0,
         consume: (Response) -> T
     ): T {
@@ -353,8 +389,19 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
             val trace = if (recoverable) SiteTrace() else null
             val request = Request.Builder().url(url)
                 .tag(SiteTrace::class.java, trace)
+                .tag(ReadKind::class.java, when {
+                    apiRequest -> ReadKind.SHOW_PAGE
+                    recoverable -> ReadKind.SITE
+                    imageRead && form == null -> ReadKind.IMAGE
+                    else -> null
+                })
                 .header("User-Agent", browserAgent)
                 .apply {
+                    if (!allowImages && form == null) {
+                        header("Accept", HTML_ACCEPT)
+                        header("Accept-Language", "en-US,en;q=0.9")
+                        header("Referer", "https://${url.host}/")
+                    }
                     thumbnailOrigin(url)?.let { header("Referer", it) }
                     val referer = pageApiReferer?.takeIf { apiRequest }
                     session.header(referer ?: url)?.let { header("Cookie", it) }
@@ -371,7 +418,9 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
                     }
                 }.build()
             suspend fun execute(client: OkHttpClient): Navigation<T> {
-                val call = client.newCall(request)
+                val attempt = if (client === effectiveClient) request else request.newBuilder()
+                    .tag(ReadKind::class.java, null).build()
+                val call = client.newCall(attempt)
                 if (callTimeoutMs > 0) call.timeout().timeout(callTimeoutMs, TimeUnit.MILLISECONDS)
                 else if (recoverable) call.timeout().timeout(18, TimeUnit.SECONDS)
                 return call.consume { reply ->

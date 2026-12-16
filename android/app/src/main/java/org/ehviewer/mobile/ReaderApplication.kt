@@ -117,7 +117,7 @@ class ReaderApplication : Application(), ImageLoaderFactory {
     val library by lazy { LibraryStore(this) }
     internal val historySync by lazy { HistorySync(this) }
     val downloads by lazy { DownloadStore(this) }
-    val network by lazy { Network(preferences, sessions) }
+    val network by lazy { Network(this, preferences, sessions) }
     val repository by lazy { GalleryRepository(this, preferences, sessions, network, downloads) }
     val updater by lazy { AppUpdater(this, network) }
     val transfer by lazy { DownloadQueue(this) }
@@ -152,7 +152,7 @@ class ReaderApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .callFactory { okhttp3.Call.Factory { request -> network.covers().newCall(request) } }
+        .callFactory { okhttp3.Call.Factory { request -> network.covers().newCall(request.newBuilder().tag(ReadKind::class.java, ReadKind.COVER).build()) } }
         .memoryCache {
             MemoryCache.Builder(this)
                 .maxSizePercent(0.30)

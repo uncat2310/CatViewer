@@ -5,16 +5,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>CatViewer for macOS</title>
     <sparkle:bundleIdentifier>org.ehviewer.macos</sparkle:bundleIdentifier>
     <item>
-      <title>CatViewer 3.1.14</title>
-      <sparkle:version>30116</sparkle:version>
-      <sparkle:shortVersionString>3.1.14</sparkle:shortVersionString>
+      <title>CatViewer 3.1.15</title>
+      <sparkle:version>30117</sparkle:version>
+      <sparkle:shortVersionString>3.1.15</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown">- 优化安卓表站连接，首次加载失败时自动尝试其他地址和兼容连接方式。
-- 改善切换网络或 VPN 后的加载，区分域名解析、连接和响应超时。</description>
-      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.14/CatViewer-macOS-Universal.dmg" length="7103488" type="application/octet-stream" sparkle:edSignature="tULKd3pHv5wPjm9qHCyuS2amQvvTmmrAB1N3p+Jxz858xbwdQz8O3KNfIUstqTbBeCP61XZDzrr7qV3EhgdHDw=="></enclosure>
+      <description sparkle:format="markdown">- 安卓优化表站连接，支持的设备优先使用系统网络引擎，加载失败时自动切换。
+- 安卓加快 IPv4 和 IPv6 地址选择。其他平台同步版本号。</description>
+      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.15/CatViewer-macOS-Universal.dmg" length="7103488" type="application/octet-stream" sparkle:edSignature="dFx4ns96GIxeMaq3pwbUDwJP5dBksMrRQy/X65fzdbi9jqaZsl/WZFpHq4ug1UmRUJCXgm2uw1E/FMQhFka2Bw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: ZmA/zYy74KJcBhzc88zDWSrLuMeoZw9+MNmrP+7MeIEyi2RFqJs/aod1keeeUIS4V+CIL2EJlcWWyLgM+4jQCg==
-length: 1313
+edSignature: xWOZ3uKDxAH2AyTHigi8AJcQF3FEHh/HjuAcmfxL2seoo4+pYFDtymJbzTku8iV9owhfe3VJ1jN6E+w9f2ZuDw==
+length: 1308
 -->
