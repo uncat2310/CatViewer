@@ -444,6 +444,14 @@ struct Catalog: Codable, Hashable, Sendable {
     private(set) var folders: [FavoriteFolder]
     private(set) var resultCount: String
 
+    mutating func renameFolder(_ folder: FavoriteFolder) {
+        if let index = folders.firstIndex(where: { $0.slot == folder.slot }) {
+            folders[index] = folder
+        } else {
+            folders.append(folder)
+        }
+    }
+
     func navigationTarget(direction: String, baseURL: URL, currentPage: Int) -> (URL?, Int) {
         switch direction {
         case "first": return (first ?? baseURL, 1)

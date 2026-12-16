@@ -759,6 +759,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                 }
             }
             val options = folderOptions.value
+            val folderOrder = rememberFolderOrder(session.member, options?.folders.orEmpty()).slots
             var slot by rememberSaveable(session.member, options?.folders, options?.selected) {
                 mutableIntStateOf(options?.selected ?: options?.folders?.firstOrNull()?.slot ?: 0)
             }
@@ -811,7 +812,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                 Modifier.selectableGroup(),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                remember(options.folders) { options.folders.namedFirst().chunked(2) }.forEach { pair ->
+                                remember(options.folders, folderOrder) { options.folders.inFolderOrder(folderOrder).chunked(2) }.forEach { pair ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         pair.forEach { folder ->
                                             val active = slot == folder.slot

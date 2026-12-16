@@ -9,6 +9,10 @@ struct CatalogPages {
         galleryKeys = Set(self.catalog?.galleries.map(\.key) ?? [])
     }
 
+    mutating func renameFolder(_ folder: FavoriteFolder) {
+        catalog?.renameFolder(folder)
+    }
+
     private(set) var catalog: Catalog?
     private(set) var known: [Int: URL] = [:]
     private(set) var boundaries: [PageBoundary] = []

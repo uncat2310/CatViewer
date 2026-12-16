@@ -427,7 +427,7 @@ struct CatalogView: View {
                     guard request.folder != slot else { return }
                     request.folder = slot
                     reset()
-                }, repository: model.repository, session: model.session, refresh: reload
+                }, repository: model.repository, session: model.session, renamed: { pages.renameFolder($0) }
             ).id(model.session.cacheKey)
             Picker(
                 "排序方式",

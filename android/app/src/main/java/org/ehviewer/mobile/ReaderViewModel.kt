@@ -957,6 +957,17 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         }
     }
 
+    suspend fun renameCloudFolder(member: String, slot: Int, name: String) {
+        if (session.value.member != member) throw ReaderFailure("账号已变化，请重新打开。")
+        app.repository.renameFolder(slot, name)
+        if (session.value.member != member) return
+        catalogMap.keys.removeAll { it.channel == Channel.Cloud }
+        val state = _cloud.value
+        val catalog = state.result.value ?: return
+        val updated = catalog.folders.filterNot { it.slot == slot } + Folder(slot, name)
+        _cloud.value = state.copy(result = state.result.copy(value = catalog.copy(folders = updated)))
+    }
+
     fun invalidateCloudCatalog() {
         cancelCatalogJobs(cloud = true, includeMain = false)
         catalogMap.keys.removeAll { it.channel == Channel.Cloud }

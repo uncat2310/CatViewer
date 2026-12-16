@@ -34,6 +34,25 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(options.note, "note")
     }
 
+    func testFolderOrderSurvivesRenamesAndIsScopedToAccount() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let order = CloudFolderOrder(member: "a", defaults: defaults)
+        var rows = (0..<10).map { FavoriteFolder(slot: $0, label: $0 == 2 ? "A" : "") }
+        order.pinInitialOrder(Array(rows.prefix(2)))
+        XCTAssertNil(order.saved)
+        order.pinInitialOrder(rows)
+        rows[9] = FavoriteFolder(slot: 9, label: "B")
+        order.pinInitialOrder(rows)
+        XCTAssertEqual(order.ordered(rows).map(\.slot), [2, 0, 1, 3, 4, 5, 6, 7, 8, 9])
+        order.save(Array((0..<10).reversed()))
+        order.save(Array(repeating: 1, count: 10))
+        XCTAssertEqual(
+            CloudFolderOrder(member: "a", defaults: defaults).ordered([rows[2], rows[9]]).map(\.slot), [9, 2])
+        XCTAssertNil(CloudFolderOrder(member: "b", defaults: defaults).saved)
+    }
+
     func testNamedFoldersBeforeNumberedFolders() {
         let slots = [FavoriteFolder(slot: 9, label: "Favorites 9"), FavoriteFolder(slot: 2, label: "Travel"),
                      FavoriteFolder(slot: 0, label: ""), FavoriteFolder(slot: 5, label: "Art")]

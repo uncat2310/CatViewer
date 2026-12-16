@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -19,9 +20,21 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.foundation.layout.Column
@@ -37,11 +50,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import kotlinx.coroutines.launch
 
 internal val Folder.displayName: String
@@ -49,6 +64,39 @@ internal val Folder.displayName: String
 
 internal fun List<Folder>.namedFirst(): List<Folder> =
     sortedWith(compareBy({ it.displayName.trim() == "收藏夹 ${it.slot + 1}" }, { it.slot }))
+
+internal fun List<Folder>.inFolderOrder(order: List<Int>?): List<Folder> {
+    if (order == null || order.sorted() != (0..9).toList()) return namedFirst()
+    val bySlot = associateBy(Folder::slot)
+    return order.mapNotNull(bySlot::get)
+}
+
+internal fun List<Folder>.moveFolder(from: Int, to: Int): List<Int> =
+    map(Folder::slot).toMutableList().apply { add(to, removeAt(from)) }
+
+private fun decodeFolderOrder(raw: String?): List<Int>? =
+    raw?.split(",")?.map { it.toIntOrNull() ?: -1 }?.takeIf { it.sorted() == (0..9).toList() }
+
+internal class FolderOrder(private val prefs: android.content.SharedPreferences, private val member: String) {
+    var slots by mutableStateOf(decodeFolderOrder(prefs.getString(member, null)))
+        private set
+
+    fun save(next: List<Int>) {
+        if (member.isBlank() || next == slots || next.sorted() != (0..9).toList()) return
+        prefs.edit { putString(member, next.joinToString(",")) }
+        slots = next
+    }
+}
+
+@Composable
+internal fun rememberFolderOrder(member: String, folders: List<Folder>): FolderOrder {
+    val context = LocalContext.current.applicationContext
+    val order = remember(member, context) { FolderOrder(context.getSharedPreferences("cloudFolderOrder", 0), member) }
+    LaunchedEffect(order, folders) {
+        if (order.slots == null && folders.size == 10) order.save(folders.namedFirst().map(Folder::slot))
+    }
+    return order
+}
 
 @Composable
 private fun FolderFilterChip(name: String, selected: Boolean, slot: Int?, modifier: Modifier, onClick: () -> Unit) {
@@ -103,7 +151,7 @@ internal fun FolderFilterRow(
             val available = constraints.maxWidth - (columns - 1) * gapPx
             // Distribute fractional pixels so any full group fits exactly, even at non-integer DPI.
             var previous by remember(constraints.maxWidth, columns) { mutableStateOf(active) }
-            LaunchedEffect(active, position, constraints.maxWidth, columns) {
+            LaunchedEffect(active, position, ordered.map(Folder::slot), constraints.maxWidth, columns) {
                 val first = scroll.firstVisibleItemIndex
                 val target = when {
                     position == null -> 0
@@ -136,10 +184,31 @@ internal fun FolderFilterRow(
     }
 }
 
+internal fun folderShift(index: Int, from: Int, to: Int): Int = when {
+    index > from && index <= to -> -1
+    index < from && index >= to -> 1
+    else -> 0
+}
+
+private class FolderDrag(val from: Int, val initialScroll: Int) {
+    var travel by mutableFloatStateOf(0f)
+    var settling by mutableStateOf(false)
+
+    fun offset(scroll: Int, height: Float, count: Int): Float =
+        (travel + scroll - initialScroll).coerceIn(-from * height, (count - 1 - from) * height)
+
+    fun destination(scroll: Int, height: Float, count: Int) =
+        from + (offset(scroll, height, count) / height).roundToInt()
+}
+
 @Composable
-internal fun CloudFoldersBar(state: BrowseState, vm: ReaderViewModel) {
-    val active = state.request.folder
-    val folders = state.result.value?.folders.orEmpty()
+internal fun CloudFoldersBar(
+    folders: List<Folder>,
+    active: Int?,
+    member: String,
+    select: (Int?) -> Unit,
+    rename: suspend (String, Int, String) -> Unit
+) {
     var remembered by remember { mutableStateOf(emptyMap<Int, String>()) }
     LaunchedEffect(folders) {
         if (folders.isNotEmpty()) remembered = remembered + folders.associate { it.slot to it.label }
@@ -148,31 +217,92 @@ internal fun CloudFoldersBar(state: BrowseState, vm: ReaderViewModel) {
         val raw = folders.firstOrNull { it.slot == slot }?.label ?: remembered[slot]
         Folder(slot, raw.orEmpty())
     }
-    val ordered = bySlot.namedFirst()
+    val order = rememberFolderOrder(member, folders)
+    val ordered = bySlot.inFolderOrder(order.slots)
     var editing by remember { mutableStateOf<Int?>(null) }
     var expanded by remember { mutableStateOf(false) }
     val scroll = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    FolderFilterRow(ordered, active, scroll, vm::cloudFolder) { expanded = true }
+    FolderFilterRow(ordered, active, scroll, select) { expanded = true }
     if (expanded) {
+        val list = rememberScrollState()
+        val rowHeight = 64.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val height = with(LocalDensity.current) { rowHeight.roundToPx().toFloat() }
+        var drag by remember(height) { mutableStateOf<FolderDrag?>(null) }
+        val destination by remember(drag) {
+            derivedStateOf { drag?.destination(list.value, height, ordered.size) }
+        }
+        val gestureScope = rememberCoroutineScope()
+        fun finishDrag(commit: Boolean) {
+            val current = drag ?: return
+            if (current.settling) return
+            current.settling = true
+            val end = if (commit) current.destination(list.value, height, ordered.size) else current.from
+            gestureScope.launch {
+                val target = (end - current.from) * height + current.initialScroll - list.value
+                animate(current.travel, target, animationSpec = tween(145)) { value, _ -> current.travel = value }
+                if (end != current.from) order.save(ordered.moveFolder(current.from, end))
+                drag = null
+            }
+        }
+        LaunchedEffect(drag) {
+            val current = drag ?: return@LaunchedEffect
+            var previous = withFrameNanos { it }
+            while (!current.settling) {
+                val now = withFrameNanos { it }
+                val seconds = ((now - previous) / 1_000_000_000f).coerceAtMost(0.05f)
+                previous = now
+                val center = (current.from + 1.5f) * height + current.travel - current.initialScroll
+                val edge = height * 0.9f
+                val speed = when {
+                    center < edge -> center - edge
+                    center > list.viewportSize - edge -> center - list.viewportSize + edge
+                    else -> 0f
+                }
+                if (speed != 0f && !current.settling) list.scrollBy(speed.coerceIn(-height, height) * 8 * seconds)
+            }
+        }
         AppBottomSheet(onDismiss = { expanded = false }) {
-            Text("云端收藏夹", style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-            LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
-                items(ordered.size + 1) { index ->
-                    val folder = ordered.getOrNull(index - 1)
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("管理收藏夹", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = { expanded = false }) { Text("完成") }
+            }
+            // Keep ten rows mounted so an edge scroll cannot recycle the active handle.
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(list).padding(bottom = 12.dp)) {
+                for (index in -1..ordered.lastIndex) key(ordered.getOrNull(index)?.slot ?: -1) {
+                    val folder = ordered.getOrNull(index)
                     val slot = folder?.slot
                     val name = folder?.displayName ?: "全部"
                     val selected = active == slot
+                    val lifted = drag?.from == index
+                    val shift = drag?.let { folderShift(index, it.from, destination ?: it.from) } ?: 0
+                    val displacement by animateFloatAsState(shift * height, tween(155), label = "收藏夹让位")
                     ListItem(
-                        modifier = Modifier.clickable {
-                            expanded = false
-                            if (!selected) vm.cloudFolder(slot)
-                            else if (slot == null) scope.launch { scroll.animateScrollToItem(0) }
+                        modifier = Modifier.height(rowHeight).zIndex(if (lifted) 1f else 0f).graphicsLayer {
+                            val current = drag
+                            translationY = when {
+                                current == null -> 0f
+                                lifted -> current.offset(list.value, height, ordered.size)
+                                else -> displacement
+                            }
                         },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        colors = ListItemDefaults.colors(
+                            containerColor = if (lifted) MaterialTheme.colorScheme.surfaceContainerHighest
+                            else MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
                         headlineContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                Modifier.heightIn(min = 48.dp).clickable(enabled = drag == null) {
+                                    expanded = false
+                                    if (!selected) select(slot)
+                                    else if (slot == null) scope.launch { scroll.animateScrollToItem(0) }
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
                                 if (slot != null) CategoryDot(favoriteSlotColor(slot), 10.dp) else Gap(10.dp)
                                 Text(name, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -180,8 +310,38 @@ internal fun CloudFoldersBar(state: BrowseState, vm: ReaderViewModel) {
                             }
                         },
                         trailingContent = {
-                            if (slot != null) IconButton(onClick = { expanded = false; editing = slot }) {
-                                Icon(Icons.Outlined.Edit, "重命名$name")
+                            if (slot != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    IconButton(onClick = { editing = slot }) { Icon(Icons.Outlined.Edit, "重命名$name") }
+                                    Box(
+                                        Modifier.size(48.dp)
+                                            .semantics {
+                                                customActions = buildList {
+                                                    if (index > 0) add(CustomAccessibilityAction("上移") {
+                                                        order.save(ordered.moveFolder(index, index - 1))
+                                                        true
+                                                    })
+                                                    if (index < ordered.lastIndex) add(CustomAccessibilityAction("下移") {
+                                                        order.save(ordered.moveFolder(index, index + 1))
+                                                        true
+                                                    })
+                                                }
+                                            }
+                                            .pointerInput(index, height, ordered) {
+                                                detectDragGestures(
+                                                    onDragStart = { if (drag == null) drag = FolderDrag(index, list.value) },
+                                                    onDragCancel = { finishDrag(false) },
+                                                    onDragEnd = { finishDrag(true) }
+                                                ) { change, delta ->
+                                                    change.consume()
+                                                    drag?.takeIf { !it.settling }?.let { it.travel += delta.y }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Outlined.Menu, "拖动排序$name", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
                             }
                         }
                     )
@@ -191,9 +351,10 @@ internal fun CloudFoldersBar(state: BrowseState, vm: ReaderViewModel) {
     }
     editing?.let { initial ->
         CloudInputDialog(initial, bySlot.map { it.displayName }, { editing = null }) { slot, value ->
-            vm.app.repository.renameFolder(slot, value)
+            val before = ordered.map(Folder::slot)
+            rename(member, slot, value)
+            order.save(before)
             remembered = remembered + (slot to value)
-            vm.invalidateCloudCatalog()
         }
     }
 }

@@ -431,6 +431,37 @@ struct TagSettingsLink: View {
     }
 }
 
+// Display order is a permutation of site slots. Never use a row index in a server request.
+struct CloudFolderOrder {
+    let member: String
+    var defaults: UserDefaults = .standard
+    private var key: String { "cloudFolderOrder.v1." + member }
+
+    var saved: [Int]? {
+        guard !member.isEmpty, let order = defaults.array(forKey: key) as? [Int],
+            order.sorted() == Array(0..<10)
+        else { return nil }
+        return order
+    }
+
+    func save(_ slots: [Int]) {
+        guard !member.isEmpty, slots.sorted() == Array(0..<10) else { return }
+        defaults.set(slots, forKey: key)
+    }
+
+    func ordered(_ folders: [FavoriteFolder]) -> [FavoriteFolder] {
+        guard let saved else { return folders.sorted(by: FavoriteFolder.namedFirst) }
+        let bySlot = Dictionary(folders.map { ($0.slot, $0) }, uniquingKeysWith: { first, _ in first })
+        return saved.compactMap { bySlot[$0] }
+    }
+
+    func pinInitialOrder(_ folders: [FavoriteFolder]) {
+        if folders.count == 10, saved == nil {
+            save(folders.sorted(by: FavoriteFolder.namedFirst).map(\.slot))
+        }
+    }
+}
+
 extension FavoriteFolder {
     private var isDefault: Bool {
         let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -565,14 +596,27 @@ struct DesktopFolders {
 }
 #endif
 
+#if os(macOS)
+    private let desktopFolderColors: [Color] = [
+        .gray, .red, .orange, .yellow, .green, .mint, .cyan, .blue, .purple, .pink,
+    ]
+#endif
+
 struct CloudFoldersBar: View {
     let folders: [FavoriteFolder]
     let selected: Int?
     let select: (Int?) -> Void
     let repository: GalleryRepository
     let session: Session
-    let refresh: () -> Void
+    let renamed: (FavoriteFolder) -> Void
     @State private var remembered: [Int: String] = [:]
+    @State private var managing = false
+    @State private var manualOrder: [Int]?
+    private var preferences: CloudFolderOrder { CloudFolderOrder(member: session.member) }
+    private var order: [Int] {
+        if let manualOrder { return manualOrder }
+        return preferences.ordered((0..<10).map { FavoriteFolder(slot: $0, label: label($0)) }).map(\.slot)
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editing: FavoriteFolder?
     #if os(iOS)
@@ -584,10 +628,17 @@ struct CloudFoldersBar: View {
         return FavoriteFolder(slot: slot, label: raw ?? "").displayName
     }
 
-    private func renameActions(_ order: [Int]) -> some View {
-        ForEach(order, id: \.self) { slot in
-            Button(label(slot)) { editing = FavoriteFolder(slot: slot, label: label(slot)) }
-        }
+    private func reorder(_ slots: [Int]) {
+        preferences.save(slots)
+        manualOrder = slots
+    }
+
+    private func rename(_ slot: Int, _ name: String) async throws {
+        let before = order
+        try await repository.renameFolder(slot: slot, name: name, session: session)
+        reorder(before)
+        remembered[slot] = name
+        renamed(FavoriteFolder(slot: slot, label: name))
     }
 
     private func chip(_ slot: Int?) -> some View {
@@ -596,8 +647,7 @@ struct CloudFoldersBar: View {
             HStack(spacing: 6) {
                 if let slot {
                     #if os(macOS)
-                    let palette: [Color] = [.gray, .red, .orange, .yellow, .green, .mint, .cyan, .blue, .purple, .pink]
-                    Circle().fill(palette[slot]).frame(width: 8, height: 8)
+                        Circle().fill(desktopFolderColors[slot]).frame(width: 8, height: 8)
                     #else
                     CategoryDot(color: CatTheme.favoriteSlotColor(slot), size: 8)
                     #endif
@@ -624,8 +674,7 @@ struct CloudFoldersBar: View {
     }
 
     var body: some View {
-        let order = (0..<10).map { FavoriteFolder(slot: $0, label: label($0)) }
-            .sorted(by: FavoriteFolder.namedFirst).map(\.slot)
+        let order = self.order
         let position = selected.flatMap { order.firstIndex(of: $0) }
         HStack(spacing: 8) {
             #if os(iOS)
@@ -661,42 +710,192 @@ struct CloudFoldersBar: View {
             }
             .frame(minWidth: 32, maxWidth: .infinity, minHeight: 26, maxHeight: 26)
             #endif
-            #if os(iOS)
-            Menu {
-                ForEach(order, id: \.self) { slot in
-                    Button { select(slot) } label: {
-                        if selected == slot { Label(label(slot), systemImage: "checkmark") }
-                        else { Text(label(slot)) }
-                    }
-                }
-                Divider()
-                Menu { renameActions(order) } label: { Label("重命名收藏夹", systemImage: "pencil") }
+            Button {
+                managing = true
             } label: {
+                #if os(iOS)
                 Label("管理收藏夹", systemImage: "folder").labelStyle(.iconOnly)
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                #else
+                    Label("管理收藏夹", systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
+                        .frame(width: 26, height: 26)
+                #endif
             }
-            .fixedSize()
-            #else
-            Menu {
-                renameActions(order)
-            } label: {
-                Label("重命名收藏夹", systemImage: "pencil").labelStyle(.iconOnly)
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden)
-            .frame(width: 26, height: 26)
-            .help("重命名收藏夹").accessibilityLabel("重命名收藏夹")
-            #endif
+            .fixedSize().help("管理收藏夹")
         }
         .onChange(of: folders, initial: true) { _, loaded in
+            preferences.pinInitialOrder(loaded)
             for folder in loaded { remembered[folder.slot] = folder.label }
         }
         .sheet(item: $editing) { folder in
-            CloudInputSheet(folder: folder) { slot, name in
-                try await repository.renameFolder(slot: slot, name: name, session: session)
-                remembered[slot] = name
-                refresh()
+            CloudInputSheet(folder: folder, submit: rename)
+        }
+        .sheet(isPresented: $managing) {
+            CloudFolderManager(
+                folders: order.map { FavoriteFolder(slot: $0, label: label($0)) },
+                selected: selected, select: select, reorder: reorder, rename: rename)
+        }
+    }
+}
+
+private struct CloudFolderManager: View {
+    let folders: [FavoriteFolder]
+    let selected: Int?
+    let select: (Int?) -> Void
+    let reorder: ([Int]) -> Void
+    let rename: (Int, String) async throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var editing: FavoriteFolder?
+    #if os(macOS)
+        @GestureState private var drag: FolderDrag?
+        private let rowHeight: CGFloat = 38
+
+        private struct FolderDrag {
+            let from: Int
+            let offset: CGFloat
+            let to: Int
+
+            init(_ from: Int, by translation: CGFloat, height: CGFloat, count: Int) {
+                self.from = from
+                offset = min(max(translation, -CGFloat(from) * height), CGFloat(count - 1 - from) * height)
+                to = from + Int((offset / height).rounded())
+            }
+
+            func displacement(at index: Int, height: CGFloat) -> CGFloat {
+                if index == from { return offset }
+                if from < index && index <= to { return -height }
+                if to <= index && index < from { return height }
+                return 0
             }
         }
+
+        private func moveRow(_ from: Int, to: Int) {
+            guard folders.indices.contains(to), from != to else { return }
+            move(IndexSet(integer: from), to > from ? to + 1 : to)
+        }
+
+        private func handle(_ index: Int, _ name: String) -> some View {
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: rowHeight)
+                .contentShape(Rectangle())
+                .help("按住拖动排序")
+                .accessibilityLabel("调整\(name)的位置")
+                .accessibilityAdjustableAction { direction in
+                    moveRow(index, to: index + (direction == .increment ? 1 : -1))
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                        .updating($drag) { value, state, transaction in
+                            transaction.animation = nil
+                            state = FolderDrag(
+                                index, by: value.translation.height, height: rowHeight, count: folders.count)
+                        }
+                        .onEnded { value in
+                            let end = FolderDrag(
+                                index, by: value.translation.height, height: rowHeight, count: folders.count)
+                            moveRow(index, to: end.to)
+                        }
+                )
+        }
+    #endif
+
+    private func move(_ source: IndexSet, _ destination: Int) {
+        var slots = folders.map(\.slot)
+        slots.move(fromOffsets: source, toOffset: destination)
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { reorder(slots) }
+    }
+
+    private func row(_ folder: FavoriteFolder?) -> some View {
+        let slot = folder?.slot
+        let name = folder?.displayName ?? "全部"
+        return HStack(spacing: 10) {
+            Button {
+                dismiss()
+                if selected != slot { select(slot) }
+            } label: {
+                HStack(spacing: 10) {
+                    if let slot {
+                        #if os(iOS)
+                            CategoryDot(color: CatTheme.favoriteSlotColor(slot), size: 9)
+                        #else
+                            Circle().fill(desktopFolderColors[slot]).frame(width: 9, height: 9)
+                        #endif
+                    }
+                    Text(name).lineLimit(2).multilineTextAlignment(.leading)
+                    Spacer()
+                    if selected == slot { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected == slot ? .isSelected : [])
+            if let folder {
+                Button {
+                    editing = folder
+                } label: {
+                    Image(systemName: "pencil")
+                        #if os(iOS)
+                            .frame(width: 44, height: 44)
+                        #else
+                            .frame(width: 28, height: 28)
+                        #endif
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).accessibilityLabel("重命名\(name)").help("重命名")
+                #if os(macOS)
+                    if let index = folders.firstIndex(of: folder) { handle(index, name) }
+                #endif
+            }
+        }
+        .frame(minHeight: 32)
+    }
+
+    var body: some View {
+        Group {
+            #if os(iOS)
+                NavigationStack {
+                    List {
+                        row(nil).moveDisabled(true)
+                        ForEach(folders) { folder in row(folder) }
+                            .onMove(perform: move)
+                    }
+                    .environment(\.editMode, .constant(.active))
+                    .navigationTitle("管理收藏夹")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                    }
+                }
+            #else
+                VStack(spacing: 12) {
+                    HStack {
+                        Text("管理收藏夹").font(.headline)
+                        Spacer()
+                        Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
+                    }
+                    VStack(spacing: 0) {
+                        row(nil).padding(.horizontal, 10).frame(height: rowHeight)
+                        ForEach(folders) { folder in
+                            let index = folders.firstIndex(of: folder) ?? 0
+                            let lifted = drag?.from == index
+                            let offset = drag?.displacement(at: index, height: rowHeight) ?? 0
+                            row(folder)
+                                .padding(.horizontal, 10)
+                                .frame(height: rowHeight)
+                                .background(.primary.opacity(lifted ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 8))
+                                .zIndex(lifted ? 1 : 0)
+                                .offset(y: offset)
+                                .animation(lifted || reduceMotion ? nil : .easeOut(duration: 0.16), value: offset)
+                        }
+                    }
+                }
+                .padding(20).frame(width: 410)
+            #endif
+        }
+        .sheet(item: $editing) { folder in CloudInputSheet(folder: folder, submit: rename) }
     }
 }
 

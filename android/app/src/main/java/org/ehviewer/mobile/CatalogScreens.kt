@@ -941,7 +941,12 @@ fun ShelfScreen(
                 )
             }
         } else {
-            androidx.compose.runtime.key(session.cacheKey) { CloudFoldersBar(state, vm) }
+            androidx.compose.runtime.key(session.cacheKey) {
+                CloudFoldersBar(
+                    state.result.value?.folders.orEmpty(), state.request.folder, session.member,
+                    vm::cloudFolder, vm::renameCloudFolder
+                )
+            }
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(dockScroll)) {
                 PullToRefreshBox(
                     isRefreshing = state.pullRefreshing,

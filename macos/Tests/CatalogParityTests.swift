@@ -21,6 +21,21 @@ final class CatalogParityTests: XCTestCase {
         XCTAssertEqual(options.note, "note")
     }
 
+    func testRenamingKeepsCloudPageAndSelection() throws {
+        var pages = CatalogPages()
+        let url = try XCTUnwrap(URL(string: "https://e-hentai.org/favorites.php?favcat=9"))
+        let gallery = Gallery(url: "https://e-hentai.org/g/42/abcde12345/", title: "Fixture")
+        let catalog = Catalog(
+            galleries: [gallery], url: url, first: nil, previous: nil, next: nil, last: nil,
+            folders: [FavoriteFolder(slot: 9, label: "Old")], resultCount: "")
+        pages.show(catalog, page: 3)
+        pages.renameFolder(FavoriteFolder(slot: 9, label: "New"))
+        XCTAssertEqual(pages.catalog?.folders.first?.label, "New")
+        XCTAssertEqual(pages.catalog?.galleries.first?.key, gallery.key)
+        XCTAssertEqual(pages.known[3], url)
+        XCTAssertEqual(pages.page(at: 0), 3)
+    }
+
     func testDesktopFolderOverflowKeepsSelection() {
         for width in [32, 135, 144, 279, 584, 1105, 1112, 1250] {
             for slot in 0..<10 {

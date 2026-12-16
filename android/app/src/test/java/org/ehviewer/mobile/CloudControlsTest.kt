@@ -9,6 +9,19 @@ class CloudControlsTest {
         val folders = listOf(Folder(9, "Favorites 9"), Folder(5, "Art"), Folder(0, ""), Folder(2, "Travel"))
         assertEquals(listOf(2, 5, 0, 9), folders.namedFirst().map { it.slot })
     }
+    @Test fun orderUsesStableSlotsAcrossMovesAndRenames() {
+        val initial = (0..9).map { Folder(it, if (it == 2) "Art" else "") }.namedFirst()
+        val order = initial.moveFolder(9, 0)
+        val renamed = initial.map { if (it.slot == 5) Folder(5, "Art") else it }
+        assertEquals(listOf(9, 2, 0, 1, 3, 4, 5, 6, 7, 8), renamed.inFolderOrder(order).map { it.slot })
+        assertEquals(listOf(9, 5), renamed.filter { it.slot == 5 || it.slot == 9 }.inFolderOrder(order).map { it.slot })
+        assertEquals(initial, initial.inFolderOrder(List(10) { 0 }))
+        assertEquals(initial.map { it.slot }, renamed.inFolderOrder(order).moveFolder(0, 9))
+    }
+    @Test fun draggingOnlyShiftsRowsBetweenSourceAndDestination() {
+        assertEquals(listOf(0, 0, 0, -1, -1, -1, 0), (-1..5).map { folderShift(it, 1, 4) })
+        assertEquals(listOf(0, 0, 1, 1, 1, 0, 0), (-1..5).map { folderShift(it, 4, 1) })
+    }
     @Test fun directoryKeyIsIndependentOfPassword() {
         val key = HistoryCodec.key()
         val encoded = HistoryCipher(key).seal("[]".encodeToByteArray())

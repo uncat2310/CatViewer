@@ -462,7 +462,7 @@ struct CloudEditor: View {
             Text(gallery.title).lineLimit(2).foregroundStyle(.secondary)
             if let options, loadedMember == model.session.member {
                 Picker("收藏夹", selection: $slot) {
-                    ForEach(options.folders.sorted(by: FavoriteFolder.namedFirst)) { folder in
+                    ForEach(CloudFolderOrder(member: model.session.member).ordered(options.folders)) { folder in
                         Text(folder.displayName).tag(folder.slot)
                     }
                 }

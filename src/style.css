@@ -820,8 +820,16 @@ code { font-family: ui-monospace, "Cascadia Code", "Consolas", monospace; font-s
   margin-bottom: 8px;
 }
 dialog.folder-manager { width: min(92vw, 400px); padding: 16px; gap: 10px; }
-.folder-manager > .actions { justify-content: space-between; padding-left: 10px; }
-.folder-options { display: grid; gap: 2px; max-height: min(68vh, 440px); overflow: auto; }
+.folder-manager > .actions { padding-left: 10px; gap: 8px; }
+.folder-manager h1 { flex: 1; }
+.folder-option [data-handle] { color: var(--secondary); touch-action: none; cursor: grab; user-select: none; }
+.folder-option [data-handle]:hover { color: var(--label); }
+.folder-option.dragging [data-handle] { cursor: grabbing; color: var(--accent); }
+.folder-options .folder-option.dragging { z-index: 1; background: var(--canvas); box-shadow: var(--shadow-float); }
+@media (prefers-reduced-motion: no-preference) {
+  .folder-option:not(.dragging) { transition: transform 155ms var(--ease-out); }
+}
+.folder-options { display: grid; gap: 2px; max-height: min(calc(100dvh - 130px), 460px); overflow: auto; }
 .folder-option { display: flex; align-items: center; border-radius: 8px; padding-right: 4px; }
 .folder-option:hover { background: var(--hover); }
 .folder-option:has([aria-pressed="true"]) { background: var(--active-row); color: var(--accent); font-weight: 600; }

@@ -1,6 +1,6 @@
 import { releaseNotes } from './releaseNotes';
 import { cachePollDelay, progressDelay } from './historyTiming';
-import { bindFolderStrip, namedFirst } from './folderStrip';
+import { bindFolderDrag, bindFolderStrip, readFolderOrder, sortFolders, moveFolder } from './folderStrip';
 import { readSearches, validSearch, tagColor, tagPaint, localTags, taggedGallery, type SavedSearch } from './savedSearch';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -34,7 +34,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.9';
+const APP_VERSION = '3.1.10';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -120,6 +120,7 @@ const ICONS: Record<string, string> = {
   minus: '<path d="M5 12h14"/>',
   plus: '<path d="M5 12h14M12 5v14"/>',
   rename: '<path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4"/>',
+  folderHandle: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   folderMore: '<path d="m5 6 6 6-6 6m8-12 6 6-6 6"/>',
   pagePicker: '<path d="m7 9 5-5 5 5M7 15l5 5 5-5"/>',
   arrowUp: '<path d="M12 18.5V5.5m0 0-5 5M12 5.5l5 5"/>',
@@ -767,12 +768,7 @@ async function loadCatalog(
       if (seq !== requestSeq) return;
       catalog = routeRankings(data, section, settings.site);
       if (data.fav_folders.length > 0) {
-        cloudFavSlotsCache = data.fav_folders.map((f) => ({
-          slot: f.slot,
-          name: f.name,
-          color: f.color,
-          count: f.count,
-        }));
+        cacheFolderNames(data.fav_folders);
       }
       cursor = data.current_url || nextCursor;
       resetContinuousTracking(currentPage);
@@ -2168,7 +2164,7 @@ function renderCatalogView(): string {
     ? `<div class="fav-folder-bar" role="group" aria-label="云端收藏分类">
         <button type="button" aria-pressed="${cloudFavCat === null}" class="fav-folder-pill${cloudFavCat === null ? ' active' : ''}" data-fav-folder="all">全部</button>
         <div class="fav-folder-strip">
-          ${namedFirst(defaultCloudFavSlots()).map(f => {
+          ${orderedFolders(defaultCloudFavSlots()).map(f => {
             const count = catalog?.fav_folders.find(folder => folder.slot === f.slot)?.count
               ?? cloudFavSlotsCache?.find(folder => folder.slot === f.slot)?.count;
             return `<button type="button" aria-pressed="${cloudFavCat === f.slot}" class="fav-folder-pill${cloudFavCat === f.slot ? ' active' : ''}" data-fav-folder="${f.slot}" title="${esc(folderLabel(f))}">
@@ -3240,6 +3236,28 @@ async function runUpdateInstall() {
   }
 }
 
+let folderOrder: number[] | null | undefined;
+function saveFolderOrder(order: number[]) {
+  folderOrder = order;
+  if (!session.member_id) return;
+  try { localStorage.setItem('cloudFolderOrder.v1.' + session.member_id, order.join('')); }
+  catch { showStatus('无法保存排序，本次使用有效。'); }
+}
+
+function orderedFolders(folders: CloudFavSlot[]) {
+  if (folderOrder === undefined) {
+    try { folderOrder = readFolderOrder(localStorage.getItem('cloudFolderOrder.v1.' + session.member_id)); }
+    catch { folderOrder = null; }
+  }
+  return sortFolders(folders, folderOrder);
+}
+
+function cacheFolderNames(slots: (CloudFavSlot & { count?: number })[]) {
+  cloudFavSlotsCache = slots;
+  const initial = orderedFolders(slots);
+  if (!folderOrder && slots.length === 10 && session.member_id) saveFolderOrder(initial.map(f => f.slot));
+}
+
 function defaultCloudFavSlots(): CloudFavSlot[] {
   return Array.from({ length: 10 }, (_, i) => cloudFavSlotsCache?.find(f => f.slot === i) ?? {
     slot: i, name: `Favorites ${i}`, color: favSlotColor(i),
@@ -3255,29 +3273,82 @@ function openFolderManager(opener: HTMLButtonElement, inner: HTMLElement) {
   dialog.setAttribute('aria-labelledby', 'folder-manager-title');
   dialog.className = 'folder-manager';
   dialog.innerHTML = `<div class="actions"><h1 id="folder-manager-title">管理收藏夹</h1>
-    <button type="button" class="icon-btn" aria-label="关闭" title="关闭" data-close>${icon('close',18)}</button></div>
-    <div class="folder-options">${namedFirst(defaultCloudFavSlots()).map(f => `
-      <div class="folder-option">
-        <button type="button" data-jump="${f.slot}" aria-pressed="${f.slot === cloudFavCat}">
-          <span class="card-cat-dot" style="background:${esc(f.color)}"></span>
-          <span class="folder-name">${esc(folderLabel(f))}</span>${f.slot === cloudFavCat ? icon('check') : ''}
+    <button type="button" class="btn" data-close>完成</button></div>
+    <div class="folder-options"></div>`;
+  const list = dialog.querySelector<HTMLElement>('.folder-options')!;
+  function render(focus?: string) {
+    const top = list.scrollTop;
+    const folders = orderedFolders(defaultCloudFavSlots());
+    const row = (id: string, name: string, color: string) => {
+      const all = id === 'all';
+      const active = all ? cloudFavCat === null : Number(id) === cloudFavCat;
+      const label = esc(name);
+      return `<div class="folder-option">
+        <button type="button" data-jump="${id}" aria-pressed="${active}">
+          ${all ? '' : `<span class="card-cat-dot" style="background:${esc(color)}"></span>`}
+          <span class="folder-name">${label}</span>${active ? icon('check') : ''}
         </button>
-        <button type="button" data-rename="${f.slot}" aria-label="重命名${esc(folderLabel(f))}" title="重命名">${icon('rename')}</button>
-      </div>`).join('')}</div>`;
+        ${all ? '' : `
+          <button type="button" data-rename="${id}" aria-label="重命名${label}" title="重命名">${icon('rename')}</button>
+          <button type="button" data-handle="${id}" aria-label="拖动排序${label}" aria-keyshortcuts="ArrowUp ArrowDown Home End" title="按住拖动，或用方向键排序">${icon('folderHandle',18)}</button>`}
+      </div>`;
+    };
+    list.innerHTML = row('all', '全部', '') + folders.map(f => row(String(f.slot), folderLabel(f), f.color)).join('');
+    list.scrollTop = top;
+    if (focus) {
+      const button = list.querySelector<HTMLButtonElement>(focus);
+      button?.focus({ preventScroll: true });
+      button?.scrollIntoView({ block: 'nearest' });
+    }
+    const strip = inner.querySelector('.fav-folder-strip');
+    const more = strip?.querySelector('.folder-more');
+    if (!strip || !more) return;
+    for (const f of folders) {
+      const button = strip.querySelector<HTMLButtonElement>(`[data-fav-folder="${f.slot}"]`);
+      if (!button) continue;
+      const label = button.querySelector<HTMLElement>('.folder-label')!;
+      if (label.textContent !== folderLabel(f)) label.textContent = button.title = folderLabel(f);
+      strip.insertBefore(button, more);
+    }
+    folderObserver?.update();
+  }
+  const cancelDrag = bindFolderDrag(list, (slot, delta) => {
+    const order = orderedFolders(defaultCloudFavSlots()).map(f => f.slot);
+    const origins = new Map(Array.from(list.querySelectorAll<HTMLElement>('[data-handle]'),
+      handle => [handle.dataset.handle, handle.parentElement!.getBoundingClientRect().top]));
+    saveFolderOrder(moveFolder(order, slot, delta));
+    render(`[data-handle="${slot}"]`);
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    for (const handle of list.querySelectorAll<HTMLElement>('[data-handle]')) {
+      const row = handle.parentElement!;
+      const dy = origins.get(handle.dataset.handle)! - row.getBoundingClientRect().top;
+      if (dy) row.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }],
+        { duration: 160, easing: 'cubic-bezier(.2,0,0,1)' });
+    }
+  });
   dialog.onclick = e => {
     const btn = (e.target as HTMLElement).closest('button');
-    if (!btn) return;
-    dialog.close();
-    if (btn.dataset.rename) cloudInput(opener, false, Number(btn.dataset.rename));
-    if (btn.dataset.jump) inner.querySelector<HTMLButtonElement>(`[data-fav-folder="${btn.dataset.jump}"]`)?.click();
+    if (!btn || btn.disabled || btn.dataset.handle) return;
+    if (btn.dataset.rename) {
+      const slot = Number(btn.dataset.rename);
+      cloudInput(btn, false, slot, () => render(`[data-rename="${slot}"]`));
+    } else {
+      dialog.close();
+      if (btn.dataset.jump) inner.querySelector<HTMLButtonElement>(`[data-fav-folder="${btn.dataset.jump}"]`)?.click();
+    }
   };
-  dialog.onclose = () => dialog.remove();
+  dialog.onclose = () => {
+    cancelDrag();
+    dialog.remove();
+    if (opener.isConnected) opener.focus({ preventScroll: true });
+  };
   attachDialogBackdropFallback(dialog, () => true);
   document.body.append(dialog);
+  render();
   dialog.showModal();
 }
 
-function cloudInput(opener: HTMLElement, comment: boolean, selected = 0) {
+function cloudInput(opener: HTMLElement, comment: boolean, selected = 0, renamed?: () => void) {
   const target = comment ? detail?.gallery.url : undefined;
   const member = session.member_id;
   if (!session.logged_in || (comment && !target)) return;
@@ -3350,9 +3421,12 @@ function cloudInput(opener: HTMLElement, comment: boolean, selected = 0) {
         if (comments && detail?.gallery.url === target) comments.open = true;
       }
     } else {
+      if (!folderOrder) saveFolderOrder(orderedFolders(slots).map(f => f.slot));
       cloudFavSlotsCache = slots.map(f => f.slot === slot ? { ...f, name: value } : f);
-      if (section === 'cloud_favorites') await loadCatalog(null, true, 1);
-      showStatus('收藏夹已重命名');
+      const folder = catalog?.fav_folders.find(f => f.slot === slot);
+      if (folder) folder.name = value;
+      invalidateCloudTabs();
+      renamed?.();
     }
   };
   document.body.append(dialog);
@@ -3438,7 +3512,7 @@ function renderCloudFavDialogBody() {
   const st = cloudFavDialog;
   dialog.setAttribute('closedby', st.saving ? 'none' : 'any');
   // A cold picker has no reliable names until the popup response arrives.
-  const slots = namedFirst(st.options?.slots ?? cloudFavSlotsCache ?? []);
+  const slots = orderedFolders(st.options?.slots ?? cloudFavSlotsCache ?? []);
   const detailKnownFav =
     detail && detail.gallery.url === st.url && detail.cloud_fav_slot !== null;
   const isFavorited = st.options
@@ -3510,7 +3584,7 @@ async function openCloudFavModal(
   try {
     const opts = await api.cloudFavoriteOptions(galleryUrl);
     if (seq !== cloudFavSeq || !cloudFavDialog) return;
-    cloudFavSlotsCache = opts.slots;
+    cacheFolderNames(opts.slots);
     cloudFavDialog.loading = false;
     cloudFavDialog.options = opts;
     updateCloudButton(galleryUrl, opts.current_slot, opts.slots.find((s) => s.slot === opts.current_slot)?.name ?? '');
@@ -3858,7 +3932,7 @@ async function runArchiveDownload(opt: { dltype: string; dlcheck: string; label:
   }
 }
 
-let folderObserver: ResizeObserver | undefined;
+let folderObserver: ReturnType<typeof bindFolderStrip> | undefined;
 function renderShell(restoreScroll = false, animate = false) {
   flushSettingInput();
   stopReaderTimers();
@@ -4974,6 +5048,9 @@ function resetSessionDerivedState(opts: { clearBrowserSync?: boolean; loggedOut?
   ++cloudFavSeq;
   cloudFavDialog = null;
   document.querySelector<HTMLDialogElement>('#cloud-fav-modal')?.close();
+  folderOrder = undefined;
+  document.querySelector<HTMLDialogElement>('dialog.cloud-editor')?.close();
+  document.querySelector<HTMLDialogElement>('dialog.folder-manager')?.close();
   cloudFavSlotsCache = null;
   imageQuota = null;
   imageQuotaError = '';

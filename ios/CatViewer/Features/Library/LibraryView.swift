@@ -213,7 +213,7 @@ struct LibraryView: View {
                         folders: cloud.result.value?.folders ?? [], selected: cloud.request.folder,
                         select: appState.selectCloudFolder, repository: appState.repository,
                         session: appState.session,
-                        refresh: { appState.loadCatalog(cloud.request, fresh: true) }
+                        renamed: { appState.cloudState.result.value?.renameFolder($0) }
                     )
                     .id(appState.session.cacheKey)
                     .padding(.horizontal, horizontalSizeClass == .regular ? 20 : 14)

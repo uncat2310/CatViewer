@@ -5,17 +5,17 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>CatViewer for macOS</title>
     <sparkle:bundleIdentifier>org.ehviewer.macos</sparkle:bundleIdentifier>
     <item>
-      <title>CatViewer 3.1.9</title>
-      <sparkle:version>30111</sparkle:version>
-      <sparkle:shortVersionString>3.1.9</sparkle:shortVersionString>
+      <title>CatViewer 3.1.10</title>
+      <sparkle:version>30112</sparkle:version>
+      <sparkle:shortVersionString>3.1.10</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown">- 修复添加云端收藏时自定义名称显示成默认编号的问题。
-- 修复 Windows 和安卓切换账号后可能显示旧收藏状态的问题。
-- 优化安卓收藏夹加载和备注输入，减少界面卡顿。</description>
-      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.9/CatViewer-macOS-Universal.dmg" length="6936576" type="application/octet-stream" sparkle:edSignature="ZcGzjOC8loOygZY29ucuLtDliVdthDK01IBz0yvjpJ3qcYeaARFaJu5gE3Ch9C1WWjS8GmOblDV0vrkwkWYrCA=="></enclosure>
+      <description sparkle:format="markdown">- 收藏夹支持按住右侧三横杠拖动排序，其他收藏夹会自动让位。
+- 重命名后保留原位，保存后可以继续修改下一个收藏夹。
+- 书库和添加收藏时采用相同顺序，按账号保存在本机。</description>
+      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.10/CatViewer-macOS-Universal.dmg" length="7013376" type="application/octet-stream" sparkle:edSignature="3Y+h0Cb4TRNKorh4qHKpcSbOa6ZJmGW/RW8FlTYXNZFD1WOR7Ws5PYKj7pounPWkYkBW1JinOkORakJkLtboCg=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: NyZZJsPdHWJC3mVn8w21wU/ujteK6g0SsGwnaUhlJ57r2t5bJLlTnLm1YC9D2L2Y70dXiYN0yuc9Mh6S8n8dAg==
-length: 1350
+edSignature: A7AFjKktTZuOWNDkd2kT6KU6NiucV/rfeTetZLbI7sj170X01Z21eNM0rnLIPeJ4wpA3j5AUDYx/0VBwGPGuAA==
+length: 1365
 -->
