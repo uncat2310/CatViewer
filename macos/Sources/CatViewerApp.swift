@@ -28,7 +28,9 @@ struct CatViewerApp: App {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                if model.ready && !testing { model.syncHistory() }
+                if model.ready && !testing {
+                    model.historySync.activated(model.library, update: model.updateHistory)
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                 if model.ready && !testing {

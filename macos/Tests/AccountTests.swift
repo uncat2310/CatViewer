@@ -293,6 +293,189 @@ final class AccountTests: XCTestCase {
         return directory
     }
 
+    private final class ReadCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func read() { lock.withLock { count += 1 } }
+        var total: Int { lock.withLock { count } }
+    }
+
+    private func isolatedSyncDefaults() throws -> UserDefaults {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
+    func testWebDAVNewInstallReopenAndDisconnect() throws {
+        let directory = try isolatedSessionDirectory()
+        let defaults = try isolatedSyncDefaults()
+        let item = directory.appendingPathComponent("webdav-v1.sealed")
+        let profile = HistoryProfile(address: "https://example.org/dav/", user: "reader", token: "fixturePassword")
+        func reopen() -> MacWebDAVStore {
+            MacWebDAVStore(
+                directory: directory, defaults: defaults,
+                legacyRead: {
+                    XCTFail("Unexpected Keychain read")
+                    return nil
+                },
+                legacySave: { _ in XCTFail("Unexpected Keychain write") })
+        }
+        XCTAssertNil(try reopen().load(automatic: false))
+        try reopen().save(profile)
+        defaults.set(profile.device, forKey: "history-sync.device")
+        let raw = try Data(contentsOf: item)
+        for field in [profile.user, profile.token, profile.address, profile.device] {
+            XCTAssertNil(raw.range(of: Data(field.utf8)))
+        }
+        for _ in 0..<5 {
+            let value = try reopen().load(automatic: true)
+            XCTAssertEqual(value?.device, profile.device)
+            XCTAssertEqual(value?.token, profile.token)
+        }
+        try reopen().save(nil)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item.path))
+        XCTAssertNil(try reopen().load(automatic: true))
+        XCTAssertNil(try reopen().load(automatic: false))
+    }
+
+    func testWebDAVMigrationIsSingleAndCannotReplaceSiteSession() throws {
+        let directory = try isolatedSessionDirectory()
+        let defaults = try isolatedSyncDefaults()
+        let reads = ReadCounter()
+        let profile = HistoryProfile(address: "https://example.org/dav/", user: "reader", token: "legacy")
+        defaults.set(profile.device, forKey: "history-sync.device")
+        let storage = MacWebDAVStore(
+            directory: directory, defaults: defaults,
+            legacyRead: {
+                reads.read()
+                return profile
+            })
+        let login = MacSessionStore(directory: directory)
+        let account = Session(member: "42", hash: "fixture")
+        try login.save(account)
+        DispatchQueue.concurrentPerform(iterations: 12) { _ in
+            XCTAssertEqual(try? storage.load(automatic: true)?.device, profile.device)
+        }
+        XCTAssertEqual(reads.total, 1)
+        let item = directory.appendingPathComponent("webdav-v1.sealed")
+        let site = directory.appendingPathComponent("session-v1.sealed")
+        XCTAssertEqual(try login.restore(), account)
+        for bad in [try Data(contentsOf: site), Data([0, 1])] {
+            try bad.write(to: item, options: .atomic)
+            XCTAssertThrowsError(try storage.load(automatic: true))
+        }
+        XCTAssertEqual(reads.total, 1)
+        var updated = profile
+        updated.token = "replacement"
+        try storage.save(updated)
+        XCTAssertEqual(try storage.load(automatic: true)?.token, updated.token)
+        XCTAssertEqual(try login.restore(), account)
+    }
+
+    func testWebDAVCancelledPermissionWaitsForManualRetryAcrossLaunches() throws {
+        let directory = try isolatedSessionDirectory()
+        let defaults = try isolatedSyncDefaults()
+        let reads = ReadCounter()
+        let profile = HistoryProfile(address: "https://example.org/dav/", user: "reader", token: "legacy")
+        defaults.set(profile.device, forKey: "history-sync.device")
+        func reopen() -> MacWebDAVStore {
+            MacWebDAVStore(
+                directory: directory, defaults: defaults,
+                legacyRead: {
+                    reads.read()
+                    if reads.total == 1 { throw CatError("Permission cancelled") }
+                    return profile
+                })
+        }
+        for _ in 0..<5 { XCTAssertThrowsError(try reopen().load(automatic: true)) }
+        XCTAssertEqual(reads.total, 1)
+        XCTAssertEqual(try reopen().load(automatic: false)?.device, profile.device)
+        XCTAssertEqual(try reopen().load(automatic: true)?.token, profile.token)
+        XCTAssertEqual(reads.total, 2)
+    }
+
+    func testWebDAVFallbackReusesAuthorizationUntilDisconnect() throws {
+        let defaults = try isolatedSyncDefaults()
+        let reads = ReadCounter()
+        let profile = HistoryProfile(address: "https://example.org/dav/", user: "reader", token: "legacy")
+        defaults.set(profile.device, forKey: "history-sync.device")
+        let storage = MacWebDAVStore(
+            defaults: defaults, hardware: false,
+            legacyRead: {
+                reads.read()
+                return profile
+            }, legacySave: { _ in })
+        for _ in 0..<8 { XCTAssertEqual(try storage.load(automatic: true)?.token, profile.token) }
+        var edited = profile
+        edited.auto = false
+        try storage.save(edited)
+        XCTAssertEqual(try storage.load(automatic: false)?.auto, false)
+        try storage.save(nil)
+        defaults.removeObject(forKey: "history-sync.device")
+        XCTAssertNil(try storage.load(automatic: true))
+        XCTAssertEqual(reads.total, 1)
+    }
+
+    @MainActor
+    func testReenablingAutoSyncAfterPendingTurnAllowsActivation() async throws {
+        let defaults = try isolatedSyncDefaults()
+        let library = LibraryStore(directory: try isolatedSessionDirectory())
+        let storage = MacWebDAVStore(
+            defaults: defaults, hardware: false, legacyRead: { nil }, legacySave: { _ in })
+        let sync = HistorySync(defaults: defaults, credentials: storage)
+        var profile = HistoryProfile()
+        defaults.set(profile.device, forKey: "history-sync.device")
+        try sync.setAuto(profile)
+        sync.progress(library) { _ in XCTFail("Unexpected change") }
+        profile.auto = false
+        try sync.setAuto(profile)
+        profile.auto = true
+        try sync.setAuto(profile)
+        // Empty endpoint makes the activation clear the marker without contacting a server.
+        sync.activated(library) { _ in XCTFail("Unexpected change") }
+        for _ in 0..<100 where defaults.bool(forKey: "history-sync.auto") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(defaults.bool(forKey: "history-sync.auto"))
+        try sync.disconnect()
+    }
+
+    @MainActor
+    func testAutoSyncCoalescesActivationDuringCredentialRead() async throws {
+        let directory = try isolatedSessionDirectory()
+        let defaults = try isolatedSyncDefaults()
+        defaults.set(true, forKey: "history-sync.auto")
+        defaults.set("fixture", forKey: "history-sync.device")
+        let library = LibraryStore(directory: directory)
+        let reads = ReadCounter()
+        let storage = MacWebDAVStore(
+            directory: directory, defaults: defaults,
+            legacyRead: {
+                reads.read()
+                Thread.sleep(forTimeInterval: 0.15)
+                throw CatError("Cancelled")
+            })
+        let sync = HistorySync(defaults: defaults, credentials: storage)
+        sync.schedule(library, delay: 0) { _ in XCTFail("Unexpected change") }
+        for _ in 0..<100 where reads.total == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(sync.busy)
+        for _ in 0..<20 { sync.activated(library) { _ in XCTFail("Unexpected change") } }
+        do {
+            _ = try await sync.loadProfile(automatic: false)
+            XCTFail("The in-flight failure should be shared")
+        } catch {}
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(sync.busy)
+        sync.message = "idle"
+        sync.activated(library) { _ in XCTFail("Unexpected change") }
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertEqual(sync.message, "idle")
+        XCTAssertEqual(reads.total, 1)
+        try sync.disconnect()
+        XCTAssertFalse(defaults.bool(forKey: "history-sync.auto"))
+    }
+
     func testSealedSessionSurvivesReopenAccountChangeAndRepeatedSignOut() throws {
         let directory = try isolatedSessionDirectory()
         let file = directory.appendingPathComponent("session-v1.sealed")

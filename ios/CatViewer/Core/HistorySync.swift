@@ -146,7 +146,7 @@ struct HistoryRecord: Codable, Sendable, Equatable {
   }
 }
 
-struct HistoryProfile: Codable, Sendable {
+struct HistoryProfile: Codable, Sendable, Equatable {
   var address = ""
   var user = ""
   var token = ""
@@ -466,6 +466,57 @@ enum HistoryTransport {
   private var lastRun: TimeInterval?
   private var urgent = false
 
+  #if os(macOS)
+    private let credentials: MacWebDAVStore
+    private var lastFinished: TimeInterval?
+    convenience init() {
+      self.init(defaults: .standard, credentials: MacWebDAVStore())
+    }
+
+    init(defaults: UserDefaults, credentials: MacWebDAVStore) {
+      self.defaults = defaults
+      self.credentials = credentials
+    }
+
+    // Keychain prompts and switching apps both produce activation events.
+    // Only coalesce these passive checks, never a page turn, edit or deletion.
+    func activated(
+      _ store: LibraryStore, update: @escaping @MainActor ([String: LibraryEntry]) -> Void
+    ) {
+      guard !busy, pending == nil, loadingProfile == nil else { return }
+      if let lastFinished, ProcessInfo.processInfo.systemUptime - lastFinished < 2 { return }
+      schedule(store, update: update)
+    }
+  #else
+    init() { defaults = .standard }
+  #endif
+
+  private let defaults: UserDefaults
+  private var loadingProfile: Task<HistoryProfile?, Error>?
+
+  func loadProfile(automatic: Bool) async throws -> HistoryProfile? {
+    guard !testing else { return nil }
+    if let loadingProfile { return try await loadingProfile.value }
+    #if os(macOS)
+      let credentials = self.credentials
+      let task = Task.detached(priority: .utility) { try credentials.load(automatic: automatic) }
+    #else
+      let task = Task.detached(priority: .utility) { try HistoryProfile.read() }
+    #endif
+    loadingProfile = task
+    defer { loadingProfile = nil }
+    return try await task.value
+  }
+
+  private func saveProfile(_ value: HistoryProfile?) throws {
+    guard !testing else { return }
+    #if os(macOS)
+      try credentials.save(value)
+    #else
+      try HistoryProfile.save(value)
+    #endif
+  }
+
   // A short pause sends the first edit. Bound both the request rate and continuous-turn delay.
   static func progressDelay(now: TimeInterval, first: TimeInterval, last: TimeInterval?) -> Int {
     let due = min(first + 20, max(now + 2, (last ?? (now - 12)) + 12))
@@ -474,7 +525,7 @@ enum HistoryTransport {
   func progress(
     _ store: LibraryStore, update: @escaping @MainActor ([String: LibraryEntry]) -> Void
   ) {
-    guard !urgent, UserDefaults.standard.bool(forKey: marker) else { return }
+    guard !urgent, defaults.bool(forKey: marker) else { return }
     let now = ProcessInfo.processInfo.systemUptime
     let first = firstTurn ?? now
     firstTurn = first
@@ -521,16 +572,18 @@ enum HistoryTransport {
     }
   }
   // Hosted tests share the app container. Never run live sync or touch its deletion journal.
-  private let testing = NSClassFromString("XCTestCase") != nil
+  private var testing: Bool {
+    defaults === UserDefaults.standard && NSClassFromString("XCTestCase") != nil
+  }
   private let marker = "history-sync.auto"
   private let active = "history-sync.device"
   private let journal = "history-sync.deletions"
   private var deletions: [String: Int64] {
-    get { UserDefaults.standard.dictionary(forKey: journal) as? [String: Int64] ?? [:] }
-    set { UserDefaults.standard.set(newValue, forKey: journal) }
+    get { defaults.dictionary(forKey: journal) as? [String: Int64] ?? [:] }
+    set { defaults.set(newValue, forKey: journal) }
   }
   func deleted(_ url: String) {
-    guard !testing, UserDefaults.standard.string(forKey: active) != nil else { return }
+    guard !testing, defaults.string(forKey: active) != nil else { return }
     let time = Int64((Date().timeIntervalSince1970 * 1000).rounded())
     if url == "*" { deletions = [url: time] } else { deletions[url] = time }
   }
@@ -538,7 +591,7 @@ enum HistoryTransport {
     _ store: LibraryStore, delay: Int = 300, turning: Bool = false,
     update: @escaping @MainActor ([String: LibraryEntry]) -> Void
   ) {
-    guard !testing, UserDefaults.standard.bool(forKey: marker) else { return }
+    guard !testing, defaults.bool(forKey: marker) else { return }
     pending?.cancel()
     urgent = !turning
     pending = Task {
@@ -551,63 +604,74 @@ enum HistoryTransport {
         return
       }
       do {
-        let device = UserDefaults.standard.string(forKey: active)
-        let profile = try await Task.detached(priority: .utility) { try HistoryProfile.read() }
-          .value
-        guard !Task.isCancelled, UserDefaults.standard.bool(forKey: marker),
-          device == UserDefaults.standard.string(forKey: active)
-        else { return }
-        if busy {
-          pendingAfterRun = true
-          return
-        }
-        guard let p = profile, p.auto, !p.address.isEmpty else {
-          UserDefaults.standard.removeObject(forKey: marker)
-          return
-        }
-        _ = try await run(p, store, manual: false, update: update)
-      } catch { message = "自动同步失败，请检查设置" }
+        _ = try await run(nil, store, update: update)
+      } catch {
+        message = "自动同步未完成，请检查同步设置"
+      }
     }
   }
   func setAuto(_ saved: HistoryProfile) throws {
-    try HistoryProfile.save(saved)
-    UserDefaults.standard.set(saved.auto, forKey: marker)
-    if !saved.auto {
-      pending?.cancel()
-      firstTurn = nil
-      urgent = false
-      pendingAfterRun = false
-    }
+    try saveProfile(saved)
+    defaults.set(saved.auto, forKey: marker)
+    if !saved.auto { cancelScheduledSync() }
     message = saved.auto ? "已开启自动同步" : "已改为手动同步"
   }
   func disconnect() throws {
-    try HistoryProfile.save(nil)
-    UserDefaults.standard.removeObject(forKey: active)
-    UserDefaults.standard.removeObject(forKey: journal)
-    UserDefaults.standard.removeObject(forKey: marker)
+    try saveProfile(nil)
+    defaults.removeObject(forKey: active)
+    defaults.removeObject(forKey: journal)
+    defaults.removeObject(forKey: marker)
+    cancelScheduledSync()
+    message = "已断开，云端记录保留"
+  }
+  private func cancelScheduledSync() {
     pending?.cancel()
+    pending = nil
     firstTurn = nil
     urgent = false
     pendingAfterRun = false
-    message = "已断开，云端记录保留"
   }
   func run(
-    _ profile: HistoryProfile, _ store: LibraryStore, manual: Bool,
+    _ profile: HistoryProfile?, _ store: LibraryStore, previous: HistoryProfile? = nil,
     update: @escaping @MainActor ([String: LibraryEntry]) -> Void
-  ) async throws -> HistoryProfile {
+  ) async throws -> HistoryProfile? {
     guard !busy else { throw CatError("正在同步") }
     busy = true
     if firstTurn != nil { lastRun = ProcessInfo.processInfo.systemUptime }
     firstTurn = nil
     defer {
       busy = false
+      #if os(macOS)
+        lastFinished = ProcessInfo.processInfo.systemUptime
+      #endif
       if pendingAfterRun {
         pendingAfterRun = false
         schedule(store, update: update)
       }
     }
-    var draft = profile
-    if manual, let previous = try HistoryProfile.read(), !previous.address.isEmpty,
+    let manual = profile != nil
+    var draft: HistoryProfile
+    if let profile {
+      draft = profile
+    } else {
+      let device = defaults.string(forKey: active)
+      let loaded: HistoryProfile?
+      do {
+        loaded = try await loadProfile(automatic: true)
+      } catch {
+        message = "请打开同步设置，恢复 WebDAV 连接"
+        return nil
+      }
+      guard !Task.isCancelled, defaults.bool(forKey: marker),
+        device == defaults.string(forKey: active)
+      else { return nil }
+      guard let loaded, loaded.auto, !loaded.address.isEmpty else {
+        defaults.removeObject(forKey: marker)
+        return nil
+      }
+      draft = loaded
+    }
+    if manual, let previous, !previous.address.isEmpty,
       previous.user != draft.user
         || (try? HistoryTransport.endpoint(previous)) != (try? HistoryTransport.endpoint(draft))
     {
@@ -615,7 +679,7 @@ enum HistoryTransport {
     }
     let connection = draft
     let queued = deletions
-    let changes = UserDefaults.standard.string(forKey: active) == connection.device ? queued : [:]
+    let changes = defaults.string(forKey: active) == connection.device ? queued : [:]
     let before = await store.loadAsync()
     let folders = CloudFolderOrder(member: member())
     let order = folders.synced
@@ -630,9 +694,9 @@ enum HistoryTransport {
       throw CatError("本机记录有更新，等待下次同步")
     }
     if manual {
-      try HistoryProfile.save(connected)
-      UserDefaults.standard.set(connected.auto, forKey: marker)
-      UserDefaults.standard.set(connected.device, forKey: active)
+      if previous != connected { try saveProfile(connected) }
+      defaults.set(connected.auto, forKey: marker)
+      defaults.set(connected.device, forKey: active)
     }
     if let latestOrder, member() == folders.member, folders.synced == order, latestOrder != order {
       folders.receive(latestOrder)
@@ -780,7 +844,8 @@ struct HistorySyncForm: View {
             p.address = p.address.trimmingCharacters(in: .whitespacesAndNewlines)
             Task {
               do {
-                let result = try await sync.run(p, store, manual: true, update: update)
+                guard let result = try await sync.run(p, store, previous: saved, update: update)
+                else { return }
                 saved = result
                 value = result
               } catch { self.error = error.userMessage }
@@ -808,7 +873,7 @@ struct HistorySyncForm: View {
       guard !loaded else { return }
       defer { loaded = true }
       do {
-        value = try await Task.detached { try HistoryProfile.read() ?? HistoryProfile() }.value
+        value = try await sync.loadProfile(automatic: false) ?? HistoryProfile()
         saved = value.address.isEmpty ? nil : value
       } catch { self.error = error.userMessage }
     }

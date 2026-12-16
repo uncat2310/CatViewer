@@ -1,6 +1,6 @@
-# CatViewer for macOS · 3.1.11
+# CatViewer for macOS · 3.1.12
 
-**[下载 v3.1.11 通用 DMG](https://github.com/uncat2310/CatViewer/releases/download/v3.1.11/CatViewer-macOS-Universal.dmg)** · [全部平台](../README.md#下载与安装) · [界面预览](../README.md#界面预览) · [构建和测试](#构建和测试)
+**[下载 v3.1.12 通用 DMG](https://github.com/uncat2310/CatViewer/releases/download/v3.1.12/CatViewer-macOS-Universal.dmg)** · [全部平台](../README.md#下载与安装) · [界面预览](../README.md#界面预览) · [构建和测试](#构建和测试)
 
 ## 安装和更新
 
@@ -10,7 +10,7 @@
 2. 打开 DMG，把 CatViewer 拖到「应用程序」。手动升级时选择「替换」。
 3. 推出安装磁盘，从「应用程序」打开 CatViewer。按 `⌘O` 可直接打开本地画册。
 
-**首次打开**　Mac 版使用本地签名，未经 Apple 公证。如果系统提示无法验证开发者，请核对[发布来源和 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.11)。确认文件可信且完整后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果系统提示文件已损坏、包含恶意软件或会损害电脑，请停止安装。
+**首次打开**　Mac 版使用本地签名，未经 Apple 公证。如果系统提示无法验证开发者，请核对[发布来源和 SHA-256](https://github.com/uncat2310/CatViewer/releases/tag/v3.1.12)。确认文件可信且完整后，可按 [Apple 指引](https://support.apple.com/zh-cn/102445) 在「系统设置 → 隐私与安全性」中选择「仍要打开」。如果系统提示文件已损坏、包含恶意软件或会损害电脑，请停止安装。
 
 **升级旧版**　2.1.24 及更早版本需按上面的步骤手动替换一次。从 2.1.25 开始，在「设置 → 通用」中开启「启动时检查更新」，或从 CatViewer 菜单选择「检查更新」。看到新版本后，先完成手头的操作，再点「安装更新」。应用会下载并验证安装包，退出、原位替换并重新启动。选择「稍后提醒我」可以继续阅读。
 
@@ -46,6 +46,12 @@
 - 在详情或右键菜单中选择「官方归档」查询价格，确认后才提交。取得下载地址后交由 macOS 后台传输，使用系统网络。可在「下载」中打开、另存、分享或在访达中显示归档。取消已提交的任务不保证退还站点费用。
 - 在云端收藏栏点双箭头查看剩余收藏夹，点铅笔选择要重命名的收藏夹。也可以右键点收藏夹直接改名。
 - 「通用」和应用菜单都可检查更新。发现新版时，更新窗口会列出主要改动。只提示本仓库正式发布的 macOS 二进制包，不会将 iOS 安装包、源码或其他平台的更新当作 Mac 版。
+
+## WebDAV 自动同步
+
+在「设置 → 同步」连接 WebDAV。支持安全隔区的 Mac 会用本机密钥加密保存同步配置。升级时，系统可能要求授权读取一次旧配置。取消后不会在后台反复提示，重新打开同步设置即可重试。未配备安全隔区的 Mac 继续使用登录钥匙串。
+
+自动同步会合并短时间内的重复唤醒，翻页、删除和收藏夹排序仍会触发同步。断开后本机不再自动连接，云端数据保留。
 
 ## 登录
 
@@ -94,7 +100,7 @@ Release 产物位于 `macos/DerivedData/Build/Products/Release/CatViewer.app`。
 ## 发布 Mac 更新
 
 1. 同时递增 Xcode 中的 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION`。构建通用版，运行测试，并按上面的步骤生成 DMG。
-2. 用三四条短句概括新增功能和修复，每条只写一个变化。将说明写入 `docs/releases/<版本号>.md`（如 `docs/releases/3.1.11.md`）。签名脚本按 DMG 的版本号读取该文件，也可用第二个参数指定文件。GitHub Release 使用同一份正文，安装包校验值可另附在末尾的 `<details>` 中。
+2. 用三四条短句概括新增功能和修复，每条只写一个变化。将说明写入 `docs/releases/<版本号>.md`（如 `docs/releases/3.1.12.md`）。签名脚本按 DMG 的版本号读取该文件，也可用第二个参数指定文件。GitHub Release 使用同一份正文，安装包校验值可另附在末尾的 `<details>` 中。
 
 3. 从 [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0) 获取发布工具，在持有原始更新密钥的 Mac 上执行以下命令。脚本会只读挂载 DMG、核对应用标识和公钥，并为安装包与清单分别签名和验签。
 
