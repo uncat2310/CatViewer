@@ -109,6 +109,8 @@ Release 产物位于 `macos/DerivedData/Build/Products/Release/CatViewer.app`。
    bash macos/Scripts/sign-update.sh CatViewer-macOS-Universal.dmg
    ```
 
-4. 提交生成的 `macos/appcast.xml`，保留原始字节。先推送对应的版本标签并在 GitHub Release 上传同一份 DMG，确认下载校验值一致后再将清单推送到 `main`。仅发布 Mac 版时保留跨平台 Latest。只上传安装包不会通知已接入 Sparkle 的客户端。
+4. 提交生成的 `macos/appcast.xml`，保留原始字节。先推送对应的版本标签并在 GitHub Release 上传同一份 DMG，确认下载校验值一致后再将清单推送到 `main`。只上传安装包不会通知已接入 Sparkle 的客户端。
+
+5. 仅更新 Mac 时，保留跨平台 Latest 标签，避免 Android 和 iOS 按标签误报更新。同步修改仓库首页、Latest 标题和正文顶部的四端下载链接，Mac 直链指向新版发布页下的 DMG。将同一文件以 `CatViewer-Mac_<版本号>_Universal.dmg` 附加到 Latest，标明推荐版本。旧包改标为历史版，保留原文件名和校验值。发布后检查四端直链，并核对两个新版 DMG 的 SHA-256 一致。
 
 更新密钥保存在发布机钥匙串的 `org.ehviewer.macos` 账户中。妥善保管并安全备份，切勿提交私钥。已安装的客户端只信任内置公钥对应的签名。
