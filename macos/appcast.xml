@@ -5,17 +5,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>CatViewer for macOS</title>
     <sparkle:bundleIdentifier>org.ehviewer.macos</sparkle:bundleIdentifier>
     <item>
-      <title>CatViewer 3.1.12</title>
-      <sparkle:version>30114</sparkle:version>
-      <sparkle:shortVersionString>3.1.12</sparkle:shortVersionString>
+      <title>CatViewer 3.1.13</title>
+      <sparkle:version>30115</sparkle:version>
+      <sparkle:shortVersionString>3.1.13</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown">- 修复 WebDAV 自动同步时反复弹出钥匙串授权的问题。升级后，系统可能需要你允许读取一次旧配置。
-- 取消授权后，后台不再反复询问。打开「设置 → 同步」即可重试。
-- 修复重新开启自动同步后，切回应用偶尔漏掉同步的问题。</description>
-      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.12/CatViewer-macOS-Universal.dmg" length="7084544" type="application/octet-stream" sparkle:edSignature="RnLS5ufwvlIlfePrEQQ8iNhsIU5X7+dZGQxAQR/3r7SeZRwScQRIzcDrzAPagFGophE3F/3UYjDxUSPVhJdJBA=="></enclosure>
+      <description sparkle:format="markdown">- 修复快速切回 Mac 时，偶尔看不到其他设备最新阅读进度的问题。
+- 如果切回时同步还在进行，完成后会自动再检查一次。连续切换时会合并重复请求。</description>
+      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.13/CatViewer-macOS-Universal.dmg" length="7084032" type="application/octet-stream" sparkle:edSignature="Z2mz9PJO1+q9AgP5IuN9+Fq5FQ0oKPPwlCef3z1Wl+xcqyZ3MdUFoYQL3OLrlsZ3JvQIaGOeCdSialwyp1yXCw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 6nKb3Ysccx/htLOb/2rCKwbuMLcbA+6+BYeLJiShziltC7kKOQ3lpD5fI1YhuRvfT32buBgLDf20XgCwr29bCw==
-length: 1432
+edSignature: tsf6TzCI5EGWwwBXNelE3gcU7rL9HjKINcIWjVeYUP6oY89AhBKpa5X9t8q8+/p+e1p6GJnRfb7XFQwx4u8yBA==
+length: 1328
 -->

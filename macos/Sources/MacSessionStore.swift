@@ -138,6 +138,7 @@ final class MacWebDAVStore: @unchecked Sendable {
     private let migrated = "history-sync.sealed-v1"
     private let paused = "history-sync.keychain-paused"
     private var fallbackCache: HistoryProfile?
+    var automaticReadPaused: Bool { defaults.bool(forKey: paused) }
 
     init(
         directory: URL = URL.applicationSupportDirectory.appending(path: "CatViewer/Sync", directoryHint: .isDirectory),
@@ -170,7 +171,7 @@ final class MacWebDAVStore: @unchecked Sendable {
             }
             // New installations have no previously connected directory.
             guard defaults.string(forKey: "history-sync.device") != nil else { return nil }
-            if automatic && defaults.bool(forKey: paused) {
+            if automatic && automaticReadPaused {
                 throw CatError("请打开同步设置恢复 WebDAV 连接")
             }
             // Persist before the OS prompt. Cancelling or quitting must not

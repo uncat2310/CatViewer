@@ -468,7 +468,6 @@ enum HistoryTransport {
 
   #if os(macOS)
     private let credentials: MacWebDAVStore
-    private var lastFinished: TimeInterval?
     convenience init() {
       self.init(defaults: .standard, credentials: MacWebDAVStore())
     }
@@ -478,14 +477,18 @@ enum HistoryTransport {
       self.credentials = credentials
     }
 
-    // Keychain prompts and switching apps both produce activation events.
-    // Only coalesce these passive checks, never a page turn, edit or deletion.
+    // Activation during a credential prompt precedes the remote read. Once the
+    // exchange is underway, the server may already have returned an older snapshot.
     func activated(
       _ store: LibraryStore, update: @escaping @MainActor ([String: LibraryEntry]) -> Void
     ) {
-      guard !busy, pending == nil, loadingProfile == nil else { return }
-      if let lastFinished, ProcessInfo.processInfo.systemUptime - lastFinished < 2 { return }
-      schedule(store, update: update)
+      guard defaults.bool(forKey: marker), !credentials.automaticReadPaused else { return }
+      if busy {
+        if loadingProfile == nil { pendingAfterRun = true }
+      } else if !urgent {
+        // Reuse a queued check, but bring a delayed page-turn upload forward.
+        schedule(store, update: update)
+      }
     }
   #else
     init() { defaults = .standard }
@@ -641,9 +644,6 @@ enum HistoryTransport {
     firstTurn = nil
     defer {
       busy = false
-      #if os(macOS)
-        lastFinished = ProcessInfo.processInfo.systemUptime
-      #endif
       if pendingAfterRun {
         pendingAfterRun = false
         schedule(store, update: update)

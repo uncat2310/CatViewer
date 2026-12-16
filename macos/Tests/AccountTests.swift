@@ -418,6 +418,51 @@ final class AccountTests: XCTestCase {
     }
 
     @MainActor
+    func testRapidReturnAfterExchangeAdvancesPendingPageUpload() async throws {
+        try await checkForegroundSync(duringExchange: false)
+    }
+
+    @MainActor
+    func testActivationBurstDuringExchangeQueuesOneFollowUp() async throws {
+        try await checkForegroundSync(duringExchange: true)
+    }
+
+    @MainActor
+    private func checkForegroundSync(duringExchange: Bool) async throws {
+        let defaults = try isolatedSyncDefaults()
+        let library = LibraryStore(directory: try isolatedSessionDirectory())
+        let storage = MacWebDAVStore(
+            defaults: defaults, hardware: false, legacyRead: { nil }, legacySave: { _ in })
+        let sync = HistorySync(defaults: defaults, credentials: storage)
+        // Fail endpoint validation locally, after the library snapshot and before any network I/O.
+        let profile = HistoryProfile(address: "invalid", user: "reader", token: "fixture")
+        defaults.set(profile.device, forKey: "history-sync.device")
+        try sync.setAuto(profile)
+        var attempts = 0
+        sync.member = { [weak sync] in
+            attempts += 1
+            if duringExchange && attempts == 1 {
+                for _ in 0..<20 { sync?.activated(library) { _ in XCTFail("Unexpected change") } }
+            }
+            return ""
+        }
+        do {
+            _ = try await sync.run(nil, library) { _ in XCTFail("Unexpected change") }
+            XCTFail("Invalid endpoint should fail")
+        } catch is CatError {}
+        XCTAssertEqual(attempts, 1)
+        if !duringExchange {
+            sync.progress(library) { _ in XCTFail("Unexpected change") }
+            for _ in 0..<20 { sync.activated(library) { _ in XCTFail("Unexpected change") } }
+        }
+        for _ in 0..<100 where attempts < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(attempts, 2)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(attempts, 2)
+        try sync.disconnect()
+    }
+
+    @MainActor
     func testReenablingAutoSyncAfterPendingTurnAllowsActivation() async throws {
         let defaults = try isolatedSyncDefaults()
         let library = LibraryStore(directory: try isolatedSessionDirectory())
