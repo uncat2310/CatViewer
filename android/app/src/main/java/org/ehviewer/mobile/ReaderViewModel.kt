@@ -966,7 +966,8 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     }
 
     fun removeCloudFavorite(gallery: Gallery) {
-        if (!session.value.connected) {
+        val account = session.value
+        if (!account.connected) {
             message.value = "请先登录账号"
             return
         }
@@ -986,7 +987,9 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         }
         val optimistic = _cloud.value
         viewModelScope.launch {
-            readerResult { app.repository.updateFavorite(gallery, null, "") }.fold(
+            val result = readerResult { app.repository.updateFavorite(gallery, null, "", account.member) }
+            if (session.value.member != account.member) return@launch
+            result.fold(
                 onSuccess = {
                     if (_cloud.value !== optimistic) invalidateCloudCatalog()
                     message.value = "已移出云端收藏"
@@ -1125,7 +1128,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         _savingFavorite.value = true
         viewModelScope.launch {
             try {
-                val result = readerResult { app.repository.updateFavorite(gallery, slot, note) }
+                val result = readerResult { app.repository.updateFavorite(gallery, slot, note, account.member) }
                 if (session.value != account) return@launch
                 result.fold(
                     onSuccess = {

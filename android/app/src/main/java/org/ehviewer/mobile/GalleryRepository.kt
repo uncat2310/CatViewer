@@ -583,13 +583,14 @@ class GalleryRepository(
         }
     }
 
-    suspend fun favoriteOptions(gallery: Gallery): FavoriteOptions {
+    suspend fun favoriteOptions(gallery: Gallery): FavoriteOptions = withContext(Dispatchers.IO) {
         val session = sessions.awaitReady()
-        return HtmlParser.favoriteOptions(network.html(favoriteEndpoint(gallery), session = session))
+        HtmlParser.favoriteOptions(network.html(favoriteEndpoint(gallery), session = session))
     }
 
-    suspend fun updateFavorite(gallery: Gallery, slot: Int?, note: String) {
+    suspend fun updateFavorite(gallery: Gallery, slot: Int?, note: String, member: String) = withContext(Dispatchers.IO) {
         val session = sessions.awaitReady()
+        if (!session.connected || session.member != member) throw ReaderFailure("账号已变化，请重新打开。")
         val endpoint = favoriteEndpoint(gallery)
         submitFavorite(slot, note) { form ->
             val html = network.html(endpoint, form, session = session)

@@ -879,29 +879,29 @@ pub fn parse_fav_popup(source: &str) -> Result<CloudFavOptions, String> {
             checked_slot = Some(slot);
         }
 
-        let mut name = input
+        // The site can render the name in a sibling cell. Never read the whole form.
+        let name = input
             .attr("id")
             .and_then(|id| label_by_id.get(id))
             .cloned()
-            .unwrap_or_default();
-
-        if name.is_empty() {
-            // Fallback: inspect enclosing row div (two levels up from <div class="lc"><input/></div>)
-            if let Some(row) = input
-                .parent()
-                .and_then(ElementRef::wrap)
-                .and_then(|p| p.parent())
-                .and_then(ElementRef::wrap)
-            {
-                let row_txt = clean_text(row);
-                if !row_txt.is_empty() {
-                    name = row_txt;
-                }
-            }
-        }
-        if name.is_empty() {
-            name = format!("Favorites {slot}");
-        }
+            .or_else(|| {
+                input
+                    .ancestors()
+                    .take(2)
+                    .filter_map(ElementRef::wrap)
+                    .find_map(|row| {
+                        if !matches!(
+                            row.value().name(),
+                            "label" | "div" | "span" | "p" | "li" | "td" | "tr"
+                        ) || row.select(sel!("input, textarea")).count() != 1
+                        {
+                            return None;
+                        }
+                        let text = clean_text(row);
+                        (!text.is_empty()).then_some(text)
+                    })
+            })
+            .unwrap_or_else(|| format!("Favorites {slot}"));
 
         slots_map.insert(
             slot,

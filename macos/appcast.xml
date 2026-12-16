@@ -5,18 +5,17 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>CatViewer for macOS</title>
     <sparkle:bundleIdentifier>org.ehviewer.macos</sparkle:bundleIdentifier>
     <item>
-      <title>CatViewer 3.1.8</title>
-      <sparkle:version>30110</sparkle:version>
-      <sparkle:shortVersionString>3.1.8</sparkle:shortVersionString>
+      <title>CatViewer 3.1.9</title>
+      <sparkle:version>30111</sparkle:version>
+      <sparkle:shortVersionString>3.1.9</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown">- 新增 WebDAV 阅读记录同步，换设备也能接着看。
-- 优化收藏夹筛选、重命名和评论编辑界面。
-- 修复 Windows 滚动时收藏夹栏露出封面、菜单无法再次点击收起的问题。
-- 修复同步后封面、标签和评分缺失的问题。</description>
-      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.8/CatViewer-macOS-Universal.dmg" length="6932480" type="application/octet-stream" sparkle:edSignature="Jmu1HDIAw9CuTG3eMdIUebaRISoOgxf5R5phmLAc0ZvNWdJvmMdCY1ne/AWbptyNGQ4aL56N8jgK8mvZCpnGCA=="></enclosure>
+      <description sparkle:format="markdown">- 修复添加云端收藏时自定义名称显示成默认编号的问题。
+- 修复 Windows 和安卓切换账号后可能显示旧收藏状态的问题。
+- 优化安卓收藏夹加载和备注输入，减少界面卡顿。</description>
+      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.9/CatViewer-macOS-Universal.dmg" length="6936576" type="application/octet-stream" sparkle:edSignature="ZcGzjOC8loOygZY29ucuLtDliVdthDK01IBz0yvjpJ3qcYeaARFaJu5gE3Ch9C1WWjS8GmOblDV0vrkwkWYrCA=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: X57+/xRqjge6HfrAFCAtx30PV8VueFM8fUzLd3Bzz8Z4EVcbgGJuGLZfzvs5vsc++W+n87XbVkB9NIpU9+QcCA==
-length: 1403
+edSignature: NyZZJsPdHWJC3mVn8w21wU/ujteK6g0SsGwnaUhlJ57r2t5bJLlTnLm1YC9D2L2Y70dXiYN0yuc9Mh6S8n8dAg==
+length: 1350
 -->

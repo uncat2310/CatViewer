@@ -9,7 +9,7 @@
 
 选择设备直接下载。GitHub 的 `Download ZIP` 和 `Source code` 是源码，无需下载。
 
-| 点击下载 v3.1.8 | 系统要求与安装方法 |
+| 点击下载 v3.1.9 | 系统要求与安装方法 |
 | --- | --- |
 | **[Mac · DMG][mac]** | macOS 15+，Apple 芯片和 Intel 通用。拖入「应用程序」。[首次打开](macos/README.md#安装和更新) |
 | **[Windows · EXE][win]** | Windows 10 / 11 x64。双击运行便携版，需要 [WebView2](docs/windows.md#安装和更新)。 |
@@ -81,7 +81,7 @@ Mac 版未经 Apple 公证。 [文件校验与发布说明][release] · [历史�
 
 CatViewer is an E-Hentai / ExHentai gallery reader with optional WebDAV reading history sync, favorites, offline downloads and CBZ/ZIP export. Deleting or clearing history also syncs. Keep the WebDAV folder private as it contains both the encrypted records and their key. Windows and Mac also open local images, folders and CBZ/ZIP archives. The [screenshots](#界面预览) show the Mac app with sample artwork.
 
-**Download v3.1.8** · [Mac DMG][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
+**Download v3.1.9** · [Mac DMG][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
 
 The universal Mac build requires macOS 15 or later. It is locally signed and has not been notarized by Apple. Windows 10/11 requires WebView2. Android requires 8.0 or later. The iOS/iPadOS 17+ package is unsigned and requires signing before installation. [Release notes and SHA-256 checksums][release]
 
@@ -91,8 +91,8 @@ Code · [GNU GPL-3.0-only](https://www.gnu.org/licenses/gpl-3.0.html)
 
 Tag data · [EhTagTranslation/Database](https://github.com/EhTagTranslation/Database) under [CC BY-NC-SA 3.0 CN](https://creativecommons.org/licenses/by-nc-sa/3.0/cn/)
 
-[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.8
-[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.8/CatViewer-macOS-Universal.dmg
-[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.8/CatViewer-Desktop_3.1.8_x64_portable.exe
-[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.8/CatViewer-Android_3.1.8.apk
-[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.8/CatViewer-iOS_3.1.8.ipa
+[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.9
+[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.9/CatViewer-macOS-Universal.dmg
+[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.9/CatViewer-Desktop_3.1.9_x64_portable.exe
+[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.9/CatViewer-Android_3.1.9.apk
+[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.9/CatViewer-iOS_3.1.9.ipa

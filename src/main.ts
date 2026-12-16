@@ -34,7 +34,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.8';
+const APP_VERSION = '3.1.9';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -3437,7 +3437,8 @@ function renderCloudFavDialogBody() {
   if (!dialog || !cloudFavDialog) return;
   const st = cloudFavDialog;
   dialog.setAttribute('closedby', st.saving ? 'none' : 'any');
-  const slots = namedFirst(st.options?.slots ?? defaultCloudFavSlots());
+  // A cold picker has no reliable names until the popup response arrives.
+  const slots = namedFirst(st.options?.slots ?? cloudFavSlotsCache ?? []);
   const detailKnownFav =
     detail && detail.gallery.url === st.url && detail.cloud_fav_slot !== null;
   const isFavorited = st.options
@@ -3448,7 +3449,8 @@ function renderCloudFavDialogBody() {
     <p class="row-desc modal-subtitle" title="${esc(st.title)}">${esc(st.title)}</p>
     ${st.error ? `<div class="modal-error" role="alert">${esc(st.error)}</div>` : ''}
     <form id="cloud-fav-form" class="modal-form">
-      <div class="fav-slot-grid" role="radiogroup" aria-label="选择云端收藏夹">
+      ${st.loading && !slots.length ? '<p class="row-desc" role="status">正在读取云端收藏夹…</p>' : ''}
+      <div class="fav-slot-grid" role="radiogroup" aria-label="选择云端收藏夹"${slots.length ? '' : ' hidden'}>
         ${slots
           .map((s) => {
             const selected = st.selectedSlot === s.slot;
@@ -3471,7 +3473,7 @@ function renderCloudFavDialogBody() {
         }
         <div class="fav-modal-footer-right">
           <button type="button" class="btn" data-fav-action="close"${st.saving ? ' disabled' : ''}>取消</button>
-          <button type="submit" class="btn prominent"${st.saving || st.loading ? ' disabled' : ''}>${
+          <button type="submit" class="btn prominent"${st.saving || !st.options ? ' disabled' : ''}>${
             st.saving ? '保存中…' : isFavorited ? '更新收藏' : '保存到云端'
           }</button>
         </div>
@@ -3530,6 +3532,7 @@ async function submitCloudFavUpdate(remove: boolean) {
   if (!cloudFavDialog || cloudFavDialog.saving) return;
   const seq = cloudFavSeq;
   const st = cloudFavDialog;
+  if (!remove && !st.options) return;
   if (remove && (!await confirmCloudRemoval(st.title) || cloudFavDialog !== st || seq !== cloudFavSeq)) return;
   const targetUrl = st.url;
   const chosenSlot = remove ? null : st.selectedSlot;
@@ -3549,9 +3552,8 @@ async function submitCloudFavUpdate(remove: boolean) {
       note: remove ? '' : st.note,
       slotName: chosenName,
     });
-    applyCloudChange(targetUrl, res.cloud_fav_slot, res.cloud_fav_name, st.options?.current_slot);
-
     if (seq !== cloudFavSeq) return;
+    applyCloudChange(targetUrl, res.cloud_fav_slot, res.cloud_fav_name, st.options?.current_slot);
     document.querySelector<HTMLDialogElement>('#cloud-fav-modal')?.close();
     showStatus(
       res.cloud_fav_slot !== null
@@ -4969,6 +4971,9 @@ function resetSessionDerivedState(opts: { clearBrowserSync?: boolean; loggedOut?
   } else if (session.logged_in) {
     preferredFavSection = 'cloud_favorites';
   }
+  ++cloudFavSeq;
+  cloudFavDialog = null;
+  document.querySelector<HTMLDialogElement>('#cloud-fav-modal')?.close();
   cloudFavSlotsCache = null;
   imageQuota = null;
   imageQuotaError = '';
@@ -5050,14 +5055,16 @@ function confirmCloudRemoval(title: string): Promise<boolean> {
 async function quickRemoveCloudFavorite(url: string) {
   if (!requireLoginFor('移出云端收藏') || pendingCloudRemovals.has(url)) return;
   const item = catalog && galleryByUrl(catalog.galleries).get(url);
-  if (!item || !await confirmCloudRemoval(item.title) || !session.logged_in) return;
+  const member = session.member_id;
+  if (!item || !await confirmCloudRemoval(item.title) || !session.logged_in || session.member_id !== member) return;
   pendingCloudRemovals.add(url);
   try {
     await api.cloudFavoriteUpdate({ url, favcat: null, note: '', slotName: '' });
+    if (session.member_id !== member) return;
     applyCloudChange(url, null, '');
     showStatus('已从云端收藏移除。');
   } catch (e) {
-    showStatus(`移出云端收藏失败：${errMsg(e)}`);
+    if (session.member_id === member) showStatus(`移出云端收藏失败：${errMsg(e)}`);
   } finally {
     pendingCloudRemovals.delete(url);
   }

@@ -320,14 +320,25 @@ object HtmlParser {
         }
     }
 
+    // The popup may render the radio and the folder name in separate cells.
+    private fun favoriteLabel(input: Element, labels: Map<String, String>): String {
+        if (input.id().isNotBlank()) labels[input.id()]?.takeIf { it.isNotBlank() }?.let { return it }
+        val cell = input.parent()
+        for (row in listOfNotNull(cell, cell?.parent())) {
+            if (row.normalName() !in listOf("label", "div", "span", "p", "li", "td", "tr")) continue
+            if (row.select("input, textarea").size != 1) continue
+            row.text().takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return ""
+    }
+
     fun favoriteOptions(html: String): FavoriteOptions {
         val doc = Jsoup.parse(html)
         val inputs = doc.select("input[name=favcat]")
         val labelsById = doc.select("label[for]").associate { it.attr("for") to it.text() }
         val folders = inputs.mapNotNull {
             val number = it.attr("value").toIntOrNull()?.takeIf { slot -> slot in 0..9 } ?: return@mapNotNull null
-            val id = it.id()
-            val label = (if (id.isNotBlank()) labelsById[id] else null) ?: it.parent()?.text().orEmpty()
+            val label = favoriteLabel(it, labelsById)
             Folder(number, label.ifBlank { "收藏夹 ${number + 1}" })
         }.distinctBy(Folder::slot)
         if (folders.isEmpty()) throw ReaderFailure("站点没有返回可识别的云端收藏夹，请稍后重试。")

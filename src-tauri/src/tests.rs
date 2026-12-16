@@ -5,6 +5,24 @@ use crate::gallery::{
 use url::Url;
 
 #[test]
+fn favorite_popup_uses_sibling_cells_without_merging_neighboring_names() {
+    let html = r#"<form><div class="nosel">
+        <div><div><input name="favcat" value="0"></div><div></div><div>Favorites 0</div><div class="c"></div></div>
+        <div><div><input name="favcat" value="2" checked></div><div></div><div>NTR</div><div class="c"></div></div>
+        <div><div><input name="favcat" value="4"></div><div></div><div>A &amp; B</div><div class="c"></div></div>
+        <div><input name="favcat" value="7"></div>
+        <input name="favcat" value="favdel">
+    </div><textarea name="favnote">note</textarea></form>"#;
+    let opts = crate::gallery::parse_fav_popup(html).unwrap();
+    assert_eq!(opts.slots[0].name, "Favorites 0");
+    assert_eq!(opts.slots[2].name, "NTR");
+    assert_eq!(opts.slots[4].name, "A & B");
+    assert_eq!(opts.slots[7].name, "Favorites 7");
+    assert_eq!(opts.current_slot, Some(2));
+    assert_eq!(opts.note, "note");
+}
+
+#[test]
 fn rankings_use_the_public_feed_without_forwarding_search_or_filters() {
     for period in ["11", "12", "13", "15"] {
         let feed = format!("top:{period}");

@@ -444,6 +444,21 @@ enum HTMLParser {
 
     // MARK: - Cloud Favorites Popup
 
+    // The popup can put the radio, color swatch and name in separate cells without a label.
+    private static func favoriteLabel(for input: HTMLNode, labels: [HTMLNode]) -> String {
+        if !input.id.isEmpty, let label = labels.first(where: { $0.attr("for") == input.id }), !label.text.isEmpty {
+            return label.text
+        }
+        for case let row? in [input.parent, input.parent?.parent] {
+            guard ["label", "div", "span", "p", "li", "td", "tr"].contains(row.tag),
+                row.all(tag: "input").count == 1, row.all(tag: "textarea").isEmpty
+            else { continue }
+            let text = row.text
+            if !text.isEmpty { return text }
+        }
+        return ""
+    }
+
     static func favoriteOptions(html: String) throws -> FavoriteOptions {
         let doc = HTMLDocument.parse(html)
         let inputs = doc.all(tag: "input")
@@ -465,13 +480,7 @@ enum HTMLParser {
                 checkedSlot = slot
             }
             guard seenSlots.insert(slot).inserted else { continue }
-            let inputId = input.id
-            let labelText: String
-            if !inputId.isEmpty, let match = labels.first(where: { $0.attr("for") == inputId }) {
-                labelText = match.text
-            } else {
-                labelText = input.parent?.text ?? ""
-            }
+            let labelText = favoriteLabel(for: input, labels: labels)
             folders.append(FavoriteFolder(slot: slot, label: labelText.isEmpty ? "收藏夹 \(slot + 1)" : labelText))
         }
 

@@ -5,6 +5,22 @@ import XCTest
 @testable import CatViewer
 
 final class CatalogParityTests: XCTestCase {
+    func testFavoritePopupDoesNotMixFolderRows() throws {
+        let options = try HTMLParser.favoriteOptions(
+            html: """
+                <form><div class="nosel">
+                  <div><div><input name="favcat" value="0" checked></div></div>
+                  <div><div><input name="favcat" value="2"></div><div></div><div>NTR</div><div class="c"></div></div>
+                  <div><input id="f4" name="favcat" value="4"><label for="f4">A &amp; B</label></div>
+                </div><textarea name="favnote">note</textarea></form>
+                """)
+        let sorted = options.folders.sorted(by: FavoriteFolder.namedFirst)
+        XCTAssertEqual(sorted.map(\.displayName), ["NTR", "A & B", "收藏夹 1"])
+        XCTAssertEqual(sorted.map(\.slot), [2, 4, 0])
+        XCTAssertNil(options.selected)
+        XCTAssertEqual(options.note, "note")
+    }
+
     func testDesktopFolderOverflowKeepsSelection() {
         for width in [32, 135, 144, 279, 584, 1105, 1112, 1250] {
             for slot in 0..<10 {

@@ -10,6 +10,35 @@ class CloudFavoriteTest {
     private val saved = "$empty<input name='favcat' value='favdel'><textarea name='favnote'>A  &amp; B\nlogged in</textarea>"
 
     @Test
+    fun popupReadsSiblingNamesWithoutChangingSlotNumbers() {
+        val options = HtmlParser.favoriteOptions(
+            """
+            <div class="nosel">
+              <div><div><input name="favcat" value="0"></div><div></div><div>Favorites 0</div><div class="c"></div></div>
+              <div><div><input name="favcat" value="2" checked></div><div></div><div>NTR</div><div class="c"></div></div>
+              <div><div><input name="favcat" value="4"></div><div></div><div>A &amp; B</div><div class="c"></div></div>
+              <input name="favcat" value="favdel">
+            </div><textarea name="favnote">note</textarea>
+            """.trimIndent()
+        )
+        val sorted = options.folders.namedFirst()
+        assertEquals(listOf("NTR", "A & B", "收藏夹 1"), sorted.map { it.displayName })
+        assertEquals(listOf(2, 4, 0), sorted.map { it.slot })
+        assertEquals(2, options.selected)
+        assertEquals("note", options.note)
+    }
+
+    @Test
+    fun popupDoesNotMixNamesOrNotes() {
+        val options = HtmlParser.favoriteOptions(
+            """<div><div><input name="favcat" value="0"></div>
+                <div><input id="f2" name="favcat" value="2"><label for="f2">Travel</label></div>
+                <textarea name="favnote">note</textarea></div>"""
+        )
+        assertEquals(listOf("收藏夹 1", "Travel"), options.folders.map { it.displayName })
+    }
+
+    @Test
     fun verifyAfterUnrelatedFormWithoutResubmitting() = runBlocking {
         val requests = mutableListOf<String>()
         submitFavorite(0, "A  & B\r\nlogged in") { form ->

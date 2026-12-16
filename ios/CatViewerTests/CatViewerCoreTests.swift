@@ -17,6 +17,23 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertNil(try HistoryProfile.read(account: account))
     }
 
+    func testFavoritePopupReadsSiblingNamesAndKeepsSlots() throws {
+        let html = """
+            <div class="nosel">
+              <div><div><input name="favcat" value="0"></div><div></div><div>Favorites 0</div><div class="c"></div></div>
+              <div><div><input name="favcat" value="2" checked></div><div></div><div>NTR</div><div class="c"></div></div>
+              <div><div><input name="favcat" value="4"></div><div></div><div>A &amp; B</div><div class="c"></div></div>
+              <input name="favcat" value="favdel">
+            </div><textarea name="favnote">note</textarea>
+            """
+        let options = try HTMLParser.favoriteOptions(html: html)
+        let sorted = options.folders.sorted(by: FavoriteFolder.namedFirst)
+        XCTAssertEqual(sorted.map(\.displayName), ["NTR", "A & B", "收藏夹 1"])
+        XCTAssertEqual(sorted.map(\.slot), [2, 4, 0])
+        XCTAssertEqual(options.selected, 2)
+        XCTAssertEqual(options.note, "note")
+    }
+
     func testNamedFoldersBeforeNumberedFolders() {
         let slots = [FavoriteFolder(slot: 9, label: "Favorites 9"), FavoriteFolder(slot: 2, label: "Travel"),
                      FavoriteFolder(slot: 0, label: ""), FavoriteFolder(slot: 5, label: "Art")]

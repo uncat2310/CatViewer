@@ -136,9 +136,9 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
             vm.loadDetail(0, refresh = true)
         }
     }
-    var modal by rememberSaveable(gallery.key) { mutableStateOf("") }
+    var modal by rememberSaveable(gallery.key, session.member) { mutableStateOf("") }
     var archive by remember(gallery.key) { mutableStateOf(Load<ArchiveOptions>()) }
-    var folderOptions by remember(gallery.key) { mutableStateOf(Load<FavoriteOptions>()) }
+    var folderOptions by remember(gallery.key, session.cacheKey) { mutableStateOf(Load<FavoriteOptions>()) }
     var pendingArchiveJson by rememberSaveable(gallery.key) { mutableStateOf<String?>(null) }
 
     val output = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -750,7 +750,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
         }
 
         "cloud" -> {
-            var confirmRemoval by remember(gallery.key) { mutableStateOf(false) }
+            var confirmRemoval by remember(gallery.key, session.member) { mutableStateOf(false) }
             if (confirmRemoval) {
                 ConfirmCloudRemoval(gallery, onDismiss = { confirmRemoval = false }) {
                     confirmRemoval = false
@@ -759,9 +759,11 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                 }
             }
             val options = folderOptions.value
-            var slot by rememberSaveable(options?.selected) { mutableIntStateOf(options?.selected ?: 0) }
-            var note by rememberSaveable(options?.note) { mutableStateOf(options?.note.orEmpty()) }
-            var showNote by rememberSaveable(options?.note) { mutableStateOf(options?.note?.isNotBlank() == true) }
+            var slot by rememberSaveable(session.member, options?.folders, options?.selected) {
+                mutableIntStateOf(options?.selected ?: options?.folders?.firstOrNull()?.slot ?: 0)
+            }
+            var note by rememberSaveable(session.member, options?.note) { mutableStateOf(options?.note.orEmpty()) }
+            var showNote by rememberSaveable(session.member, options?.note) { mutableStateOf(options?.note?.isNotBlank() == true) }
             AppBottomSheet(onDismiss = { modal = "" }) {
                 Column(
                     Modifier
@@ -809,7 +811,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                 Modifier.selectableGroup(),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                options.folders.namedFirst().chunked(2).forEach { pair ->
+                                remember(options.folders) { options.folders.namedFirst().chunked(2) }.forEach { pair ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         pair.forEach { folder ->
                                             val active = slot == folder.slot
@@ -921,6 +923,7 @@ fun DetailsScreen(state: DetailState, vm: ReaderViewModel, modifier: Modifier = 
                                     modal = ""
                                     vm.saveCloudFavorite(gallery, slot, note)
                                 },
+                                enabled = options.folders.any { it.slot == slot },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f).height(46.dp)
                             ) {
