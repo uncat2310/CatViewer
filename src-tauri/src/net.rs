@@ -1,3 +1,5 @@
+mod recovery;
+use recovery::{Failure, NetworkChanges};
 use crate::{
     config::{ConfigStore, SessionData},
     gallery::{PRIVATE, api_url, detect_image_mime, image_url, site_url},
@@ -29,46 +31,90 @@ fn origin_for(is_private: bool) -> &'static str {
     }
 }
 
+pub(crate) struct Route {
+    client: Client,
+    proxy: String,
+}
+
 pub struct Network {
     config: Arc<ConfigStore>,
-    client: RwLock<Client>,
+    client: RwLock<Arc<Route>>,
+    changes: NetworkChanges,
     profile: tokio::sync::Mutex<Option<(String, String, String)>>,
 }
 
 impl Network {
     pub fn new(config: Arc<ConfigStore>) -> Result<Self, String> {
         let settings = config.get_settings();
-        let proxy = settings.proxy_url.trim();
+        let mut proxy = settings.proxy_url.trim();
         let client = match build_client_for_proxy(proxy) {
             Ok(c) => c,
-            Err(e) if !proxy.is_empty() => {
-                eprintln!("Saved proxy_url failed ({e}); falling back to direct client");
+            Err(_) if !proxy.is_empty() => {
+                eprintln!("Invalid saved proxy configuration, using system settings");
+                proxy = "";
                 build_client_for_proxy("")?
             }
             Err(e) => return Err(e),
         };
         Ok(Self {
             config,
-            client: RwLock::new(client),
+            client: RwLock::new(Arc::new(Route { client, proxy: proxy.to_owned() })),
+            changes: NetworkChanges::listen(),
             profile: tokio::sync::Mutex::new(None),
         })
     }
 
-    pub fn prepare_client(&self, proxy_url: &str) -> Result<Client, String> {
-        build_client_for_proxy(proxy_url.trim())
+    pub fn prepare_client(&self, proxy_url: &str) -> Result<Route, String> {
+        let proxy = proxy_url.trim().to_owned();
+        Ok(Route { client: build_client_for_proxy(&proxy)?, proxy })
     }
 
-    pub fn swap_client(&self, next: Client) -> Result<(), String> {
+    pub fn swap_client(&self, next: Route) -> Result<(), String> {
         let mut guard = self.client.write().map_err(|_| "网络模块锁异常")?;
-        *guard = next;
+        *guard = Arc::new(next);
         Ok(())
     }
 
+    fn route(&self) -> Arc<Route> {
+        if self.changes.take() {
+            let mut route = self.client.write().expect("client rwlock poisoned");
+            if let Ok(next) = self.prepare_client(&route.proxy) {
+                *route = Arc::new(next);
+            }
+            return route.clone();
+        }
+        self.client.read().expect("client rwlock poisoned").clone()
+    }
+
     fn client(&self) -> Client {
-        self.client
-            .read()
-            .expect("client rwlock poisoned")
-            .clone()
+        self.route().client.clone()
+    }
+
+    async fn site_read(
+        &self,
+        route: &Route,
+        request: reqwest::Request,
+        may_retry: &mut bool,
+    ) -> Result<reqwest::Response, String> {
+        let proxy = !route.proxy.is_empty();
+        let backup = may_retry.then(|| request.try_clone()).flatten();
+        let error = match route.client.execute(request).await {
+            Ok(response) => return Ok(response),
+            Err(error) => Failure::from_error(&error),
+        };
+        let Some(mut next) = backup.filter(|req| error.retry(req)) else {
+            return Err(error.message(proxy).into());
+        };
+        *may_retry = false;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if self.route().proxy != route.proxy {
+            return Err("代理设置已更改，请刷新页面。".into());
+        }
+        *next.timeout_mut() = Some(Duration::from_secs(12));
+        recovery::fresh_client(&route.proxy)?
+            .execute(next)
+            .await
+            .map_err(|e| Failure::from_error(&e).message(proxy).into())
     }
 
     pub fn raw_client(&self) -> Client {
@@ -84,6 +130,7 @@ impl Network {
         &self,
         mut url: Url,
         max_hops: usize,
+        site_read: bool,
         validate: V,
         build_req: B,
         map_send_err: E,
@@ -95,13 +142,16 @@ impl Network {
         B: Fn(&Client, &Url) -> Result<reqwest::RequestBuilder, String>,
         E: Fn(reqwest::Error) -> String,
     {
-        let client = self.client();
+        let route = self.route();
+        let mut may_retry = site_read;
         for _ in 0..max_hops {
             validate(&url)?;
-            let resp = build_req(&client, &url)?
-                .send()
-                .await
-                .map_err(&map_send_err)?;
+            let request = build_req(&route.client, &url)?;
+            let resp = if site_read && site_url(&url) {
+                self.site_read(&route, request.build().map_err(&map_send_err)?, &mut may_retry).await?
+            } else {
+                request.send().await.map_err(&map_send_err)?
+            };
             if matches!(
                 resp.status(),
                 StatusCode::MOVED_PERMANENTLY
@@ -136,10 +186,13 @@ impl Network {
             auth.sk.clone_from(key);
             return Ok(());
         }
-        let response = self.client().get("https://e-hentai.org/home.php")
+        let route = self.route();
+        let request = route.client.get("https://e-hentai.org/home.php")
             .timeout(Duration::from_secs(12))
             .header(header::COOKIE, auth.cookie_header_for(false, false))
-            .send().await.map_err(|_| "无法连接站点读取账号设置，请检查网络。")?;
+            .build().map_err(|_| "无法创建站点设置请求。")?;
+        let mut may_retry = true;
+        let response = self.site_read(&route, request, &mut may_retry).await?;
         let key = response.headers().get_all(header::SET_COOKIE).iter().find_map(|raw| {
             let value = raw.to_str().ok()?.split(';').next()?.trim().strip_prefix("sk=")?;
             (response.status().is_success() && (1..=256).contains(&value.len())
@@ -292,6 +345,7 @@ impl Network {
             .send_with_redirects(
                 url,
                 7,
+                false,
                 |u| {
                     image_url(u)
                         .then_some(())
@@ -531,6 +585,7 @@ impl Network {
             .send_with_redirects(
                 url,
                 6,
+                !is_image,
                 |u| {
                     let allowed = if is_image { image_url(u) } else { site_url(u) };
                     allowed
@@ -632,10 +687,10 @@ async fn receive_progress<T>(
     }
 }
 
-fn build_client_for_proxy(proxy_url: &str) -> Result<Client, String> {
+fn client_builder(proxy_url: &str) -> Result<reqwest::ClientBuilder, String> {
     let mut builder = Client::builder()
         .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(7))
+        .connect_timeout(Duration::from_secs(10))
         .pool_max_idle_per_host(24)
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_nodelay(true)
@@ -650,7 +705,11 @@ fn build_client_for_proxy(proxy_url: &str) -> Result<Client, String> {
         builder = builder.proxy(proxy);
     }
 
-    builder
+    Ok(builder)
+}
+
+fn build_client_for_proxy(proxy_url: &str) -> Result<Client, String> {
+    client_builder(proxy_url)?
         .build()
         .map_err(|e| format!("初始化网络客户端失败：{e}"))
 }

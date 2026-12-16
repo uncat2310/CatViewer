@@ -21,6 +21,38 @@ actor NetworkClient {
     private var configuredProxy: String = ""
     private var session: URLSession
     private var coverSession: URLSession
+    private var monitor: NWPathMonitor?
+    private var previousPath: NWPath?
+    private var observeNetwork = true
+    private var lastRecovery: ContinuousClock.Instant?
+
+    deinit { monitor?.cancel() }
+
+    private func observePathIfNeeded() {
+        guard observeNetwork, monitor == nil else { return }
+        let observer = NWPathMonitor()
+        monitor = observer
+        observer.pathUpdateHandler = { [weak self] path in
+            Task { await self?.networkChanged(path) }
+        }
+        observer.start(queue: DispatchQueue(label: "CatViewer.network.path", qos: .utility))
+    }
+
+    private func networkChanged(_ path: NWPath) {
+        defer { previousPath = path }
+        guard let previousPath, previousPath != path, path.status == .satisfied else { return }
+        refreshTransports()
+    }
+
+    // New requests use the current system route. Let in-flight transfers finish on the old one.
+    private func refreshTransports() {
+        let old = session
+        let oldCover = coverSession
+        session = URLSession(configuration: old.configuration, delegate: redirectDelegate, delegateQueue: nil)
+        coverSession = URLSession(configuration: oldCover.configuration)
+        old.finishTasksAndInvalidate()
+        if oldCover !== old { oldCover.finishTasksAndInvalidate() }
+    }
 
     init(initialProxy: String = "") {
         let parsed = try? Self.parseProxy(initialProxy)
@@ -29,11 +61,12 @@ actor NetworkClient {
         self.coverSession = Self.makeSession(proxy: parsed, delegate: nil, maxPerHost: 12)
     }
 
-    #if DEBUG && os(macOS)
-    init(testSession: URLSession) {
-        self.session = testSession
-        self.coverSession = testSession
-    }
+    #if DEBUG
+        init(testSession: URLSession) {
+            self.observeNetwork = false
+            self.session = testSession
+            self.coverSession = testSession
+        }
     #endif
 
     func applyProxy(_ raw: String) throws {
@@ -42,6 +75,7 @@ actor NetworkClient {
         let oldSession = session
         let oldCover = coverSession
         configuredProxy = raw
+        lastRecovery = nil
         session = Self.makeSession(proxy: parsed, delegate: redirectDelegate, maxPerHost: 12)
         coverSession = Self.makeSession(proxy: parsed, delegate: nil, maxPerHost: 12)
         oldSession.finishTasksAndInvalidate()
@@ -308,6 +342,16 @@ actor NetworkClient {
 
     private enum Purpose { case site, privateGrant, image, cover }
 
+    static func canRetryRead(_ code: URLError.Code, url: URL, isRead: Bool) -> Bool {
+        guard isRead, url.isCatSite else { return false }
+        switch code {
+        case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost, .timedOut:
+            return true
+        default:
+            return false
+        }
+    }
+
     private static func isInvalidPass(_ pass: String) -> Bool {
         pass.isEmpty || pass.caseInsensitiveCompare("mystery") == .orderedSame || pass.caseInsensitiveCompare("expired") == .orderedSame
     }
@@ -334,6 +378,9 @@ actor NetworkClient {
         pageAPIReferer: URL? = nil,
         timeout: TimeInterval = 15
     ) async throws -> (Data, HTTPURLResponse) {
+        observePathIfNeeded()
+        let originalProxy = configuredProxy
+        var mayRetry = postBody == nil && purpose == .site
         var currentURL = start
         var body = postBody
 
@@ -380,7 +427,27 @@ actor NetworkClient {
             }
 
             let transport = purpose == .cover ? coverSession : session
-            let (data, response) = try await transport.data(for: req, delegate: redirectDelegate)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await transport.data(for: req, delegate: redirectDelegate)
+            } catch let error as URLError
+                where Self.canRetryRead(error.code, url: currentURL, isRead: mayRetry)
+            {
+                try Task.checkCancellation()
+                guard configuredProxy == originalProxy else { throw error }
+                mayRetry = false
+                // Share the replacement pool across a burst of concurrent failures.
+                let now = ContinuousClock.now
+                if session === transport, lastRecovery.map({ now - $0 >= .seconds(2) }) ?? true {
+                    lastRecovery = now
+                    refreshTransports()
+                }
+                try await Task.sleep(for: .milliseconds(250))
+                guard configuredProxy == originalProxy else { throw error }
+                req.timeoutInterval = 10
+                (data, response) = try await session.data(for: req, delegate: redirectDelegate)
+            }
             guard let http = response as? HTTPURLResponse else {
                 throw CatError("网络请求失败，请检查连接和代理。", issue: .network)
             }

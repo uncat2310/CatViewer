@@ -3,6 +3,23 @@ import XCTest
 @testable import CatViewer
 
 final class CatViewerCoreTests: XCTestCase {
+    func testNetworkRecoveryPolicy() throws {
+        let site = try XCTUnwrap(URL(string: "https://e-hentai.org/"))
+        let other = try XCTUnwrap(URL(string: "https://example.org/"))
+        for code: URLError.Code in [
+            .timedOut, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+        ] {
+            XCTAssertTrue(NetworkClient.canRetryRead(code, url: site, isRead: true))
+            XCTAssertFalse(NetworkClient.canRetryRead(code, url: site, isRead: false))
+            XCTAssertFalse(NetworkClient.canRetryRead(code, url: other, isRead: true))
+        }
+        for code: URLError.Code in [.cancelled, .notConnectedToInternet, .serverCertificateUntrusted, .badURL] {
+            XCTAssertFalse(NetworkClient.canRetryRead(code, url: site, isRead: true))
+        }
+        XCTAssertTrue(URLError(.cannotFindHost).userMessage.contains("DNS"))
+        XCTAssertTrue(URLError(.timedOut).userMessage.contains("超时"))
+    }
+
     func testHistoryProfileStorage() throws {
         let account = "test-" + UUID().uuidString
         defer { try? HistoryProfile.save(nil, account: account) }

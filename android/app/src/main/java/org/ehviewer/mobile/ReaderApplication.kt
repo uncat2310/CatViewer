@@ -139,6 +139,7 @@ class ReaderApplication : Application(), ImageLoaderFactory {
             }
         }
         appScope.launch(Dispatchers.IO) {
+            network.observeDefaultNetwork(this@ReaderApplication)
             network.prewarm(initialSite)
         }
     }

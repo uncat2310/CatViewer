@@ -313,6 +313,7 @@ pub async fn download_and_install(
         .send_with_redirects(
             current_url,
             7,
+            false,
             |u| {
                 is_allowed_update_url(u)
                     .then_some(())

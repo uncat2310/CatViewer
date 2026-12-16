@@ -5,16 +5,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>CatViewer for macOS</title>
     <sparkle:bundleIdentifier>org.ehviewer.macos</sparkle:bundleIdentifier>
     <item>
-      <title>CatViewer 3.1.13</title>
-      <sparkle:version>30115</sparkle:version>
-      <sparkle:shortVersionString>3.1.13</sparkle:shortVersionString>
+      <title>CatViewer 3.1.14</title>
+      <sparkle:version>30116</sparkle:version>
+      <sparkle:shortVersionString>3.1.14</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown">- 修复快速切回 Mac 时，偶尔看不到其他设备最新阅读进度的问题。
-- 如果切回时同步还在进行，完成后会自动再检查一次。连续切换时会合并重复请求。</description>
-      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.13/CatViewer-macOS-Universal.dmg" length="7084032" type="application/octet-stream" sparkle:edSignature="Z2mz9PJO1+q9AgP5IuN9+Fq5FQ0oKPPwlCef3z1Wl+xcqyZ3MdUFoYQL3OLrlsZ3JvQIaGOeCdSialwyp1yXCw=="></enclosure>
+      <description sparkle:format="markdown">- 优化安卓表站连接，首次加载失败时自动尝试其他地址和兼容连接方式。
+- 改善切换网络或 VPN 后的加载，区分域名解析、连接和响应超时。</description>
+      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.14/CatViewer-macOS-Universal.dmg" length="7103488" type="application/octet-stream" sparkle:edSignature="tULKd3pHv5wPjm9qHCyuS2amQvvTmmrAB1N3p+Jxz858xbwdQz8O3KNfIUstqTbBeCP61XZDzrr7qV3EhgdHDw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: tsf6TzCI5EGWwwBXNelE3gcU7rL9HjKINcIWjVeYUP6oY89AhBKpa5X9t8q8+/p+e1p6GJnRfb7XFQwx4u8yBA==
-length: 1328
+edSignature: ZmA/zYy74KJcBhzc88zDWSrLuMeoZw9+MNmrP+7MeIEyi2RFqJs/aod1keeeUIS4V+CIL2EJlcWWyLgM+4jQCg==
+length: 1313
 -->

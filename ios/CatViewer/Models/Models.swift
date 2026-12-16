@@ -833,10 +833,20 @@ extension Error {
 
     var userMessage: String {
         if let cat = self as? CatError { return cat.message }
-        if (self as NSError).code == NSURLErrorCancelled { return "请求已取消。" }
-        if (self as NSError).code == NSURLErrorTimedOut { return "连接超时，请重试或检查代理。" }
-        if (self as NSError).code == NSURLErrorCannotFindHost || (self as NSError).code == NSURLErrorDNSLookupFailed {
-            return "无法解析站点，请检查网络或代理。"
+        if isCancellationError { return "请求已取消。" }
+        let error = self as NSError
+        if error.domain == NSURLErrorDomain {
+            switch URLError.Code(rawValue: error.code) {
+            case .cannotFindHost, .dnsLookupFailed: return "域名解析失败，请检查 DNS 或代理设置。"
+            case .cannotConnectToHost: return "无法建立连接，请检查代理地址和端口或更换网络。"
+            case .networkConnectionLost: return "网络连接中断，请检查网络或 VPN 后重试。"
+            case .notConnectedToInternet: return "当前网络不可用，请联网后重试。"
+            case .timedOut: return "请求超时，请检查代理分流或更换节点。"
+            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
+                return "安全连接失败，请检查系统时间和代理证书。"
+            default: break
+            }
         }
         return "操作未完成，请检查网络或代理后重试。"
     }

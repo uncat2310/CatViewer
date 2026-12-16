@@ -1,6 +1,11 @@
 package org.ehviewer.mobile
 
-import android.os.SystemClock
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.DnsResolver
+import android.os.Build
+import android.os.CancellationSignal
+import androidx.annotation.RequiresApi
 import android.webkit.CookieManager
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -8,6 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -15,6 +23,8 @@ import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.Dispatcher
 import okhttp3.Dns
+import okhttp3.EventListener
+import okhttp3.Protocol
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -32,7 +42,10 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
 import java.net.UnknownHostException
-import java.util.concurrent.ConcurrentHashMap
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import javax.net.ssl.SSLException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
@@ -55,6 +68,113 @@ internal fun isPublicIpLiteral(host: String): Boolean {
     return (numeric4 || numeric6) && runCatching { isPublicAddress(InetAddress.getByName(host)) }.getOrDefault(false)
 }
 
+// Android already caches DNS by network. A second hostname-only cache outlives VPN changes.
+internal fun publicAnswers(hostname: String, addresses: List<InetAddress>): List<InetAddress> =
+    addresses.filter(::isPublicAddress).distinct().ifEmpty { throw UnknownHostException(hostname) }
+
+private val siteDns = object : Dns {
+    override fun lookup(hostname: String) = publicAnswers(hostname, Dns.SYSTEM.lookup(hostname))
+}
+
+@RequiresApi(29)
+private fun freshAnswers(hostname: String): List<InetAddress> {
+    // OkHttp's synchronous DNS hook runs on a worker. Respect the current network and Private DNS.
+    val signal = CancellationSignal()
+    val ready = CountDownLatch(1)
+    var answers = emptyList<InetAddress>()
+    try {
+        DnsResolver.getInstance().query(
+            null, hostname, DnsResolver.FLAG_NO_CACHE_LOOKUP,
+            { it.run() }, signal, object : DnsResolver.Callback<List<InetAddress>> {
+                override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
+                    if (rcode == 0) answers = answer
+                    ready.countDown()
+                }
+                override fun onError(error: DnsResolver.DnsException) = ready.countDown()
+            }
+        )
+        if (ready.await(2, TimeUnit.SECONDS) && answers.isNotEmpty()) return publicAnswers(hostname, answers)
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw java.io.InterruptedIOException("DNS interrupted")
+    } catch (_: RuntimeException) {
+        // Vendor resolver not available. Fall back to the normal network-aware resolver.
+    } finally {
+        signal.cancel()
+    }
+    return siteDns.lookup(hostname)
+}
+
+// Per-call phase only. Do not include URLs, addresses or cookies in user-facing errors.
+internal class SiteTrace : EventListener() {
+    enum class Phase { START, DNS, CONNECT, TLS, RESPONSE }
+    @Volatile var phase = Phase.START
+    @Volatile var viaProxy = false
+    @Volatile var lastAddress: InetAddress? = null
+
+    override fun dnsStart(call: Call, domainName: String) { phase = Phase.DNS }
+    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+        phase = Phase.CONNECT
+        viaProxy = proxy.type() != Proxy.Type.DIRECT
+        lastAddress = if (viaProxy) null else inetSocketAddress.address
+    }
+    override fun secureConnectStart(call: Call) { phase = Phase.TLS }
+    override fun requestHeadersStart(call: Call) { phase = Phase.RESPONSE }
+}
+
+internal fun retryOrder(answers: List<InetAddress>, failed: InetAddress?): List<InetAddress> =
+    answers.sortedBy { when {
+        it == failed -> 2
+        it is java.net.Inet4Address -> 0
+        else -> 1
+    } }
+
+internal fun recoveryClient(base: OkHttpClient, failed: InetAddress? = null): OkHttpClient {
+    val builder = base.newBuilder()
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .callTimeout(12, TimeUnit.SECONDS)
+    if (base.proxy == null) {
+        builder.dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                if (Site.entries.none { it.host == hostname }) return base.dns.lookup(hostname)
+                val answers = if (Build.VERSION.SDK_INT >= 29) freshAnswers(hostname) else base.dns.lookup(hostname)
+                return retryOrder(answers, failed)
+            }
+        })
+    }
+    return builder.build()
+}
+
+internal suspend fun <T> recoverRead(request: Request, allowed: Boolean, execute: suspend (Boolean) -> T): T {
+    try {
+        return execute(false)
+    } catch (error: IOException) {
+        currentCoroutineContext().ensureActive()
+        if (!allowed || request.method != "GET" || !request.url.isSite() ||
+            (error !is UnknownHostException && error !is SocketException && error !is SocketTimeoutException &&
+                error !is java.io.EOFException && !(error is java.io.InterruptedIOException && error.message == "timeout"))
+        ) throw error
+    }
+    delay(250)
+    return execute(true)
+}
+
+internal fun networkFailure(error: IOException, proxy: Boolean, phase: SiteTrace.Phase = SiteTrace.Phase.START): IOException = when (error) {
+    is ReaderFailure -> error
+    is UnknownHostException -> ReaderFailure(if (proxy) "无法解析代理地址，请检查代理设置。" else "域名解析失败，请检查 DNS 或代理设置。")
+    is SSLException -> ReaderFailure("安全连接失败，请检查系统时间和代理证书。")
+    is java.io.InterruptedIOException -> ReaderFailure(when (phase) {
+        SiteTrace.Phase.DNS -> "域名解析超时，请检查 DNS 或代理设置。"
+        SiteTrace.Phase.CONNECT -> if (proxy) "连接代理超时，请检查地址和端口。" else "连接站点超时，请确认代理的分应用设置已包含 CatViewer。"
+        SiteTrace.Phase.TLS -> "安全握手超时，请检查代理分流或更换节点。"
+        SiteTrace.Phase.RESPONSE -> "站点响应超时，请稍后重试或更换节点。"
+        SiteTrace.Phase.START -> "请求超时，请检查网络和代理。"
+    })
+    is SocketException -> ReaderFailure(if (proxy) "代理连接失败，请检查地址和端口。" else "网络连接失败，请检查网络或 VPN。")
+    else -> ReaderFailure("网络请求失败，请检查连接和代理。")
+}
+
 internal fun clearWebCookies(scope: CoroutineScope) {
     CookieManager.getInstance().removeAllCookies(null)
     scope.launch(Dispatchers.IO) { runCatching { CookieManager.getInstance().flush() } }
@@ -68,34 +188,30 @@ internal fun thumbnailOrigin(url: HttpUrl): String? = when {
 }
 
 class Network(private val preferences: PreferencesStore, private val sessions: SessionStore) {
-    private val dnsCache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
-    private val dnsLocks = ConcurrentHashMap<String, Any>()
     private val pool = ConnectionPool(28, 5, TimeUnit.MINUTES)
     private val core = OkHttpClient.Builder()
         .connectionPool(pool)
         .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
         .followRedirects(false).followSslRedirects(false)
-        .dns(object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val now = SystemClock.elapsedRealtime()
-                dnsCache[hostname]?.let { if (it.first > now) return it.second }
-                val lock = dnsLocks.computeIfAbsent(hostname) { Any() }
-                synchronized(lock) {
-                    val afterLockNow = SystemClock.elapsedRealtime()
-                    dnsCache[hostname]?.let { if (it.first > afterLockNow) return it.second }
-                    val resolved = Dns.SYSTEM.lookup(hostname).filter(::isPublicAddress)
-                        .ifEmpty { throw UnknownHostException(hostname) }
-                    dnsCache[hostname] = (afterLockNow + 300_000L) to resolved
-                    return resolved
-                }
-            }
-        })
-        .connectTimeout(8, TimeUnit.SECONDS)
+        .eventListenerFactory { call -> call.request().tag(SiteTrace::class.java) ?: EventListener.NONE }
+        .dns(siteDns)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
     @Volatile private var configured: Pair<String, OkHttpClient> = "" to core
     @Volatile private var quickClientCache: Pair<OkHttpClient, OkHttpClient>? = null
+
+    // Registered once for the application lifetime. Active downloads keep their streams.
+    fun observeDefaultNetwork(context: Context) {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) = pool.evictAll()
+            override fun onLost(network: android.net.Network) = pool.evictAll()
+        }
+        // Some vendor builds restrict network callbacks. Requests must still work.
+        runCatching { manager.registerDefaultNetworkCallback(callback) }
+    }
 
     suspend fun prewarm(site: Site) {
         val active = client()
@@ -111,7 +227,7 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
     fun client(): OkHttpClient {
         val input = preferences.state.value.proxy
         if (configured.first == input) return configured.second
-        dnsCache.clear()
+        pool.evictAll()
         configured = input to (proxy(input)?.let { core.newBuilder().proxy(it).dns(Dns.SYSTEM).build() } ?: core)
         return configured.second
     }
@@ -230,10 +346,13 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
             quickTimeout -> quickClient(baseClient)
             else -> baseClient
         }
+        var recoverable = !allowImages && form == null && !quickTimeout && callTimeoutMs == 0L
         repeat(6) {
             val apiRequest = pageApiReferer != null && url == start && url.encodedPath == "/api.php" && post != null
             if (!apiRequest && !url.isSite() && (!allowImages || !isMediaUrl(url))) throw ReaderFailure("站点返回了无法使用的链接。")
+            val trace = if (recoverable) SiteTrace() else null
             val request = Request.Builder().url(url)
+                .tag(SiteTrace::class.java, trace)
                 .header("User-Agent", browserAgent)
                 .apply {
                     thumbnailOrigin(url)?.let { header("Referer", it) }
@@ -251,27 +370,42 @@ class Network(private val preferences: PreferencesStore, private val sessions: S
                         post(requireNotNull(post))
                     }
                 }.build()
-            val call = effectiveClient.newCall(request)
-            if (callTimeoutMs > 0) call.timeout().timeout(callTimeoutMs, TimeUnit.MILLISECONDS)
-            val outcome = call.consume { reply ->
-                if (reply.isRedirect) {
-                    if (apiRequest) throw ReaderFailure("站点暂时无法按页加载。")
-                    val location = reply.header("Location")?.let(reply.request.url::resolve)
-                        ?: throw ReaderFailure("站点返回了无效的重定向。")
-                    Navigation<T>(redirect = location)
-                } else {
-                    if (!reply.isSuccessful) throw ReaderFailure(when (reply.code) {
-                        401, 403 -> "站点拒绝访问。请检查会话和网络。"
-                        404 -> if (galleryAddress(reply.request.url.toString()) != null) {
-                            val site = if (reply.request.url.host == Site.Private.host) Site.Private else Site.Public
-                            "${site.label}未找到该画廊（404）。链接可能已失效，或当前账号无法查看。"
-                        } else "站点找不到此内容。"
-                        429 -> "请求过于频繁，请稍后重试。"
-                        509 -> "图片配额已用完，请等待恢复。"
-                        else -> "站点返回 HTTP ${reply.code}。"
-                    })
-                    Navigation(value = consume(reply))
+            suspend fun execute(client: OkHttpClient): Navigation<T> {
+                val call = client.newCall(request)
+                if (callTimeoutMs > 0) call.timeout().timeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+                else if (recoverable) call.timeout().timeout(18, TimeUnit.SECONDS)
+                return call.consume { reply ->
+                    if (reply.isRedirect) {
+                        if (apiRequest) throw ReaderFailure("站点暂时无法按页加载。")
+                        val location = reply.header("Location")?.let(reply.request.url::resolve)
+                            ?: throw ReaderFailure("站点返回了无效的重定向。")
+                        Navigation<T>(redirect = location)
+                    } else {
+                        if (!reply.isSuccessful) throw ReaderFailure(when (reply.code) {
+                            401, 403 -> "站点拒绝访问。请检查会话和网络。"
+                            407 -> "代理要求身份验证，请检查代理设置。"
+                            404 -> if (galleryAddress(reply.request.url.toString()) != null) {
+                                val site = if (reply.request.url.host == Site.Private.host) Site.Private else Site.Public
+                                "${site.label}未找到该画廊（404）。链接可能已失效，或当前账号无法查看。"
+                            } else "站点找不到此内容。"
+                            429 -> "请求过于频繁，请稍后重试。"
+                            509 -> "图片配额已用完，请等待恢复。"
+                            else -> "站点返回 HTTP ${reply.code}。"
+                        })
+                        Navigation(value = consume(reply))
+                    }
                 }
+            }
+            val outcome = try {
+                recoverRead(request, recoverable) { retry ->
+                    if (!retry) execute(effectiveClient) else {
+                        recoverable = false
+                        if (client() !== baseClient) throw ReaderFailure("代理设置已更改，请刷新页面。")
+                        execute(recoveryClient(effectiveClient, trace?.lastAddress))
+                    }
+                }
+            } catch (error: IOException) {
+                throw networkFailure(error, effectiveClient.proxy != null || trace?.viaProxy == true, trace?.phase ?: SiteTrace.Phase.START)
             }
             if (outcome.redirect == null) return requireNotNull(outcome.value)
             url = outcome.redirect
@@ -307,12 +441,7 @@ private suspend fun <T> Call.consume(transform: (Response) -> T): T =
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (!target.isActive) return
-                val reason = when (e) {
-                    is UnknownHostException -> "无法解析站点，请检查网络或代理。"
-                    is java.net.SocketTimeoutException -> "连接超时，请重试或检查代理。"
-                    else -> "网络请求失败，请检查连接和代理。"
-                }
-                target.resumeWithException(ReaderFailure(reason))
+                target.resumeWithException(e)
             }
             override fun onResponse(call: Call, response: Response) {
                 response.use {

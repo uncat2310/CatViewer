@@ -653,6 +653,12 @@ final class AccountTests: XCTestCase {
             var fields: [String: String] = [:]
             var body = ""
             switch (url.host, url.path) {
+            case ("e-hentai.org", "/network-test") where header.isEmpty:
+                if request.timeoutInterval > 10 {
+                    client?.urlProtocol(self, didFailWithError: URLError(.dnsLookupFailed))
+                    return
+                }
+                body = "recovered"
             case ("e-hentai.org", "/home.php") where authenticated:
                 fields["Set-Cookie"] = "sk=profileKey; Domain=.e-hentai.org; Path=/; Secure"
             case ("e-hentai.org", "/s/key/1-1"):
@@ -734,6 +740,19 @@ final class AccountTests: XCTestCase {
     }
 
     extension AccountTests {
+        func testGuestNetworkRecoveryNeverReplaysForms() async throws {
+            let url = try XCTUnwrap(URL(string: "https://e-hentai.org/network-test"))
+            let client = NetworkClient(testSession: AccountFixture.transport())
+            let result = try await client.fetchHTML(url, session: Session())
+            XCTAssertEqual(result, "recovered")
+            do {
+                _ = try await client.fetchHTML(url, form: [("test", "local")], session: Session())
+                XCTFail("A form must not enter the GET recovery path")
+            } catch {
+                XCTAssertEqual((error as? URLError)?.code, .dnsLookupFailed)
+            }
+        }
+
         func testReadingUsesAccountSettingsOnFirstPageAndShowPage() async throws {
             let transport = AccountFixture.transport()
             defer { transport.invalidateAndCancel() }
