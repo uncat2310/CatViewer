@@ -34,7 +34,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.15';
+const APP_VERSION = '3.1.16';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',

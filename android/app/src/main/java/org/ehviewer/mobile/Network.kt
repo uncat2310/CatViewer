@@ -18,6 +18,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -36,6 +37,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.InetAddress
@@ -59,7 +61,7 @@ private val browserAgent by lazy { chromeAgent(runCatching { WebView.getCurrentW
 private const val HTML_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
 private val PRIVATE_ORIGIN_URL = "https://exhentai.org/".toHttpUrl()
 private val PUBLIC_API_URL = "https://api.e-hentai.org/api.php".toHttpUrl()
-private val PRIVATE_API_URL = "https://exhentai.org/api.php".toHttpUrl()
+private val PRIVATE_API_URL = "https://s.exhentai.org/api.php".toHttpUrl()
 private val JSON_MEDIA_TYPE = "application/json".toMediaType()
 
 internal fun isPublicAddress(ip: InetAddress): Boolean =
@@ -206,6 +208,54 @@ internal fun thumbnailOrigin(url: HttpUrl): String? = when {
     else -> null
 }
 
+internal fun siteApi(page: HttpUrl): HttpUrl {
+    if (!page.isSite()) throw ReaderFailure("站点链接无效。")
+    return if (page.host == Site.Private.host) PRIVATE_API_URL else PUBLIC_API_URL
+}
+
+internal fun checkSiteResponse(reply: Response) {
+    if (reply.header("cf-mitigated").equals("challenge", true)) {
+        throw ReaderFailure("站点需要人机验证，请在网页登录后重试。")
+    }
+    if (!reply.isRedirect) return
+    val to = reply.header("Location")?.let(reply.request.url::resolve) ?: return
+    if ((to.isSite() && to.encodedPath == "/bounce_login.php") ||
+        (to.host == "forums.e-hentai.org" && to.queryParameter("act").equals("Login", true))
+    ) throw ReaderFailure("请登录后再试。")
+}
+
+// Imported forum cookies may lack the optional preference cookie. A failed settings
+// lookup must not block every gallery request or send parallel readers back to home.php.
+internal class ProfileResolver(private val clock: () -> Long = android.os.SystemClock::elapsedRealtime) {
+    private val lock = Mutex()
+    private var scope = ""
+    private var settings = ""
+    private var retryAt = 0L
+
+    suspend fun resolve(auth: Session, active: () -> Session, lookup: suspend () -> String?): Session {
+        if (!auth.connected || auth.accessKey.isNotEmpty()) return auth
+        return lock.withLock {
+            if (scope == auth.cacheKey) {
+                if (settings.isNotEmpty()) return@withLock auth.copy(accessKey = settings)
+                if (clock() < retryAt) return@withLock auth
+            }
+            val key = try {
+                withTimeoutOrNull(3000) { lookup() }
+            } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (shouldAbortFailover(error) || "拒绝访问" in error.message.orEmpty()) throw error
+                null
+            }
+            if (active() == auth) {
+                scope = auth.cacheKey
+                settings = key.orEmpty()
+                retryAt = clock() + 60_000L
+            }
+            if (key == null) auth else auth.copy(accessKey = key)
+        }
+    }
+}
+
 class Network(context: Context, private val preferences: PreferencesStore, private val sessions: SessionStore) {
     private val transport = SiteTransport(
         context, { preferences.state.value.proxy.isNotBlank() }, ::withCoverHeaders
@@ -303,44 +353,53 @@ class Network(context: Context, private val preferences: PreferencesStore, priva
         return covers
     }
 
-    private val profileLock = Mutex()
-    private var profile: Pair<String, String>? = null
-
-    // Forum cookies can authenticate favorites while leaving gallery preferences inactive.
-    // Keep only one account-scoped settings cookie in memory. Never write it back over a new login.
-    private suspend fun withProfile(auth: Session): Session {
-        if (!auth.connected || auth.accessKey.isNotEmpty()) return auth
-        return profileLock.withLock {
-            profile?.takeIf { it.first == auth.cacheKey }?.let { return@withLock auth.copy(accessKey = it.second) }
+    private val profiles = ProfileResolver()
+    private suspend fun withProfile(auth: Session): Session =
+        profiles.resolve(auth, { sessions.value }) {
             val home = "https://e-hentai.org/home.php".toHttpUrl()
-            val key = response(home, auth, allowImages = false) { reply ->
+            response(home, auth, allowImages = false) { reply ->
                 Cookie.parseAll(reply.request.url, reply.headers).firstOrNull {
                     reply.request.url == home && it.name == "sk" && it.domain == home.host &&
                         it.expiresAt > System.currentTimeMillis() && validProfileKey(it.value)
                 }?.value
-            } ?: throw ReaderFailure("未能载入账号设置，请检查网络或重新登录。")
-            if (sessions.value == auth) profile = auth.cacheKey to key
-            auth.copy(accessKey = key)
+            }
         }
-    }
 
-    suspend fun html(url: HttpUrl, form: FormBody? = null, session: Session = sessions.value): String {
+    suspend fun html(
+        url: HttpUrl, form: FormBody? = null, session: Session = sessions.value, referer: HttpUrl? = null
+    ): String {
         val path = url.encodedPath
         val personalized = form == null && url.isSite() &&
             (path == "/" || path == "/watched" || path == "/popular" || path == "/toplist.php" ||
                 path.startsWith("/g/") || path.startsWith("/s/"))
         val auth = if (personalized) withProfile(session) else session
-        return response(url, auth, form, allowImages = false) { it.body?.string().orEmpty() }
+        return response(url, auth, form, allowImages = false, referer = referer) { it.body?.string().orEmpty() }
     }
 
-    suspend fun showPage(pageUrl: HttpUrl, gallery: Gallery, number: Int, key: String, session: Session): ImagePage {
-        val endpoint = if (pageUrl.host == Site.Private.host) PRIVATE_API_URL else PUBLIC_API_URL
+    suspend fun galleryMetadata(list: HttpUrl, items: List<Gallery>, session: Session): Map<String, Gallery> {
+        val pairs = JSONArray()
+        for (item in items.take(25)) {
+            val addr = galleryAddress(item.url)?.takeIf { it.host == list.host } ?: continue
+            pairs.put(JSONArray().put(addr.pathSegments[1].toLong()).put(addr.pathSegments[2]))
+        }
+        if (pairs.length() == 0) return emptyMap()
+        val payload = JSONObject().put("method", "gdata").put("gidlist", pairs).put("namespace", 1)
+        return response(siteApi(list), session, payload.toString().toRequestBody(JSON_MEDIA_TYPE),
+            allowImages = false, pageApiReferer = list, callTimeoutMs = 6000) { reply ->
+            mergeMetadata(list, items, JSONObject(requireNotNull(reply.body).string()))
+        }
+    }
+
+    suspend fun showPage(
+        pageUrl: HttpUrl, gallery: Gallery, number: Int, key: String, session: Session, previous: HttpUrl?
+    ): ImagePage {
+        val endpoint = siteApi(pageUrl)
         val imageKey = pageUrl.pathSegments.getOrNull(1) ?: throw ReaderFailure("页图链接无效。")
         val data = JSONObject().put("method", "showpage").put("gid", gallery.id.toLong())
             .put("page", number).put("imgkey", imageKey).put("showkey", key)
         val payload = data.toString().toRequestBody(JSON_MEDIA_TYPE)
         return response(endpoint, withProfile(session), payload, allowImages = false, pageApiReferer = pageUrl,
-            callTimeoutMs = 5000) { reply ->
+            callTimeoutMs = 5000, referer = previous) { reply ->
             HtmlParser.showPage(pageUrl, JSONObject(reply.body?.string().orEmpty()))
         }
     }
@@ -369,6 +428,7 @@ class Network(context: Context, private val preferences: PreferencesStore, priva
         form: RequestBody? = null,
         allowImages: Boolean = true,
         pageApiReferer: HttpUrl? = null,
+        referer: HttpUrl? = null,
         quickTimeout: Boolean = false,
         imageRead: Boolean = false,
         callTimeoutMs: Long = 0,
@@ -384,13 +444,14 @@ class Network(context: Context, private val preferences: PreferencesStore, priva
         }
         var recoverable = !allowImages && form == null && !quickTimeout && callTimeoutMs == 0L
         repeat(6) {
-            val apiRequest = pageApiReferer != null && url == start && url.encodedPath == "/api.php" && post != null
+            val apiRequest = pageApiReferer != null && url == siteApi(pageApiReferer) && post != null
+            if (pageApiReferer != null && !apiRequest) throw ReaderFailure("站点接口无效。")
             if (!apiRequest && !url.isSite() && (!allowImages || !isMediaUrl(url))) throw ReaderFailure("站点返回了无法使用的链接。")
             val trace = if (recoverable) SiteTrace() else null
             val request = Request.Builder().url(url)
                 .tag(SiteTrace::class.java, trace)
                 .tag(ReadKind::class.java, when {
-                    apiRequest -> ReadKind.SHOW_PAGE
+                    apiRequest -> ReadKind.SITE_API
                     recoverable -> ReadKind.SITE
                     imageRead && form == null -> ReadKind.IMAGE
                     else -> null
@@ -403,11 +464,13 @@ class Network(context: Context, private val preferences: PreferencesStore, priva
                         header("Referer", "https://${url.host}/")
                     }
                     thumbnailOrigin(url)?.let { header("Referer", it) }
-                    val referer = pageApiReferer?.takeIf { apiRequest }
-                    session.header(referer ?: url)?.let { header("Cookie", it) }
-                    if (referer != null) {
-                        header("Origin", "https://${referer.host}")
-                        header("Referer", referer.toString())
+                    val page = pageApiReferer ?: url
+                    session.header(page)?.let { header("Cookie", it) }
+                    if (apiRequest) {
+                        header("Origin", "https://${page.host}")
+                        header("Referer", (sameSiteReferer(page, referer) ?: page.newBuilder().query(null).fragment(null).build()).toString())
+                    } else if (url == start) {
+                        sameSiteReferer(url, referer)?.let { header("Referer", it.toString()) }
                     }
                     if (post != null && url.host == start.host) {
                         if (post is FormBody) {
@@ -424,6 +487,7 @@ class Network(context: Context, private val preferences: PreferencesStore, priva
                 if (callTimeoutMs > 0) call.timeout().timeout(callTimeoutMs, TimeUnit.MILLISECONDS)
                 else if (recoverable) call.timeout().timeout(18, TimeUnit.SECONDS)
                 return call.consume { reply ->
+                    checkSiteResponse(reply)
                     if (reply.isRedirect) {
                         if (apiRequest) throw ReaderFailure("站点暂时无法按页加载。")
                         val location = reply.header("Location")?.let(reply.request.url::resolve)

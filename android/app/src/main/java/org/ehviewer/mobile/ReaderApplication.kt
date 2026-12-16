@@ -70,7 +70,9 @@ internal fun isRetryableDownloadError(error: Throwable): Boolean {
     if (error is CancellationException) return false
     val msg = error.message.orEmpty()
     if (error is ReaderFailure) {
-        if ("配额" in msg || "登录" in msg || "找不到" in msg || "页数" in msg || "原图链接" in msg || "拒绝访问" in msg) {
+        if (("频繁" !in msg && shouldAbortFailover(error)) || "找不到" in msg ||
+            "页数" in msg || "拒绝访问" in msg
+        ) {
             return false
         }
         return "超时" in msg || "网络" in msg || "无法解析" in msg || "频繁" in msg || "HTTP 5" in msg

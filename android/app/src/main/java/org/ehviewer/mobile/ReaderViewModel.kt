@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
@@ -222,6 +224,10 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
     val login = _login.asStateFlow()
 
     private var browseJob: Job? = null
+    private var browseMetadata: Job? = null
+    private var cloudMetadata: Job? = null
+    private val metadataGate = Mutex()
+    private var nextMetadataAt = 0L
     private var cloudJob: Job? = null
     private var browseAppendJob: Job? = null
     private var cloudAppendJob: Job? = null
@@ -407,6 +413,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         if (cloud) {
             if (includeMain) {
                 cloudJob?.cancel()
+                cloudMetadata?.cancel()
                 cloudAppendJob?.cancel()
                 cloudAppendJob = null
             }
@@ -415,6 +422,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         } else {
             if (includeMain) {
                 browseJob?.cancel()
+                browseMetadata?.cancel()
                 browseAppendJob?.cancel()
                 browseAppendJob = null
             }
@@ -573,7 +581,7 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
                         return@fold
                     }
                     val (merged, newItems) = mergeAppendedCatalog(latest, nextCat)
-                    commitCatalog(state, merged)
+                    commitCatalog(state, merged, newItems)
                     prewarmCovers(newItems)
                     scheduleNextCatalogPrefetch(cloud, nextCat.next)
                 },
@@ -731,11 +739,48 @@ class ReaderViewModel(application: Application, private val saved: SavedStateHan
         }
     }
 
-    private fun commitCatalog(state: MutableStateFlow<BrowseState>, value: BrowseState) {
+    private fun commitCatalog(
+        state: MutableStateFlow<BrowseState>, value: BrowseState,
+        added: List<Gallery> = value.result.value?.galleries.orEmpty()
+    ) {
         catalogMap.remove(value.request)
         catalogMap[value.request] = System.currentTimeMillis() to value
         if (catalogMap.size > 18) catalogMap.remove(catalogMap.keys.first())
         state.value = value
+        val catalog = value.result.value ?: return
+        if (state === _cloud) cloudMetadata?.cancel() else browseMetadata?.cancel()
+        val missing = added.filter(Gallery::needsMetadata)
+        if (missing.isEmpty() || value.result.busy) return
+        val account = app.sessions.value
+        val job = viewModelScope.launch {
+            delay(350)
+            var expected = catalog
+            for (batch in missing.chunked(25)) {
+                val changes = metadataGate.withLock {
+                    val wait = nextMetadataAt - android.os.SystemClock.elapsedRealtime()
+                    if (wait > 1500) return@launch
+                    if (wait > 0) delay(wait)
+                    if (state.value.result.value !== expected || app.sessions.value != account) return@launch
+                    val result = readerResult {
+                        withContext(Dispatchers.IO) { app.network.galleryMetadata(catalog.url, batch, account) }
+                    }
+                    nextMetadataAt = android.os.SystemClock.elapsedRealtime() + if (result.isSuccess) 1000L else 60_000L
+                    result.getOrNull() ?: return@launch
+                }
+                val current = state.value
+                if (current.result.value !== expected || app.sessions.value != account) return@launch
+                if (changes.isEmpty()) continue
+                val updated = expected.copy(galleries = expected.galleries.map { changes[it.url] ?: it })
+                state.value = current.copy(result = current.result.copy(value = updated))
+                catalogMap[value.request]?.let { (time, cached) ->
+                    if (cached.result.value === expected) {
+                        catalogMap[value.request] = time to cached.copy(result = cached.result.copy(value = updated))
+                    }
+                }
+                expected = updated
+            }
+        }
+        if (state === _cloud) cloudMetadata = job else browseMetadata = job
     }
 
     fun showDetail(gallery: Gallery, openArchive: Boolean = false) {

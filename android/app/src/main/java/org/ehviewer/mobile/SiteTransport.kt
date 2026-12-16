@@ -36,7 +36,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-internal enum class ReadKind { SITE, SHOW_PAGE, COVER, IMAGE }
+internal enum class ReadKind { SITE, SITE_API, COVER, IMAGE }
 
 internal fun supportsSystemEngine(extension: Int, build: String): Boolean =
     extension >= 7 && build.substringBefore('.') !in setOf("V816", "OS2")
@@ -47,8 +47,8 @@ internal fun canUseSystemEngine(request: Request, proxy: Proxy?, systemProxy: Bo
     val url = request.url
     return when (request.tag(ReadKind::class.java)) {
         ReadKind.SITE -> request.method == "GET" && url.isSite()
-        ReadKind.SHOW_PAGE -> request.method == "POST" && request.body?.contentType()?.subtype == "json" &&
-            url.toString() in setOf("https://api.e-hentai.org/api.php", "https://exhentai.org/api.php")
+        ReadKind.SITE_API -> request.method == "POST" && request.body?.contentType()?.subtype == "json" &&
+            url.toString() in setOf("https://api.e-hentai.org/api.php", "https://s.exhentai.org/api.php")
         ReadKind.COVER, ReadKind.IMAGE -> request.method == "GET" && url.isHttps &&
             url.username.isEmpty() && url.password.isEmpty() &&
             (url.isSite() || thumbnailOrigin(url) != null || url.host.endsWith(".hath.network"))
@@ -145,6 +145,13 @@ internal class SiteTransport(
 private class AndroidSiteEngine(context: Context) : SiteEngine {
     private val executor = Executors.newSingleThreadExecutor()
     private val engine = HttpEngine.Builder(context.applicationContext)
+        .apply {
+            val hints = context.cacheDir.resolve("http_hints")
+            if (hints.isDirectory || hints.mkdirs()) {
+                setStoragePath(hints.absolutePath)
+                setEnableHttpCache(HttpEngine.Builder.HTTP_CACHE_DISK_NO_HTTP, 4096L)
+            }
+        }
         .setEnableBrotli(true)
         .setEnableHttp2(true)
         .setEnableQuic(true)
@@ -190,6 +197,7 @@ private class EngineStream(private val cancelled: () -> Boolean) : UrlRequest.Ca
     private lateinit var call: UrlRequest
     private val chunk by lazy { ByteBuffer.allocateDirect(32 * 1024).apply { limit(0) } }
     private var finished = false
+    private var readSeconds = 15
     private val timeout = Timeout().timeout(15, TimeUnit.SECONDS)
 
     fun start(call: UrlRequest, request: Request): Response {
@@ -197,8 +205,13 @@ private class EngineStream(private val cancelled: () -> Boolean) : UrlRequest.Ca
         try {
             call.start()
             val kind = request.tag(ReadKind::class.java)
+            readSeconds = when (kind) {
+                ReadKind.SITE_API -> 4
+                ReadKind.IMAGE -> 10
+                else -> 15
+            }
             val wait = when (kind) {
-                ReadKind.SHOW_PAGE -> 2
+                ReadKind.SITE_API -> 2
                 ReadKind.IMAGE -> 3
                 else -> 7
             }
@@ -245,7 +258,7 @@ private class EngineStream(private val cancelled: () -> Boolean) : UrlRequest.Ca
         if (!chunk.hasRemaining()) {
             chunk.clear()
             call.read(chunk)
-            if (awaitEvent(15) === Unit) {
+            if (awaitEvent(readSeconds) === Unit) {
                 finished = true
                 return -1
             }

@@ -67,6 +67,8 @@ class GalleryRepository(
     private val catalogMemory = LruCache<String, TimedCatalog>(24)
     private val inflightCatalogs = ConcurrentHashMap<String, CompletableDeferred<Catalog>>()
     private val details = LruCache<String, TimedDetail>(36)
+    private val indexes = LruCache<String, TimedIndex>(48)
+    private val inflightIndexes = ConcurrentHashMap<String, CompletableDeferred<Map<Int, Preview>>>()
     private val routes = LruCache<String, RouteKey>(24)
     private val pageMeta = LruCache<String, TimedPage>(160)
     private val recentReads = LruCache<String, Long>(1024)
@@ -75,6 +77,7 @@ class GalleryRepository(
 
     private data class TimedCatalog(val value: Catalog, val expires: Long)
     private data class TimedDetail(val value: Detail, val expires: Long)
+    private data class TimedIndex(val values: Map<Int, Preview>, val expires: Long)
     private data class TimedPage(val value: ImagePage, val expires: Long)
     private data class RouteKey(val value: String?, val retryAt: Long = 0)
     @Volatile private var lastTrim = 0L
@@ -239,9 +242,37 @@ class GalleryRepository(
                         parsed.toJson()
                     )
                 }
-                details.put(key, TimedDetail(parsed, SystemClock.elapsedRealtime() + maxOf(ttl, 30_000L)))
+                val deadline = SystemClock.elapsedRealtime() + maxOf(ttl, 30_000L)
+                details.put(key, TimedDetail(parsed, deadline))
+                indexes.put(key, TimedIndex(parsed.previews, deadline))
                 parsed
             }
+        }
+    }
+
+    private suspend fun previewGroup(
+        gallery: Gallery, session: Session, group: Int, fresh: Boolean = false
+    ): Map<Int, Preview> {
+        val root = galleryAddress(gallery.url) ?: throw ReaderFailure("画廊链接无效。")
+        val key = "${session.cacheKey}|$root|$group"
+        val now = SystemClock.elapsedRealtime()
+        if (!fresh) {
+            indexes.get(key)?.takeIf { it.expires > now }?.let { return it.values }
+            details.get(key)?.takeIf { it.expires > now }?.let { return it.value.previews }
+        }
+        return inflightIndexes.joinOrFetch("$key|$fresh") {
+            if (group == 0) {
+                if (sessions.value != session) throw ReaderFailure("账号已变化，请重新打开。")
+                return@joinOrFetch detail(gallery, fresh = fresh).previews
+            }
+            val url = detailUrl(root, group)
+            val disk = if (fresh) null else readDetailSnapshot(session.cacheKey, url)?.takeIf { it.second }
+            val values = disk?.first?.previews ?: HtmlParser.previewIndex(url, network.html(url, session = session))
+            if (sessions.value == session) {
+                val ttl = maxOf(preferences.state.value.metaMinutes * 60_000L, 30_000L)
+                indexes.put(key, TimedIndex(values, SystemClock.elapsedRealtime() + ttl))
+            }
+            values
         }
     }
 
@@ -249,12 +280,13 @@ class GalleryRepository(
     suspend fun warmPageIndex(gallery: Gallery, currentPage: Int) {
         if (gallery.pages <= 1) return
         readerResult {
-            val first = detail(gallery, 0)
-            val chunkSize = first.previews.keys.maxOrNull()?.takeIf { it > 0 } ?: return
+            val session = sessions.awaitReady()
+            val first = previewGroup(gallery, session, 0)
+            val chunkSize = first.keys.maxOrNull()?.takeIf { it > 0 } ?: return
             val currentChunk = (currentPage - 1) / chunkSize
             val chunkEnd = (currentChunk + 1) * chunkSize
             if (currentPage >= chunkEnd - 8 && chunkEnd < gallery.pages) {
-                detail(gallery, currentChunk + 1)
+                previewGroup(gallery, session, currentChunk + 1)
             }
         }
     }
@@ -275,12 +307,12 @@ class GalleryRepository(
         slots: DownloadSlots? = null
     ) {
         suspend fun resolve(): Pair<HttpUrl, ImagePage> {
-            val initial = pageAddress(gallery, number)
-            return initial to resolveImage(initial, gallery, number, session, reload)
+            val links = pageLinks(number) { group, fresh -> previewGroup(gallery, session, group, fresh) }
+            return links.current to resolveImage(links, gallery, number, session, reload)
         }
         val (initial, data) = if (slots == null) resolve() else slots.metadata.withPermit { resolve() }
         try {
-            suspend fun fetch() = fetchWithFailover(initial, data, quality, session, temp, reload)
+            suspend fun fetch() = fetchWithFailover(initial, data, quality, session, temp, reload, galleryAddress(gallery.url))
             if (slots == null) fetch() else slots.images.withPermit { fetch() }
         } catch (error: Exception) {
             evictPageMeta(gallery, number, session)
@@ -353,22 +385,26 @@ class GalleryRepository(
         quality: PictureQuality,
         session: Session,
         target: File,
-        forceSwitch: Boolean
+        forceSwitch: Boolean,
+        detail: HttpUrl?
     ) {
         var currentUrl = pageUrl
         var current = initialData
+        val tried = mutableSetOf<String>()
         val skipFirst = forceSwitch || (isHostSlow(current.image.host) && current.retryKey != null)
         if (skipFirst && current.retryKey != null) {
-            currentUrl = currentUrl.newBuilder().addQueryParameter("nl", current.retryKey).build()
-            current = HtmlParser.image(currentUrl, network.html(currentUrl, session = session))
+            val skipKey = requireNotNull(current.retryKey)
+            tried.add(skipKey)
+            currentUrl = pageUrl.newBuilder().setQueryParameter("nl", skipKey).build()
+            current = HtmlParser.image(currentUrl, network.html(currentUrl, session = session, referer = detail))
         }
         var lastError: java.io.IOException? = null
         val maxAttempts = if (current.retryKey != null) 3 else 1
         for (attempt in 0 until maxAttempts) {
-            val hasNextHop = attempt < maxAttempts - 1 && current.retryKey != null
+            val hasNextHop = attempt < maxAttempts - 1 && current.retryKey?.let { it !in tried } == true
             val quickTimeout = hasNextHop && quality != PictureQuality.Original
             try {
-                fetchQuality(current, quality, session, target, quickTimeout)
+                fetchQuality(current, quality, session, target, currentUrl, quickTimeout)
                 slowHosts.remove(current.image.host)
                 return
             } catch (error: java.io.IOException) {
@@ -376,8 +412,9 @@ class GalleryRepository(
                 if (shouldAbortFailover(error) || !hasNextHop) throw error
                 markHostSlow(current.image.host)
                 val nextNl = current.retryKey ?: throw error
+                tried.add(nextNl)
                 currentUrl = pageUrl.newBuilder().setQueryParameter("nl", nextNl).build()
-                current = HtmlParser.image(currentUrl, network.html(currentUrl, session = session))
+                current = HtmlParser.image(currentUrl, network.html(currentUrl, session = session, referer = detail))
             }
         }
         throw lastError ?: ReaderFailure("本页图片加载失败，请重试。")
@@ -403,8 +440,9 @@ class GalleryRepository(
     }
 
     private suspend fun resolveImage(
-        url: HttpUrl, gallery: Gallery, number: Int, session: Session, reload: Boolean
+        links: PageLinks, gallery: Gallery, number: Int, session: Session, reload: Boolean
     ): ImagePage {
+        val url = links.current
         val route = "${session.cacheKey}|${gallery.url}"
         val metaKey = "$route|$number"
         val now = SystemClock.elapsedRealtime()
@@ -412,14 +450,14 @@ class GalleryRepository(
             pageMeta.get(metaKey)?.takeIf { it.expires > now }?.let { return it.value }
         } else {
             pageMeta.remove(metaKey)
-            return readImageHtml(url, session, route).also {
+            return readImageHtml(url, session, route, gallery).also {
                 pageMeta.put(metaKey, TimedPage(it, now + 480_000L))
             }
         }
         if (routes.get(route) == null) {
             routeLocks[stripe(route, routeLocks.size)].withLock {
                 if (routes.get(route) == null) {
-                    return readImageHtml(url, session, route).also {
+                    return readImageHtml(url, session, route, gallery).also {
                         pageMeta.put(metaKey, TimedPage(it, SystemClock.elapsedRealtime() + 480_000L))
                     }
                 }
@@ -428,7 +466,7 @@ class GalleryRepository(
         val saved = routes.get(route)
         if (saved?.value != null && saved.retryAt <= now) {
             val data = showPageGate.withPermit {
-                readerResult { network.showPage(url, gallery, number, saved.value, session) }
+                readerResult { network.showPage(url, gallery, number, saved.value, session, links.previous) }
             }
             data.getOrNull()?.let { resolved ->
                 pageMeta.put(metaKey, TimedPage(resolved, SystemClock.elapsedRealtime() + 480_000L))
@@ -438,34 +476,24 @@ class GalleryRepository(
             if (failure != null && shouldAbortFailover(failure)) throw failure
             if (routes.get(route) == saved) routes.put(route, RouteKey(saved.value, now + 30_000L))
         }
-        return readImageHtml(url, session, route).also {
+        return readImageHtml(url, session, route, gallery).also {
             pageMeta.put(metaKey, TimedPage(it, SystemClock.elapsedRealtime() + 480_000L))
         }
     }
 
-    private suspend fun readImageHtml(url: HttpUrl, session: Session, route: String): ImagePage =
-        HtmlParser.image(url, network.html(url, session = session)).also { page ->
+    private suspend fun readImageHtml(url: HttpUrl, session: Session, route: String, gallery: Gallery): ImagePage =
+        HtmlParser.image(url, network.html(url, session = session, referer = galleryAddress(gallery.url))).also { page ->
             val active = routes.get(route)
             val key = page.showKey
             if (active == null || (key != null && active.value != key)) routes.put(route, RouteKey(key))
         }
 
-    private suspend fun pageAddress(gallery: Gallery, number: Int): HttpUrl {
-        val first = detail(gallery)
-        first.previews[number]?.let { return it.url }
-        val size = first.previews.keys.maxOrNull()?.takeIf { it > 0 }
-            ?: throw ReaderFailure("站点没有提供页图索引。")
-        val index = (number - 1) / size
-        return detail(gallery, index).previews[number]?.url
-            ?: throw ReaderFailure("找不到第 $number 页。")
-    }
-
     private suspend fun fetchQuality(
-        data: ImagePage, quality: PictureQuality, session: Session, target: File, quick: Boolean = false
+        data: ImagePage, quality: PictureQuality, session: Session, target: File, pageUrl: HttpUrl, quick: Boolean = false
     ) {
         if (quality != PictureQuality.Standard && data.original != null) {
             try {
-                streamImage(data.original, session, target)
+                streamImage(data.original, session, target, referer = pageUrl)
                 return
             } catch (error: java.io.IOException) {
                 if (quality == PictureQuality.Original || shouldAbortFailover(error)) throw error
@@ -480,16 +508,22 @@ class GalleryRepository(
         url: HttpUrl,
         session: Session,
         target: File,
-        quickTimeout: Boolean = false
+        quickTimeout: Boolean = false,
+        referer: HttpUrl? = null
     ) {
-        network.response(url, session, quickTimeout = quickTimeout, imageRead = true) { reply ->
+        network.response(url, session, quickTimeout = quickTimeout, imageRead = true, referer = referer) { reply ->
             val body = requireNotNull(reply.body)
             val source = body.source()
             val prefix = source.peek().readByteArray(minOf(16, if (source.request(16)) 16 else source.buffer.size))
             if (imageExtension(prefix) == null) {
                 throw ReaderFailure("图片服务器未返回有效图片，可能需要登录或更换线路。")
             }
-            target.outputStream().buffered().use { output -> source.inputStream().copyTo(output) }
+            val size = if (reply.header("Content-Encoding") == null) reply.header("Content-Length")?.toLongOrNull()
+                ?: body.contentLength() else -1L
+            val hash = imageDigest(reply.request.url)
+            target.outputStream().buffered().use { output ->
+                copyVerifiedImage(source, output, hash, size, quickTimeout)
+            }
         }
     }
 
@@ -757,6 +791,7 @@ class GalleryRepository(
     private fun clearCatalogCache() {
         catalogMemory.evictAll()
         details.evictAll()
+        indexes.evictAll()
         routes.evictAll()
         pageMeta.evictAll()
         slowHosts.clear()
@@ -841,7 +876,8 @@ internal fun stripe(key: String, size: Int): Int = (key.hashCode() and Int.MAX_V
 
 internal fun shouldAbortFailover(error: Throwable): Boolean {
     val msg = error.message.orEmpty()
-    return "配额" in msg || "原图链接" in msg || "频繁" in msg || "登录" in msg || "人机验证" in msg
+    return "配额" in msg || "原图链接" in msg || "频繁" in msg || "登录" in msg || "人机验证" in msg ||
+        "站点限制" in msg || "代理要求" in msg || "安全连接失败" in msg
 }
 
 fun imageExtension(bytes: ByteArray): String? = when {

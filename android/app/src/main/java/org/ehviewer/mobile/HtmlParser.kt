@@ -353,6 +353,16 @@ object HtmlParser {
         return FavoriteOptions(folders, selected, normalizedFavoriteNote(note))
     }
 
+    fun previewIndex(base: HttpUrl, html: String): Map<Int, Preview> {
+        val address = galleryAddress(base) ?: throw ReaderFailure("画廊链接无效。")
+        val doc = Jsoup.parse(html)
+        val result = previews(base, address.pathSegments[1], doc)
+        if (result.isEmpty() && doc.selectFirst("#gn") == null) {
+            throw pageFailure(base, doc, "画廊没有返回可用的预览。")
+        }
+        return result
+    }
+
     private fun previews(base: HttpUrl, gid: String, doc: Element): Map<Int, Preview> =
         doc.select("#gdt a[href]").mapNotNull { a ->
             val link = base.resolve(a.attr("href"))?.takeIf { it.isSite() && it.host == base.host }
@@ -386,6 +396,9 @@ object HtmlParser {
     fun pageFailure(base: HttpUrl, doc: Document, fallback: String): ReaderFailure {
         val value = doc.text().lowercase()
         val message = when {
+            doc.selectFirst("#challenge-form, #cf-challenge-running") != null ||
+                doc.title().startsWith("Just a moment", ignoreCase = true) ->
+                "站点要求人机验证，请在网页登录页完成验证。"
             value.contains("temporarily banned") -> "当前网络暂时受到站点限制，请稍后重试。"
             value.contains("bandwidth exceeded") -> "图片配额已用完，请等待恢复。"
             value.contains("log in") || value.contains("logged in") -> "站点要求登录。请到设置检查会话。"
