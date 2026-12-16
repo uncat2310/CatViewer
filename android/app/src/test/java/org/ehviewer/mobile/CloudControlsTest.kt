@@ -22,6 +22,18 @@ class CloudControlsTest {
         assertEquals(listOf(0, 0, 0, -1, -1, -1, 0), (-1..5).map { folderShift(it, 1, 4) })
         assertEquals(listOf(0, 0, 1, 1, 1, 0, 0), (-1..5).map { folderShift(it, 4, 1) })
     }
+    @Test fun folderOrderMatchesAppleAndWindows() {
+        val cipher = HistoryCipher(java.util.Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() }))
+        val raw = cipher.open("CV3.AAECAwQFBgcICQoLdDvnKvPcoHjoIqfv09AZD7vutQCTTjpEWVPWtyxeZdBlKZnLmPgir0XFTI7tskte3GpQv2qwwr9b9B18edKTjMoN8Urj4RZRLGSaXt+/NNEIvfhQRVdmXsUI77UpMahyaZx41ajUXU82")
+        val account = SyncedFolderOrder.account("42")
+        val order = SyncedFolderOrder.parse(raw, account)
+        assertEquals(SyncedFolderOrder(1700000000000L, "9071234568"), order)
+        assertArrayEquals(raw, order.encode(account))
+        assertThrows(Exception::class.java) { SyncedFolderOrder.parse(raw, SyncedFolderOrder.account("43")) }
+        assertThrows(Exception::class.java) { SyncedFolderOrder(10, "0000000000") }
+        assertTrue(order > order.copy(at = 1))
+        assertTrue(order > order.copy(slots = "0123456789"))
+    }
     @Test fun directoryKeyIsIndependentOfPassword() {
         val key = HistoryCodec.key()
         val encoded = HistoryCipher(key).seal("[]".encodeToByteArray())

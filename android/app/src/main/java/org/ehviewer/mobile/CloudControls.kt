@@ -56,7 +56,6 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.edit
 import kotlinx.coroutines.launch
 
 internal val Folder.displayName: String
@@ -74,26 +73,37 @@ internal fun List<Folder>.inFolderOrder(order: List<Int>?): List<Folder> {
 internal fun List<Folder>.moveFolder(from: Int, to: Int): List<Int> =
     map(Folder::slot).toMutableList().apply { add(to, removeAt(from)) }
 
-private fun decodeFolderOrder(raw: String?): List<Int>? =
-    raw?.split(",")?.map { it.toIntOrNull() ?: -1 }?.takeIf { it.sorted() == (0..9).toList() }
-
-internal class FolderOrder(private val prefs: android.content.SharedPreferences, private val member: String) {
-    var slots by mutableStateOf(decodeFolderOrder(prefs.getString(member, null)))
+internal class FolderOrder(private val app: ReaderApplication, member: String) {
+    val storage = FolderPreferences(app, member)
+    var slots by mutableStateOf(storage.slots)
         private set
 
+    fun reload() { slots = storage.slots }
+
     fun save(next: List<Int>) {
-        if (member.isBlank() || next == slots || next.sorted() != (0..9).toList()) return
-        prefs.edit { putString(member, next.joinToString(",")) }
-        slots = next
+        if (storage.move(next)) {
+            reload()
+            app.historySync.schedule(700)
+        }
     }
 }
 
 @Composable
 internal fun rememberFolderOrder(member: String, folders: List<Folder>): FolderOrder {
-    val context = LocalContext.current.applicationContext
-    val order = remember(member, context) { FolderOrder(context.getSharedPreferences("cloudFolderOrder", 0), member) }
+    val app = LocalContext.current.applicationContext as ReaderApplication
+    val order = remember(member, app) { FolderOrder(app, member) }
+    DisposableEffect(order) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == member) order.reload()
+        }
+        order.storage.prefs.registerOnSharedPreferenceChangeListener(listener)
+        order.reload()
+        onDispose { order.storage.prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     LaunchedEffect(order, folders) {
-        if (order.slots == null && folders.size == 10) order.save(folders.namedFirst().map(Folder::slot))
+        if (folders.size == 10 && order.storage.pin(folders.namedFirst().map(Folder::slot))) {
+            app.historySync.schedule(700)
+        }
     }
     return order
 }
@@ -353,7 +363,7 @@ internal fun CloudFoldersBar(
         CloudInputDialog(initial, bySlot.map { it.displayName }, { editing = null }) { slot, value ->
             val before = ordered.map(Folder::slot)
             rename(member, slot, value)
-            order.save(before)
+            if (order.storage.slots == null) order.storage.pin(before)
             remembered = remembered + (slot to value)
         }
     }

@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>3.1.10</string>
+	<string>3.1.11</string>
 	<key>CFBundleVersion</key>
-	<string>30112</string>
+	<string>30113</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>org.ehviewer.ios.downloads.continue</string>

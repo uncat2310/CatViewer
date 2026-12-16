@@ -5,17 +5,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>CatViewer for macOS</title>
     <sparkle:bundleIdentifier>org.ehviewer.macos</sparkle:bundleIdentifier>
     <item>
-      <title>CatViewer 3.1.10</title>
-      <sparkle:version>30112</sparkle:version>
-      <sparkle:shortVersionString>3.1.10</sparkle:shortVersionString>
+      <title>CatViewer 3.1.11</title>
+      <sparkle:version>30113</sparkle:version>
+      <sparkle:shortVersionString>3.1.11</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown">- 收藏夹支持按住右侧三横杠拖动排序，其他收藏夹会自动让位。
-- 重命名后保留原位，保存后可以继续修改下一个收藏夹。
-- 书库和添加收藏时采用相同顺序，按账号保存在本机。</description>
-      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.10/CatViewer-macOS-Universal.dmg" length="7013376" type="application/octet-stream" sparkle:edSignature="3Y+h0Cb4TRNKorh4qHKpcSbOa6ZJmGW/RW8FlTYXNZFD1WOR7Ws5PYKj7pounPWkYkBW1JinOkORakJkLtboCg=="></enclosure>
+      <description sparkle:format="markdown">- 收藏夹排序可通过 WebDAV 同步。使用同一站点账号和同一同步目录，拖动一次，其他设备同步后就能看到。
+- 清空阅读历史会保留排序。排序同步失败时，阅读进度仍能正常同步。</description>
+      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.11/CatViewer-macOS-Universal.dmg" length="7065600" type="application/octet-stream" sparkle:edSignature="icC97vlSBMnnQYMyAGVm/HRqNiceA1hdpMktbRhdo97spkYoQa/7KP/XCEALkfUmHaX1KLCx3esVBVymxGRtAQ=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: A7AFjKktTZuOWNDkd2kT6KU6NiucV/rfeTetZLbI7sj170X01Z21eNM0rnLIPeJ4wpA3j5AUDYx/0VBwGPGuAA==
-length: 1365
+edSignature: YHZJL+2Q/yLUM3m61594MmeZCX4HaFoCEht78pbjCagH3uBJgdTdsAcZTOl9xeOgfwu2kQkk/xMaY05hSgoJBA==
+length: 1364
 -->

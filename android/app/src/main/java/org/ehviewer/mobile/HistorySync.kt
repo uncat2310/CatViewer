@@ -166,6 +166,58 @@ internal object HistoryCodec {
     }
 }
 
+internal data class SyncedFolderOrder(val at: Long, val slots: String) : Comparable<SyncedFolderOrder> {
+    init {
+        require(at in 1..32503680000000L && slots.length == 10 && slots.toSet() == ('0'..'9').toSet()) {
+            HistoryCodec.INVALID
+        }
+    }
+
+    override fun compareTo(other: SyncedFolderOrder) = compareValuesBy(this, other, { it.at }, { it.slots })
+    fun encode(account: String) = "$account:$at:$slots".encodeToByteArray()
+
+    companion object {
+        fun account(member: String) = digest("catviewer-folders-v1:$member")
+        fun parse(raw: ByteArray, account: String): SyncedFolderOrder {
+            val fields = raw.decodeToString().split(':')
+            require(fields.size == 3 && fields[0] == account) { HistoryCodec.INVALID }
+            return SyncedFolderOrder(fields[1].toLong(), fields[2])
+        }
+    }
+}
+
+// The order and its clock change together. A download must not undo a drag made in flight.
+internal class FolderPreferences(context: Context, val member: String) {
+    val prefs = context.getSharedPreferences("cloudFolderOrder", Context.MODE_PRIVATE)
+    private val clock = "$member.at"
+    val slots get() = prefs.getString(member, null)?.split(",")?.map { it.toIntOrNull() ?: -1 }
+        ?.takeIf { it.sorted() == (0..9).toList() }
+    fun synced(): SyncedFolderOrder? = synchronized(prefs) {
+        val at = prefs.getLong(clock, 0)
+        slots?.takeIf { at > 0 }?.let { SyncedFolderOrder(at, it.joinToString("")) }
+    }
+    private fun store(next: List<Int>, at: Long) {
+        prefs.edit { putString(member, next.joinToString(",")); putLong(clock, at) }
+    }
+    fun pin(initial: List<Int>): Boolean = synchronized(prefs) {
+        if (member.isBlank() || initial.sorted() != (0..9).toList()) return false
+        val saved = slots
+        if (saved != null && prefs.contains(clock)) return false
+        // A pre-sync order that differs from automatic sorting can seed an empty directory.
+        val legacy = saved != null && saved != initial
+        store(saved ?: initial, if (legacy) 1 else 0)
+        legacy
+    }
+    fun move(next: List<Int>): Boolean = synchronized(prefs) {
+        if (member.isBlank() || next == slots || next.sorted() != (0..9).toList()) return false
+        store(next, maxOf(System.currentTimeMillis(), prefs.getLong(clock, 0) + 1))
+        true
+    }
+    fun receive(before: SyncedFolderOrder?, value: SyncedFolderOrder) = synchronized(prefs) {
+        if (before == synced() && value != before) store(value.slots.map { it.digitToInt() }, value.at)
+    }
+}
+
 internal class HistorySync(private val app: ReaderApplication) {
     private val prefs by lazy { app.getSharedPreferences("history-sync-v1", Context.MODE_PRIVATE) }
     private val client by lazy {
@@ -301,7 +353,12 @@ internal class HistorySync(private val app: ReaderApplication) {
             val queued = removals()
             app.library.awaitReady()
             val before = app.library.entries.value.asMap
-            val (result, merged, cutoff) = exchange(p, before, if (same) queued else emptyMap())
+            val session = app.sessions.awaitReady()
+            val folders = FolderPreferences(app, if (session.connected) session.member else "")
+            val order = folders.synced()
+            val (result, merged, cutoff, latest, orderFailed) = exchange(
+                p, before, if (same) queued else emptyMap(), folders.member, order
+            )
             synchronized(this@HistorySync) {
                 if (queued != removals()) {
                     message.value = "本机记录有更新，请稍后重新同步"
@@ -309,16 +366,24 @@ internal class HistorySync(private val app: ReaderApplication) {
                 }
                 if (profile != null) save(result)
                 app.library.applyHistory(before, merged, cutoff)
+                if (latest != null && session.member == app.sessions.value.member) folders.receive(order, latest)
                 if (queued.isNotEmpty()) prefs.edit { queued.keys.forEach { remove("removed:$it") } }
             }
-            message.value = "上次同步 " + android.text.format.DateFormat.getTimeFormat(app).format(java.util.Date())
+            message.value = if (orderFailed) "阅读记录已同步，收藏夹排序待重试"
+            else "上次同步 " + android.text.format.DateFormat.getTimeFormat(app).format(java.util.Date())
             result
         }
     }
 
     private data class Reply(val code: Int, val text: String, val tag: String?)
-    private data class Result(val profile: SyncProfile, val records: Map<String, Entry>, val cutoff: Long)
-    private fun exchange(original: SyncProfile, local: Map<String, Entry>, deletions: Map<String, Long>): Result {
+    private data class Result(
+        val profile: SyncProfile, val records: Map<String, Entry>, val cutoff: Long, val order: SyncedFolderOrder?,
+        val orderFailed: Boolean = false
+    )
+    private fun exchange(
+        original: SyncProfile, local: Map<String, Entry>, deletions: Map<String, Long>,
+        member: String, order: SyncedFolderOrder?
+    ): Result {
         val p = original.copy(address = original.address.trim())
         require(p.token.isNotBlank() && p.user.isNotBlank() && ':' !in p.user)
         val url = HistoryCodec.url(p.address)
@@ -433,6 +498,34 @@ internal class HistorySync(private val app: ReaderApplication) {
             val content = keys.getValue(keyId).seal(records.toString().toByteArray())
             request("PUT", content, tag, filename)
         }
-        return Result(p, merged, cutoff)
+        return try {
+            var latest: SyncedFolderOrder? = null
+            if (member.isNotEmpty()) {
+                val account = SyncedFolderOrder.account(member)
+                val pattern = Regex("(?:/|>)(cv3-[a-f0-9]{32}-[a-f0-9]{32}[.]$account[.]order)<")
+                val orders = pattern.findAll(res.text).map { it.groupValues[1] }.toSortedSet()
+                require(orders.size <= 64) { HistoryCodec.INVALID }
+                val ownName = "$keyId-${p.device}.$account.order"
+                var ownTag: String? = null
+                for (name in orders) {
+                    val file = request("GET", name = name)
+                    require(file.text.length <= 1024) { HistoryCodec.INVALID }
+                    if (name == ownName) ownTag = file.tag
+                    val cipher = requireNotNull(keys[name.take(36)]) { HistoryCodec.INVALID }
+                    val value = SyncedFolderOrder.parse(cipher.open(file.text), account)
+                    if (latest == null || value > latest) latest = value
+                }
+                if (order != null && (latest == null || (order.at > 1 && order > latest))) {
+                    require(if (ownName in orders) ownTag != null else orders.size < 64) { HistoryCodec.INVALID }
+                    request("PUT", keys.getValue(keyId).seal(order.encode(account)), ownTag, ownName)
+                    latest = order
+                }
+            }
+            Result(p, merged, cutoff, latest)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result(p, merged, cutoff, null, orderFailed = true)
+        }
     }
 }

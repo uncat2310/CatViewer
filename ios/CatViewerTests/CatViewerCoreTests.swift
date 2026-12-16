@@ -53,6 +53,32 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertNil(CloudFolderOrder(member: "b", defaults: defaults).saved)
     }
 
+    func testFolderSyncCompatibilityAndPriority() throws {
+        let key = SymmetricKey(data: Data(0..<32))
+        let account = SyncedFolderOrder.account("42")
+        let fixture =
+            "CV3.AAECAwQFBgcICQoLdDvnKvPcoHjoIqfv09AZD7vutQCTTjpEWVPWtyxeZdBlKZnLmPgir0X"
+            + "FTI7tskte3GpQv2qwwr9b9B18edKTjMoN8Urj4RZRLGSaXt+/NNEIvfhQRVdmXsUI77UpMahyaZx41ajUXU82"
+        let data = try HistoryTransport.open(fixture, key: key)
+        let value = try SyncedFolderOrder.parse(data, account: account)
+        XCTAssertEqual(value.slots, [9, 0, 7, 1, 2, 3, 4, 5, 6, 8])
+        XCTAssertEqual(value.at, 1_700_000_000_000)
+        XCTAssertEqual(value.data(account), data)
+        XCTAssertThrowsError(try SyncedFolderOrder.parse(data, account: SyncedFolderOrder.account("43")))
+        XCTAssertThrowsError(try SyncedFolderOrder.parse(Data((account + ":1:0000000000").utf8), account: account))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = CloudFolderOrder(member: "42", defaults: defaults)
+        let rows = (0..<10).map { FavoriteFolder(slot: $0, label: "") }
+        XCTAssertFalse(prefs.pinInitialOrder(rows))
+        XCTAssertNil(prefs.synced)
+        prefs.receive(value)
+        XCTAssertEqual(prefs.synced, value)
+        prefs.save(Array(0..<10))
+        XCTAssertTrue(try XCTUnwrap(prefs.synced).newer(than: value))
+    }
+
     func testNamedFoldersBeforeNumberedFolders() {
         let slots = [FavoriteFolder(slot: 9, label: "Favorites 9"), FavoriteFolder(slot: 2, label: "Travel"),
                      FavoriteFolder(slot: 0, label: ""), FavoriteFolder(slot: 5, label: "Art")]

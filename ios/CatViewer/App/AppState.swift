@@ -174,6 +174,7 @@ final class AppState {
         self.browseState = BrowseState(request: CatalogRequest(site: initialPrefs.site, channel: .latest))
         self.cloudState = BrowseState(request: CatalogRequest(site: initialPrefs.site, channel: .cloud))
 
+        historySync.member = { [weak self] in self?.session.member ?? "" }
         self.downloadManager = DownloadManager(
             store: downloadStore,
             repository: repository,

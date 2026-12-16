@@ -34,7 +34,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.10';
+const APP_VERSION = '3.1.11';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -2619,7 +2619,10 @@ function queueHistory(delay = 180, turning = false) {
         firstTurn = undefined;
         await flushReadProgress();
       }
-      if (!await api.historySync(null, true)) return;
+      const { result, orderFailed } = await syncWithFolders(null, true);
+      if (orderFailed) updateSyncMessage('阅读记录已同步，收藏夹排序待重试');
+      else if (historyMessage === '阅读记录已同步，收藏夹排序待重试') updateSyncMessage('同步成功');
+      if (!result) return;
       const rows = await api.libraryList();
       entries.replace(rows);
       if (view === 'history' || view === 'detail') renderShell(true);
@@ -2658,7 +2661,7 @@ async function openHistorySettings() {
       <label class="modal-field">账号<input name="user" type="text" required /></label>
       <label class="modal-field">应用密码<input name="token" type="password" required autocomplete="new-password" /></label>
       <label><input name="auto" type="checkbox" /> 自动同步</label>
-      <span class="row-desc">自动创建 CatViewer 文件夹，密钥也保存在该目录。删除和清空历史也会同步。</span>
+      <span class="row-desc">自动创建 CatViewer 文件夹，密钥也保存在该目录。同步阅读历史和同一站点账号的收藏夹顺序。删除和清空历史也会同步。</span>
       <span role="status" class="row-desc"></span>
       <div class="actions modal-form-actions">
         ${saved ? '<button type="button" class="btn" data-forget>断开</button>' : ''}
@@ -2693,9 +2696,10 @@ async function openHistorySettings() {
       controls.forEach(c => c.disabled = true);
       status.textContent = '正在同步…';
       try {
-        saved = await api.historySync(value);
+        const { result, orderFailed } = await syncWithFolders(value);
+        saved = result;
         entries.replace(await api.libraryList());
-        const message = saved ? '同步成功 · ' + new Date().toLocaleTimeString() : '已断开，云端数据保留';
+        const message = orderFailed ? '阅读记录已同步，收藏夹排序待重试' : saved ? '同步成功 · ' + new Date().toLocaleTimeString() : '已断开，云端数据保留';
         updateSyncMessage(message);
         draw(saved ?? empty(), message);
       } catch (e) { status.textContent = String(e); }
@@ -3237,25 +3241,63 @@ async function runUpdateInstall() {
 }
 
 let folderOrder: number[] | null | undefined;
-function saveFolderOrder(order: number[]) {
+let folderClock: number | null = null;
+function saveFolderOrder(order: number[], at = 0) {
   folderOrder = order;
+  folderClock = at;
   if (!session.member_id) return;
-  try { localStorage.setItem('cloudFolderOrder.v1.' + session.member_id, order.join('')); }
-  catch { showStatus('无法保存排序，本次使用有效。'); }
+  try {
+    const key = 'cloudFolderOrder.v1.' + session.member_id;
+    localStorage.setItem(key, order.join(''));
+    localStorage.setItem(key + '.at', String(at));
+  } catch { showStatus('无法保存排序，本次使用有效。'); }
 }
 
 function orderedFolders(folders: CloudFavSlot[]) {
   if (folderOrder === undefined) {
-    try { folderOrder = readFolderOrder(localStorage.getItem('cloudFolderOrder.v1.' + session.member_id)); }
-    catch { folderOrder = null; }
+    try {
+      const key = 'cloudFolderOrder.v1.' + session.member_id;
+      folderOrder = readFolderOrder(localStorage.getItem(key));
+      const clock = localStorage.getItem(key + '.at');
+      folderClock = clock !== null && /^\d{1,14}$/.test(clock) ? Number(clock) : null;
+    } catch { folderOrder = null; folderClock = null; }
   }
   return sortFolders(folders, folderOrder);
+}
+
+async function syncWithFolders(profile: HistoryProfile | null, automatic = false) {
+  const member = session.logged_in ? session.member_id : '';
+  orderedFolders([]);
+  const before = folderClock;
+  const order = before && folderOrder ? { at: before, slots: folderOrder.join('') } : null;
+  const [result, remote, orderFailed] = await api.historySync(profile, automatic, member, order);
+  if (remote && member && member === session.member_id && before === folderClock
+    && (remote.at !== before || remote.slots !== order?.slots)) {
+    const slots = readFolderOrder(remote.slots);
+    if (slots) {
+      const apply = () => {
+        if (member !== session.member_id || before !== folderClock) return;
+        saveFolderOrder(slots, remote.at);
+        refreshFolderStrip(document, orderedFolders(defaultCloudFavSlots()));
+      };
+      // Never replace the row under a captured pointer or a rename editor.
+      const manager = document.querySelector('dialog.folder-manager[open]');
+      if (manager) manager.addEventListener('close', apply, { once: true });
+      else apply();
+    }
+  }
+  return { result, orderFailed };
 }
 
 function cacheFolderNames(slots: (CloudFavSlot & { count?: number })[]) {
   cloudFavSlotsCache = slots;
   const initial = orderedFolders(slots);
-  if (!folderOrder && slots.length === 10 && session.member_id) saveFolderOrder(initial.map(f => f.slot));
+  if (folderClock !== null || slots.length !== 10 || !session.member_id) return;
+  const pinned = initial.map(f => f.slot);
+  if (!readFolderOrder(pinned.join(''))) return;
+  const legacy = folderOrder && pinned.join('') !== sortFolders(slots, null).map(f => f.slot).join('');
+  saveFolderOrder(pinned, legacy ? 1 : 0);
+  if (legacy) queueHistory(700);
 }
 
 function defaultCloudFavSlots(): CloudFavSlot[] {
@@ -3266,6 +3308,20 @@ function defaultCloudFavSlots(): CloudFavSlot[] {
 
 function folderLabel(f: CloudFavSlot): string {
   return f.name && f.name !== `Favorites ${f.slot}` ? f.name : `收藏夹 ${f.slot + 1}`;
+}
+
+function refreshFolderStrip(inner: ParentNode, folders: CloudFavSlot[]) {
+  const strip = inner.querySelector('.fav-folder-strip');
+  const more = strip?.querySelector('.folder-more');
+  if (!strip || !more) return;
+  for (const f of folders) {
+    const button = strip.querySelector<HTMLButtonElement>(`[data-fav-folder="${f.slot}"]`);
+    if (!button) continue;
+    const label = button.querySelector<HTMLElement>('.folder-label')!;
+    if (label.textContent !== folderLabel(f)) label.textContent = button.title = folderLabel(f);
+    strip.insertBefore(button, more);
+  }
+  folderObserver?.update();
 }
 
 function openFolderManager(opener: HTMLButtonElement, inner: HTMLElement) {
@@ -3300,23 +3356,14 @@ function openFolderManager(opener: HTMLButtonElement, inner: HTMLElement) {
       button?.focus({ preventScroll: true });
       button?.scrollIntoView({ block: 'nearest' });
     }
-    const strip = inner.querySelector('.fav-folder-strip');
-    const more = strip?.querySelector('.folder-more');
-    if (!strip || !more) return;
-    for (const f of folders) {
-      const button = strip.querySelector<HTMLButtonElement>(`[data-fav-folder="${f.slot}"]`);
-      if (!button) continue;
-      const label = button.querySelector<HTMLElement>('.folder-label')!;
-      if (label.textContent !== folderLabel(f)) label.textContent = button.title = folderLabel(f);
-      strip.insertBefore(button, more);
-    }
-    folderObserver?.update();
+    refreshFolderStrip(inner, folders);
   }
   const cancelDrag = bindFolderDrag(list, (slot, delta) => {
     const order = orderedFolders(defaultCloudFavSlots()).map(f => f.slot);
     const origins = new Map(Array.from(list.querySelectorAll<HTMLElement>('[data-handle]'),
       handle => [handle.dataset.handle, handle.parentElement!.getBoundingClientRect().top]));
-    saveFolderOrder(moveFolder(order, slot, delta));
+    saveFolderOrder(moveFolder(order, slot, delta), Math.max(Date.now(), (folderClock ?? 0) + 1));
+    queueHistory(700);
     render(`[data-handle="${slot}"]`);
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     for (const handle of list.querySelectorAll<HTMLElement>('[data-handle]')) {
@@ -4971,7 +5018,7 @@ function returnFromDetail() {
 }
 
 function navigateToSection(nextSec: Section) {
-  if (nextSec === 'history') checkHistory();
+  if (nextSec === 'history' || nextSec === 'cloud_favorites') checkHistory();
   if (view === nextSec && section === nextSec) {
     document.querySelector('#content-scroller')?.scrollTo({ top: 0, behavior: 'smooth' });
     return;
@@ -5049,6 +5096,7 @@ function resetSessionDerivedState(opts: { clearBrowserSync?: boolean; loggedOut?
   cloudFavDialog = null;
   document.querySelector<HTMLDialogElement>('#cloud-fav-modal')?.close();
   folderOrder = undefined;
+  folderClock = null;
   document.querySelector<HTMLDialogElement>('dialog.cloud-editor')?.close();
   document.querySelector<HTMLDialogElement>('dialog.folder-manager')?.close();
   cloudFavSlotsCache = null;

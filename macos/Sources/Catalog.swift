@@ -232,6 +232,7 @@ struct CatalogView: View {
             }
         }
         .task(id: destination) {
+            if place == .feed(.cloud) { model.syncHistory() }
             guard place == .history else { return }
             model.syncHistory()
             try? await Task.sleep(for: .seconds(6))
@@ -427,7 +428,8 @@ struct CatalogView: View {
                     guard request.folder != slot else { return }
                     request.folder = slot
                     reset()
-                }, repository: model.repository, session: model.session, renamed: { pages.renameFolder($0) }
+                }, repository: model.repository, session: model.session,
+                orderChanged: { model.syncHistory(700) }, renamed: { pages.renameFolder($0) }
             ).id(model.session.cacheKey)
             Picker(
                 "排序方式",

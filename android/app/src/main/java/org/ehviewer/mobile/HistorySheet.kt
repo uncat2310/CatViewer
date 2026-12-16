@@ -53,7 +53,7 @@ internal fun HistorySheet(sync: HistorySync, dismiss: () -> Unit) {
                 InsetDivider()
                 SyncField("应用密码", p.token, busy, true) { p = p.copy(token = it) }
             }
-            Text("自动创建 CatViewer 文件夹，密钥也保存在该目录。删除和清空历史也会同步。",
+            Text("自动创建 CatViewer 文件夹，密钥也保存在该目录。同步阅读历史和同一站点账号的收藏夹顺序。删除和清空历史也会同步。",
                 Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant)
             InsetGroup {

@@ -270,8 +270,11 @@ fn aes(secret: &str) -> Result<aead::LessSafeKey, String> {
         .map_err(|_| INVALID.into())
 }
 fn encode(map: &Snapshot, key: &aead::LessSafeKey) -> Result<String, String> {
+    let buf = serde_json::to_vec(&map.values().collect::<Vec<_>>()).map_err(|_| INVALID)?;
+    seal_payload(buf, key)
+}
+fn seal_payload(mut buf: Vec<u8>, key: &aead::LessSafeKey) -> Result<String, String> {
     let iv = random::<12>()?;
-    let mut buf = serde_json::to_vec(&map.values().collect::<Vec<_>>()).map_err(|_| INVALID)?;
     key.seal_in_place_append_tag(
         aead::Nonce::assume_unique_for_key(iv),
         aead::Aad::empty(),
@@ -289,6 +292,13 @@ fn encode(map: &Snapshot, key: &aead::LessSafeKey) -> Result<String, String> {
     Ok(out)
 }
 fn decode(data: &str, key: &aead::LessSafeKey, into: &mut Snapshot) -> Result<(), String> {
+    open_payload(data, key, |plain| decode_records(plain, into))
+}
+fn open_payload<T>(
+    data: &str,
+    key: &aead::LessSafeKey,
+    parse: impl FnOnce(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
     if data.len() > LIMIT {
         return Err(INVALID.into());
     }
@@ -303,6 +313,9 @@ fn decode(data: &str, key: &aead::LessSafeKey, into: &mut Snapshot) -> Result<()
     let plain = key
         .open_in_place(nonce, aead::Aad::empty(), msg)
         .map_err(|_| INVALID)?;
+    parse(plain)
+}
+fn decode_records(plain: &[u8], into: &mut Snapshot) -> Result<(), String> {
     for mut r in serde_json::from_slice::<Vec<Record>>(plain).map_err(|_| INVALID)? {
         if let Some(m) = &mut r.meta {
             m.clean();
@@ -367,7 +380,57 @@ fn dav_url(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-async fn exchange(p: &mut Profile, local: Snapshot) -> Result<Snapshot, String> {
+// v3 history readers ignore .order files. Keep one writer per device even on DAV
+// servers which acknowledge two concurrent conditional PUTs to the same path.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct FolderOrder {
+    at: u64,
+    slots: String,
+}
+
+impl FolderOrder {
+    fn account(member: &str) -> String {
+        use std::fmt::Write;
+        let raw = format!("catviewer-folders-v1:{member}");
+        let hash = ring::digest::digest(&ring::digest::SHA256, raw.as_bytes());
+        let mut out = String::with_capacity(64);
+        for b in hash.as_ref() {
+            write!(&mut out, "{b:02x}").unwrap();
+        }
+        out
+    }
+
+    fn valid(&self) -> bool {
+        let mut digits = self.slots.as_bytes().to_vec();
+        digits.sort_unstable();
+        (1..=32_503_680_000_000).contains(&self.at) && digits == b"0123456789"
+    }
+
+    fn data(&self, account: &str) -> Vec<u8> {
+        format!("{account}:{}:{}", self.at, self.slots).into_bytes()
+    }
+
+    fn parse(raw: &[u8], account: &str) -> Result<Self, String> {
+        let text = std::str::from_utf8(raw).map_err(|_| INVALID)?;
+        let (scope, rest) = text.split_once(':').ok_or(INVALID)?;
+        let (at, slots) = rest.split_once(':').ok_or(INVALID)?;
+        let value = Self {
+            at: at.parse().map_err(|_| INVALID)?,
+            slots: slots.to_owned(),
+        };
+        if scope != account || !value.valid() {
+            return Err(INVALID.into());
+        }
+        Ok(value)
+    }
+}
+
+async fn exchange(
+    p: &mut Profile,
+    local: Snapshot,
+    member: &str,
+    order: Option<FolderOrder>,
+) -> Result<(Snapshot, Result<Option<FolderOrder>, String>), String> {
     if p.token.trim().is_empty() {
         return Err("请填写应用密码".into());
     }
@@ -378,9 +441,20 @@ async fn exchange(p: &mut Profile, local: Snapshot) -> Result<Snapshot, String> 
         .user_agent("CatViewer")
         .build()
         .map_err(|_| NET)?;
+    let endpoint = dav_url(&p.address)?;
+    exchange_at(&client, &endpoint, p, local, member, order).await
+}
+
+async fn exchange_at(
+    client: &Client,
+    endpoint: &Url,
+    p: &mut Profile,
+    local: Snapshot,
+    member: &str,
+    order: Option<FolderOrder>,
+) -> Result<(Snapshot, Result<Option<FolderOrder>, String>), String> {
     let mut remote = Snapshot::new();
     let mut own = Snapshot::new();
-    let endpoint = dav_url(&p.address)?;
     if p.device.len() != 32 || !p.device.bytes().all(|b| b.is_ascii_hexdigit()) {
         p.device = format!("{:032x}", u128::from_be_bytes(random()?));
     }
@@ -514,7 +588,64 @@ async fn exchange(p: &mut Profile, local: Snapshot) -> Result<Snapshot, String> 
         };
         check(req.body(data).send().await.map_err(|_| NET)?.status())?;
     }
-    Ok(merged)
+    // A broken sidecar should never prevent history from reaching this device.
+    let folders = async {
+        let mut latest = None;
+        if !member.is_empty() {
+            let account = FolderOrder::account(member);
+            let pattern = regex::Regex::new(&format!(
+                r"(?:/|>)(cv3-[a-f0-9]{{32}}-[a-f0-9]{{32}}[.]{account}[.]order)<"
+            ))
+            .map_err(|_| INVALID)?;
+            let orders: std::collections::BTreeSet<_> = pattern
+                .captures_iter(&xml)
+                .map(|m| m[1].to_owned())
+                .collect();
+            if orders.len() > 64 {
+                return Err(INVALID.into());
+            }
+            let own_name = format!("{id}-{}.{account}.order", p.device.to_ascii_lowercase());
+            let mut own_tag = None;
+            for name in &orders {
+                let res = request(reqwest::Method::GET, name)?
+                    .send()
+                    .await
+                    .map_err(|_| NET)?;
+                check(res.status())?;
+                if name == &own_name {
+                    own_tag = res.headers().get("etag").cloned();
+                }
+                let text = body(res).await?;
+                if text.len() > 1024 {
+                    return Err(INVALID.into());
+                }
+                let file_key = keys.get(&name[..36]).ok_or(INVALID)?;
+                let entry =
+                    open_payload(&text, file_key, |plain| FolderOrder::parse(plain, &account))?;
+                latest = latest.max(Some(entry));
+            }
+            if let Some(value) = order
+                .filter(|v| v.valid() && latest.as_ref().is_none_or(|other| v.at > 1 && v > other))
+            {
+                let data = seal_payload(value.data(&account), key)?;
+                let req =
+                    request(reqwest::Method::PUT, &own_name)?.header("Content-Type", "text/plain");
+                let req = if orders.contains(&own_name) {
+                    req.header("If-Match", own_tag.ok_or(INVALID)?)
+                } else {
+                    if orders.len() >= 64 {
+                        return Err(INVALID.into());
+                    }
+                    req.header("If-None-Match", "*")
+                };
+                check(req.body(data).send().await.map_err(|_| NET)?.status())?;
+                latest = Some(value);
+            }
+        }
+        Ok::<_, String>(latest)
+    }
+    .await;
+    Ok((merged, folders))
 }
 
 #[cfg(windows)]
@@ -647,14 +778,16 @@ pub(crate) async fn history_sync(
     state: State<'_, AppState>,
     mut profile: Option<Profile>,
     automatic: bool,
-) -> Result<Option<Profile>, String> {
+    member: String,
+    order: Option<FolderOrder>,
+) -> Result<(Option<Profile>, Option<FolderOrder>, bool), String> {
     let _guard = AtomicBusyGuard::try_acquire(&RUNNING).ok_or("正在同步")?;
     let file = path(&state.data_dir);
     let saved = load_profile(&file)?;
     if automatic {
         profile = saved.as_ref().map(|s| s.profile.clone());
         if !profile.as_ref().is_some_and(|p| p.auto) {
-            return Ok(None);
+            return Ok((None, None, false));
         }
     }
     let Some(p) = profile.as_mut() else {
@@ -662,7 +795,7 @@ pub(crate) async fn history_sync(
         if file.exists() {
             std::fs::remove_file(file).map_err(|_| "无法移除同步设置")?
         }
-        return Ok(None);
+        return Ok((None, None, false));
     };
     let before = state.library.list()?;
     let mut records = local(&before);
@@ -676,7 +809,13 @@ pub(crate) async fn history_sync(
             p.device.clear();
         }
     }
-    let mut merged = exchange(p, records).await?;
+    let session = state.network.session();
+    let scope = if session.is_logged_in() && member == session.ipb_member_id {
+        member.as_str()
+    } else {
+        ""
+    };
+    let (mut merged, latest) = exchange(p, records, scope, order).await?;
     let _lock = PROFILE_LOCK.lock().map_err(|_| INVALID)?;
     if load_profile(&file)?.as_ref().map(|s| &s.removed) != saved.as_ref().map(|s| &s.removed) {
         return Err("本机记录有更新，请稍后重新同步".into());
@@ -694,10 +833,13 @@ pub(crate) async fn history_sync(
             },
         )?;
     }
-    if automatic {
-        return Ok(changed.then(Profile::default));
-    }
-    Ok(profile)
+    let result = if automatic {
+        changed.then(Profile::default)
+    } else {
+        profile
+    };
+    let order_failed = latest.is_err();
+    Ok((result, latest.ok().flatten(), order_failed))
 }
 
 #[cfg(test)]
@@ -818,6 +960,147 @@ mod tests {
         let saved = serde_json::to_value(p).unwrap();
         assert!(saved.get("key").is_none() && saved.get("gist").is_none());
     }
+    #[tokio::test]
+    async fn folder_dav_round_trip() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/CatViewer/",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let files = std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::<String, String>::new()));
+        let store = files.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (method, path, headers, data) =
+                    crate::auth::read_full_http_request(&mut s).await.unwrap();
+                let (status, body) = {
+                    let mut map = store.lock().unwrap();
+                    match method.as_str() {
+                        "PROPFIND" => {
+                            let names = map
+                                .keys()
+                                .map(|p| format!("<d:href>{p}</d:href>"))
+                                .collect::<String>();
+                            (207, format!("<d:multistatus>{names}</d:multistatus>"))
+                        }
+                        "GET" => (200, map[&path].clone()),
+                        "PUT" => {
+                            if map.contains_key(&path) {
+                                assert_eq!(headers["if-match"], "\"etag\"");
+                            } else {
+                                assert_eq!(headers["if-none-match"], "*");
+                            }
+                            map.insert(path, String::from_utf8(data).unwrap());
+                            (201, String::new())
+                        }
+                        _ => panic!("unexpected request"),
+                    }
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} OK\r\nETag: \"etag\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                s.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+        let mut a = Profile {
+            user: "demo".into(),
+            token: "test".into(),
+            ..Default::default()
+        };
+        let mut b = a.clone();
+        let old = FolderOrder {
+            at: 1,
+            slots: "9876543210".into(),
+        };
+        let next = FolderOrder {
+            at: 10,
+            slots: "9071234568".into(),
+        };
+        let latest = FolderOrder {
+            at: 11,
+            slots: "0123456789".into(),
+        };
+        macro_rules! sync {
+            ($p:expr,$member:expr,$order:expr) => {
+                exchange_at(&client, &url, $p, Snapshot::new(), $member, $order)
+                    .await
+                    .unwrap()
+                    .1
+                    .unwrap()
+            };
+        }
+        assert_eq!(sync!(&mut a, "42", Some(old.clone())), Some(old.clone()));
+        assert_eq!(sync!(&mut b, "42", None), Some(old.clone()));
+        assert_eq!(sync!(&mut b, "43", None), None);
+        assert_eq!(sync!(&mut b, "42", Some(next.clone())), Some(next.clone()));
+        assert_eq!(sync!(&mut a, "42", Some(old)), Some(next.clone()));
+        assert_eq!(
+            sync!(&mut a, "42", Some(latest.clone())),
+            Some(latest.clone())
+        );
+        assert_eq!(sync!(&mut b, "42", Some(next)), Some(latest));
+        {
+            let mut map = files.lock().unwrap();
+            assert_eq!(map.keys().filter(|p| p.ends_with(".order")).count(), 2);
+            for (path, body) in map.iter_mut().filter(|(p, _)| p.ends_with(".order")) {
+                assert!(body.starts_with("CV3."), "{path}");
+                *body = "bad".into();
+            }
+        }
+        let entry = fixture(5, 1000);
+        let history = Snapshot::from([(entry.url.clone(), entry)]);
+        let (merged, order) = exchange_at(&client, &url, &mut b, history, "42", None)
+            .await
+            .unwrap();
+        assert!(order.is_err());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(
+            exchange_at(&client, &url, &mut a, Snapshot::new(), "", None)
+                .await
+                .unwrap()
+                .0,
+            merged
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn folder_order_cross_platform() {
+        let key = aes(&STANDARD.encode((0..32).collect::<Vec<u8>>())).unwrap();
+        let fixture = "CV3.AAECAwQFBgcICQoLdDvnKvPcoHjoIqfv09AZD7vutQCTTjpEWVPWtyxeZdBlKZnLmPgir0XFTI7tskte3GpQv2qwwr9b9B18edKTjMoN8Urj4RZRLGSaXt+/NNEIvfhQRVdmXsUI77UpMahyaZx41ajUXU82";
+        let account = FolderOrder::account("42");
+        let order = open_payload(fixture, &key, |raw| FolderOrder::parse(raw, &account)).unwrap();
+        assert_eq!(order.at, 1700000000000);
+        assert_eq!(order.slots, "9071234568");
+        assert!(FolderOrder::parse(&order.data(&account), &FolderOrder::account("43")).is_err());
+        assert!(
+            FolderOrder::parse(format!("{account}:1:0000000000").as_bytes(), &account).is_err()
+        );
+        assert!(
+            order
+                > FolderOrder {
+                    at: order.at,
+                    slots: "0123456789".into()
+                }
+        );
+        assert!(
+            order
+                > FolderOrder {
+                    at: 1,
+                    slots: "9876543210".into()
+                }
+        );
+    }
+
     #[test]
     fn authentication_and_tamper() {
         let mut fixture_map = Snapshot::new();
@@ -834,6 +1117,27 @@ mod tests {
         assert_ne!(encode(&m, &key).unwrap(), data);
     }
     #[tokio::test]
+    #[ignore = "requires an isolated folder on a disposable WebDAV target via stdin"]
+    async fn disposable_order() {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        let (mut p, member, order, records): (Profile, String, Option<FolderOrder>, Vec<Record>) =
+            serde_json::from_str(&line).unwrap();
+        assert!(p.address.contains("/cv-order-"));
+        let mut local = Snapshot::new();
+        for item in records {
+            merge(&mut local, item).unwrap();
+        }
+        let (records, result) = exchange(&mut p, local, &member, order).await.unwrap();
+        let value = result.unwrap();
+        println!(
+            "ORDER:{} COUNT:{}",
+            serde_json::to_string(&value).unwrap(),
+            records.len()
+        );
+    }
+
+    #[tokio::test]
     #[ignore = "requires an explicitly configured disposable sync target via stdin"]
     async fn disposable_target() {
         use std::io::BufRead;
@@ -843,8 +1147,8 @@ mod tests {
         for item in records {
             merge(&mut m, item).unwrap();
         }
-        match exchange(&mut profile, m).await {
-            Ok(got) => println!("RESULT:{}", got.len()),
+        match exchange(&mut profile, m, "", None).await {
+            Ok((got, _)) => println!("RESULT:{}", got.len()),
             Err(e) => println!("ERROR:{e}"),
         }
     }

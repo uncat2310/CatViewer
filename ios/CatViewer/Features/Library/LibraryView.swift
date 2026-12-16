@@ -59,7 +59,7 @@ struct LibraryView: View {
             Group {
                 switch shelf {
                 case .cloud:
-                    cloudShelfContent
+                    cloudShelfContent.task { appState.syncHistory() }
                 case .local:
                     localListContent(
                         galleries: localFavorites,
@@ -213,6 +213,7 @@ struct LibraryView: View {
                         folders: cloud.result.value?.folders ?? [], selected: cloud.request.folder,
                         select: appState.selectCloudFolder, repository: appState.repository,
                         session: appState.session,
+                        orderChanged: { appState.syncHistory(700) },
                         renamed: { appState.cloudState.result.value?.renameFolder($0) }
                     )
                     .id(appState.session.cacheKey)

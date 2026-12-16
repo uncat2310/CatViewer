@@ -9,7 +9,7 @@
 
 选择设备直接下载。GitHub 的 `Download ZIP` 和 `Source code` 是源码，无需下载。
 
-| 点击下载 v3.1.10 | 系统要求与安装方法 |
+| 点击下载 v3.1.11 | 系统要求与安装方法 |
 | --- | --- |
 | **[Mac · DMG][mac]** | macOS 15+，Apple 芯片和 Intel 通用。拖入「应用程序」。[首次打开](macos/README.md#安装和更新) |
 | **[Windows · EXE][win]** | Windows 10 / 11 x64。双击运行便携版，需要 [WebView2](docs/windows.md#安装和更新)。 |
@@ -51,7 +51,7 @@ Mac 版未经 Apple 公证。 [文件校验与发布说明][release] · [历史�
 - **导入 Cookie**　在设置中选择「导入 Cookie」或「粘贴 Cookie」，直接粘贴整串内容。看到「已识别账号和登录密钥」后再确认保存。无需删除其他字段，请勿在截图或反馈中分享原文。
 - **接着读**　在「阅读历史」找回上次的位置。要在其他设备续读，在各端设置中填写同一个 WebDAV 地址、账号和应用密码，首次连接会自动创建 `CatViewer` 文件夹。更换应用密码后更新登录信息即可。
 - **同步范围**　按最近阅读时间合并进度。删除一条记录或清空历史也会同步。本地收藏和下载留在原设备。同步文件和自动生成的密钥保存在同一目录，请勿共享该目录。
-- **云端收藏**　使用站点账号同步。点「全部」或选择收藏夹筛选，桌面端点双箭头查看其余收藏夹。
+- **云端收藏**　名称和作品归属由站点保存。右侧三横杠可拖动排序，使用同一站点账号和同一 WebDAV 目录即可同步顺序。多端同时调整时，以最后一次拖动的顺序为准，清空历史不影响排序。点「全部」或选择收藏夹筛选，桌面端点双箭头查看其余收藏夹。
 - **图片画质**　标准画质使用站点按账号设置返回的图片。即使设置为 2560x，实际尺寸仍受图源限制。需要原始文件时，在设置里选择「优先原图」或「严格原图」。
 - **离线读**　下载完成后，从「下载」打开。需要把画册带到其他阅读器时，可导出 CBZ 或 ZIP。
 - **读本地文件**　Mac 上按 `⌘O`。Windows 上按 `Ctrl+O` 打开图片、CBZ 或 ZIP，按 `Ctrl+Shift+O` 打开图片文件夹。两端也可以直接拖入文件。
@@ -79,9 +79,9 @@ Mac 版未经 Apple 公证。 [文件校验与发布说明][release] · [历史�
 
 ## English
 
-CatViewer is an E-Hentai / ExHentai gallery reader with optional WebDAV reading history sync, favorites, offline downloads and CBZ/ZIP export. Deleting or clearing history also syncs. Keep the WebDAV folder private as it contains both the encrypted records and their key. Windows and Mac also open local images, folders and CBZ/ZIP archives. The [screenshots](#界面预览) show the Mac app with sample artwork.
+CatViewer is an E-Hentai / ExHentai gallery reader with optional WebDAV sync for reading history and per-account favorite folder order, favorites, offline downloads and CBZ/ZIP export. Deleting or clearing history also syncs. Keep the WebDAV folder private as it contains both the encrypted records and their key. Windows and Mac also open local images, folders and CBZ/ZIP archives. The [screenshots](#界面预览) show the Mac app with sample artwork.
 
-**Download v3.1.10** · [Mac DMG][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
+**Download v3.1.11** · [Mac DMG][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
 
 The universal Mac build requires macOS 15 or later. It is locally signed and has not been notarized by Apple. Windows 10/11 requires WebView2. Android requires 8.0 or later. The iOS/iPadOS 17+ package is unsigned and requires signing before installation. [Release notes and SHA-256 checksums][release]
 
@@ -91,8 +91,8 @@ Code · [GNU GPL-3.0-only](https://www.gnu.org/licenses/gpl-3.0.html)
 
 Tag data · [EhTagTranslation/Database](https://github.com/EhTagTranslation/Database) under [CC BY-NC-SA 3.0 CN](https://creativecommons.org/licenses/by-nc-sa/3.0/cn/)
 
-[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.10
-[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.10/CatViewer-macOS-Universal.dmg
-[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.10/CatViewer-Desktop_3.1.10_x64_portable.exe
-[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.10/CatViewer-Android_3.1.10.apk
-[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.10/CatViewer-iOS_3.1.10.ipa
+[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.11
+[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.11/CatViewer-macOS-Universal.dmg
+[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.11/CatViewer-Desktop_3.1.11_x64_portable.exe
+[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.11/CatViewer-Android_3.1.11.apk
+[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.11/CatViewer-iOS_3.1.11.ipa

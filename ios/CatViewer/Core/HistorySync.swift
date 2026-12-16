@@ -211,6 +211,34 @@ private final class HistoryDelegate: NSObject, URLSessionTaskDelegate {
   }
 }
 
+// Independent encrypted sidecars keep older history readers and clear-history compatible.
+struct SyncedFolderOrder: Equatable, Sendable {
+  let at: Int64
+  let slots: [Int]
+
+  static func account(_ member: String) -> String {
+    sha256Hex("catviewer-folders-v1:" + member)
+  }
+
+  func newer(than other: Self?) -> Bool {
+    guard let other else { return true }
+    return at == other.at ? other.slots.lexicographicallyPrecedes(slots) : at > other.at
+  }
+
+  func data(_ account: String) -> Data {
+    Data("\(account):\(at):\(slots.map(String.init).joined())".utf8)
+  }
+
+  static func parse(_ raw: Data, account: String) throws -> Self {
+    let fields = String(decoding: raw, as: UTF8.self).split(
+      separator: ":", omittingEmptySubsequences: false)
+    guard fields.count == 3, fields[0] == account, let at = Int64(fields[1]),
+      (1...32_503_680_000_000).contains(at), fields[2].utf8.sorted() == Array("0123456789".utf8)
+    else { throw HistoryTransport.invalid }
+    return Self(at: at, slots: fields[2].utf8.map { Int($0) - 48 })
+  }
+}
+
 enum HistoryTransport {
   typealias Snapshot = [String: HistoryRecord]
   static let invalid = CatError("云端同步文件缺失或损坏，已停止同步")
@@ -223,6 +251,9 @@ enum HistoryTransport {
     -> String
   {
     let data = try JSONEncoder().encode(Array(records.values))
+    return try seal(data, key: key)
+  }
+  static func seal(_ data: Data, key: SymmetricKey) throws -> String {
     guard let combined = try AES.GCM.seal(data, using: key).combined, combined.count <= 5_999_997
     else {
       throw CatError("阅读记录过多，已停止同步以免截断")
@@ -234,16 +265,22 @@ enum HistoryTransport {
   static func decode(_ text: String, key: SymmetricKey) throws
     -> [HistoryRecord]
   {
-    guard text.hasPrefix(prefix), text.utf8.count <= 8_000_000,
-      let data = Data(base64Encoded: String(text.dropFirst(prefix.count))),
-      let raw = try? AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key),
-      var records = try? JSONDecoder().decode([HistoryRecord].self, from: raw)
-    else { throw invalid }
+    let raw = try open(text, key: key)
+    guard var records = try? JSONDecoder().decode([HistoryRecord].self, from: raw) else {
+      throw invalid
+    }
     for i in records.indices {
       guard records[i].valid else { throw invalid }
       if records[i].page == 0 { records[i].meta = nil } else { records[i].meta?.sanitize() }
     }
     return records
+  }
+  static func open(_ text: String, key: SymmetricKey) throws -> Data {
+    guard text.hasPrefix(prefix), text.utf8.count <= 8_000_000,
+      let data = Data(base64Encoded: String(text.dropFirst(prefix.count))),
+      let raw = try? AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key)
+    else { throw invalid }
+    return raw
   }
   static func endpoint(_ p: HistoryProfile) throws -> URL {
     guard var url = URL(string: p.address), url.scheme == "https", url.host != nil, url.user == nil,
@@ -263,9 +300,10 @@ enum HistoryTransport {
   }
 
   static func exchange(
-    _ original: HistoryProfile, local: [String: LibraryEntry], deletions: [String: Int64]
+    _ original: HistoryProfile, local: [String: LibraryEntry], deletions: [String: Int64],
+    account: String?, order: SyncedFolderOrder?
   ) async throws -> (
-    HistoryProfile, Snapshot
+    HistoryProfile, Snapshot, SyncedFolderOrder?, Bool
   ) {
     let p = original
     guard !p.token.isEmpty else { throw CatError("请填写 WebDAV 应用密码") }
@@ -376,11 +414,50 @@ enum HistoryTransport {
       _ = try await request(
         "PUT", url.appendingPathComponent(filename), body: Data(text.utf8), tag: tag)
     }
-    return (p, merged)
+    // A failed order exchange must not block reading progress or clear pending edits.
+    do {
+      var latest: SyncedFolderOrder?
+      if let account {
+        let ending = ".\(account).order"
+        let pattern = try NSRegularExpression(
+          pattern: "(?:/|>)(cv3-[a-f0-9]{32}-[a-f0-9]{32}[.]\(account)[.]order)<")
+        let files = Set(
+          pattern.matches(in: xml, range: NSRange(xml.startIndex..., in: xml)).map {
+            (xml as NSString).substring(with: $0.range(at: 1))
+          })
+        guard files.count <= 64 else { throw invalid }
+        let ownName = "\(id)-\(p.device)" + ending
+        var ownTag: String?
+        for name in files.sorted() {
+          guard let fileKey = keys[String(name.prefix(36))] else { throw invalid }
+          let (body, response) = try await request("GET", url.appendingPathComponent(name))
+          guard body.count <= 1024, let text = String(data: body, encoding: .utf8) else {
+            throw invalid
+          }
+          if name == ownName { ownTag = response.value(forHTTPHeaderField: "ETag") }
+          let value = try SyncedFolderOrder.parse(open(text, key: fileKey), account: account)
+          if value.newer(than: latest) { latest = value }
+        }
+        if let order, order.newer(than: latest), latest == nil || order.at > 1 {
+          guard files.contains(ownName) ? ownTag != nil : files.count < 64 else { throw invalid }
+          let text = try seal(order.data(account), key: key)
+          _ = try await request(
+            "PUT", url.appendingPathComponent(ownName), body: Data(text.utf8), tag: ownTag)
+          latest = order
+        }
+      }
+      return (p, merged, latest, false)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      try Task.checkCancellation()
+      return (p, merged, nil, true)
+    }
   }
 }
 
 @MainActor @Observable final class HistorySync {
+  @ObservationIgnored var member: () -> String = { "" }
   var busy = false
   var message = "在其他设备上继续阅读"
   private var pending: Task<Void, Never>?
@@ -540,8 +617,13 @@ enum HistoryTransport {
     let queued = deletions
     let changes = UserDefaults.standard.string(forKey: active) == connection.device ? queued : [:]
     let before = await store.loadAsync()
-    let (connected, records) = try await Task.detached(priority: .utility) {
-      try await HistoryTransport.exchange(connection, local: before, deletions: changes)
+    let folders = CloudFolderOrder(member: member())
+    let order = folders.synced
+    let account = folders.member.isEmpty ? nil : SyncedFolderOrder.account(folders.member)
+    let (connected, records, latestOrder, orderFailed) = try await Task.detached(priority: .utility)
+    {
+      try await HistoryTransport.exchange(
+        connection, local: before, deletions: changes, account: account, order: order)
     }.value
     guard queued == deletions else {
       pendingAfterRun = true
@@ -552,9 +634,14 @@ enum HistoryTransport {
       UserDefaults.standard.set(connected.auto, forKey: marker)
       UserDefaults.standard.set(connected.device, forKey: active)
     }
+    if let latestOrder, member() == folders.member, folders.synced == order, latestOrder != order {
+      folders.receive(latestOrder)
+    }
     if let latest = store.applyHistory(records, before: before) { update(latest) }
     if !queued.isEmpty { deletions = [:] }
-    message = "上次同步 " + Date().formatted(date: .abbreviated, time: .shortened)
+    message =
+      orderFailed
+      ? "阅读记录已同步，收藏夹排序待重试" : "上次同步 " + Date().formatted(date: .abbreviated, time: .shortened)
     return connected
   }
 }
@@ -678,7 +765,7 @@ struct HistorySyncForm: View {
               value.auto = enabled
             }))
       } footer: {
-        Text("删除和清空阅读历史也会同步到其他设备。")
+        Text("同步阅读历史和同一站点账号的收藏夹顺序。删除和清空历史也会同步。")
       }
       Section {
         if let error { Text(error).foregroundStyle(.red) }

@@ -813,6 +813,7 @@ fun ShelfScreen(
     val shelfValue by vm.shelf.collectAsStateWithLifecycle()
     val shelf = enumOr(shelfValue, Shelf.Cloud)
     LaunchedEffect(shelf) {
+        if (shelf == Shelf.Cloud) vm.app.historySync.schedule()
         if (shelf == Shelf.History) {
             vm.app.historySync.schedule()
             delay(6000)

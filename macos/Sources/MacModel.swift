@@ -68,6 +68,7 @@ final class MacModel {
         account = MacAccount(service: network)
         repository = GalleryRepository(network: network, downloads: files, imageCache: covers)
         queue = Downloads(store: files, repository: repository, initialProxy: initial.proxy)
+        historySync.member = { [weak self] in self?.session.member ?? "" }
         account.identityChanged = { [weak self] hadAccount in
             guard let self else { return }
             self.queue.pauseAll()

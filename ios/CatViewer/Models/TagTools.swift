@@ -437,6 +437,21 @@ struct CloudFolderOrder {
     var defaults: UserDefaults = .standard
     private var key: String { "cloudFolderOrder.v1." + member }
 
+    static let received = Notification.Name("CatViewer.folderOrderReceived")
+    private var clock: String { key + ".at" }
+    var synced: SyncedFolderOrder? {
+        let at = Int64(defaults.integer(forKey: clock))
+        guard at > 0, let saved else { return nil }
+        return SyncedFolderOrder(at: at, slots: saved)
+    }
+
+    func receive(_ value: SyncedFolderOrder) {
+        guard value.slots.sorted() == Array(0..<10), !member.isEmpty else { return }
+        defaults.set(value.slots, forKey: key)
+        defaults.set(value.at, forKey: clock)
+        NotificationCenter.default.post(name: Self.received, object: member)
+    }
+
     var saved: [Int]? {
         guard !member.isEmpty, let order = defaults.array(forKey: key) as? [Int],
             order.sorted() == Array(0..<10)
@@ -446,7 +461,8 @@ struct CloudFolderOrder {
 
     func save(_ slots: [Int]) {
         guard !member.isEmpty, slots.sorted() == Array(0..<10) else { return }
-        defaults.set(slots, forKey: key)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        receive(SyncedFolderOrder(at: max(now, (synced?.at ?? 0) + 1), slots: slots))
     }
 
     func ordered(_ folders: [FavoriteFolder]) -> [FavoriteFolder] {
@@ -455,10 +471,16 @@ struct CloudFolderOrder {
         return saved.compactMap { bySlot[$0] }
     }
 
-    func pinInitialOrder(_ folders: [FavoriteFolder]) {
-        if folders.count == 10, saved == nil {
-            save(folders.sorted(by: FavoriteFolder.namedFirst).map(\.slot))
-        }
+    // v3.1.10 saved both automatic and dragged orders without a timestamp.
+    @discardableResult
+    func pinInitialOrder(_ folders: [FavoriteFolder]) -> Bool {
+        guard !member.isEmpty, defaults.object(forKey: clock) == nil || saved == nil else { return false }
+        let initial = folders.sorted(by: FavoriteFolder.namedFirst).map(\.slot)
+        guard initial.sorted() == Array(0..<10) else { return false }
+        let legacy = saved.map { $0 != initial } ?? false
+        if saved == nil { defaults.set(initial, forKey: key) }
+        defaults.set(legacy ? 1 : 0, forKey: clock)
+        return legacy
     }
 }
 
@@ -608,6 +630,7 @@ struct CloudFoldersBar: View {
     let select: (Int?) -> Void
     let repository: GalleryRepository
     let session: Session
+    let orderChanged: () -> Void
     let renamed: (FavoriteFolder) -> Void
     @State private var remembered: [Int: String] = [:]
     @State private var managing = false
@@ -629,14 +652,18 @@ struct CloudFoldersBar: View {
     }
 
     private func reorder(_ slots: [Int]) {
+        guard slots != order else { return }
         preferences.save(slots)
         manualOrder = slots
+        orderChanged()
     }
 
     private func rename(_ slot: Int, _ name: String) async throws {
         let before = order
         try await repository.renameFolder(slot: slot, name: name, session: session)
-        reorder(before)
+        if preferences.saved == nil {
+            preferences.receive(SyncedFolderOrder(at: 0, slots: before))
+        }
         remembered[slot] = name
         renamed(FavoriteFolder(slot: slot, label: name))
     }
@@ -724,8 +751,14 @@ struct CloudFoldersBar: View {
             .fixedSize().help("管理收藏夹")
         }
         .onChange(of: folders, initial: true) { _, loaded in
-            preferences.pinInitialOrder(loaded)
+            if preferences.pinInitialOrder(loaded) { orderChanged() }
             for folder in loaded { remembered[folder.slot] = folder.label }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: CloudFolderOrder.received)) { event in
+            if !managing, event.object as? String == session.member { manualOrder = preferences.saved }
+        }
+        .onChange(of: managing) { _, _ in
+            manualOrder = preferences.saved
         }
         .sheet(item: $editing) { folder in
             CloudInputSheet(folder: folder, submit: rename)
