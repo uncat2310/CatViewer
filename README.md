@@ -87,7 +87,7 @@ The universal Mac build requires macOS 15 or later. It is locally signed and has
 
 ## License
 
-Code · [GNU GPL-3.0-only](https://www.gnu.org/licenses/gpl-3.0.html)
+Original code · [MITNC-1.0](LICENSE)
 
 Tag data · [EhTagTranslation/Database](https://github.com/EhTagTranslation/Database) under [CC BY-NC-SA 3.0 CN](https://creativecommons.org/licenses/by-nc-sa/3.0/cn/)
 

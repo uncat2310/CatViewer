@@ -45,4 +45,4 @@ macOS / Linux 在 `android/` 下将 `.\gradlew.bat` 换成 `sh ./gradlew`。Rele
 
 [Download the Android APK](https://github.com/uncat2310/CatViewer/releases/download/v3.1.16/CatViewer-Android_3.1.16.apk) for Android 8.0 or later. Open it on your device and confirm installation. Use **Settings → Software Update** to check for updates. The Kotlin and Jetpack Compose app supports volume-key page turns, background downloads, local and cloud favorites, and CBZ/ZIP export.
 
-Build with JDK 17 and Android SDK 36 using the [Gradle tasks above](#构建和测试). Sign your own release APK before installing it. [GPL-3.0-only](https://www.gnu.org/licenses/gpl-3.0.html)
+Build with JDK 17 and Android SDK 36 using the [Gradle tasks above](#构建和测试). Sign your own release APK before installing it. [MITNC-1.0](../LICENSE)
