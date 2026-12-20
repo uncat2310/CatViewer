@@ -53,7 +53,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.squareup.okhttp3:okhttp:5.3.2")
-    implementation("org.jsoup:jsoup:1.20.1")
+    implementation("org.jsoup:jsoup:1.23.2")
     implementation("androidx.work:work-runtime-ktx:2.10.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")

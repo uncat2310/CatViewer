@@ -123,7 +123,7 @@ impl Source {
             let mut entries = Vec::new();
             for i in 0..archive.len() {
                 let item = archive.by_index_raw(i).map_err(|_| BAD_ZIP)?;
-                let name = item.name().replace('\\', "/");
+                let name = item.name().map_err(|_| BAD_ZIP)?.replace('\\', "/");
                 if !item.is_file()
                     || item.is_symlink()
                     || !image(Path::new(&name))
