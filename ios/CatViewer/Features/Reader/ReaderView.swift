@@ -1448,11 +1448,15 @@ private final class PhotoSaveBridge: NSObject {
                     return
                 }
                 do {
+                    // PhotoKit rejects our opaque .image cache paths even with a GIF type hint.
+                    let data = try await Task.detached(priority: .userInitiated) {
+                        try Data(contentsOf: url, options: .mappedIfSafe)
+                    }.value
                     try await PHPhotoLibrary.shared().performChanges {
                         let options = PHAssetResourceCreationOptions()
                         options.uniformTypeIdentifier = type.identifier
                         options.originalFilename = "CatViewer." + (type.preferredFilenameExtension ?? "gif")
-                        PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: options)
+                        PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: options)
                     }
                     completion(nil)
                 } catch { completion(error) }

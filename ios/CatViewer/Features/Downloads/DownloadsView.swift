@@ -66,8 +66,6 @@ struct DownloadsView: View {
                                     ForEach(archiveItems) { item in
                                         ArchiveDownloadCardView(
                                             item: item,
-                                            fileURL: appState.downloadManager.archiveFileURL(for: item),
-                                            onCancel: { appState.downloadManager.cancelArchiveDownload(id: item.id) },
                                             onDelete: { appState.downloadManager.removeArchiveItem(id: item.id) }
                                         )
                                     }
@@ -86,7 +84,8 @@ struct DownloadsView: View {
                                 ForEach(records) { record in
                                     DownloadCardView(
                                         record: record,
-                                        snapshot: appState.downloadManager.progressByKey[record.gallery.key] ?? DownloadProgressSnapshot(),
+                                        snapshot: appState.downloadManager.progressByKey[record.gallery.key]
+                                            ?? DownloadProgressSnapshot(),
                                         isExporting: exportingKey == record.gallery.key,
                                         exportAvailable: exportingKey == nil,
                                         onRead: { appState.openReader(gallery: record.gallery, offline: true) },
@@ -109,9 +108,11 @@ struct DownloadsView: View {
         }
         .navigationTitle("下载")
         .navigationBarTitleDisplayMode(.large)
-        .alert("移除离线下载？", isPresented: Binding(
-            get: { deleteTarget != nil },
-            set: { if !$0 { deleteTarget = nil } }
+        .alert(
+            "移除离线下载？",
+            isPresented: Binding(
+                get: { deleteTarget != nil },
+                set: { if !$0 { deleteTarget = nil } }
             ), presenting: deleteTarget
         ) { target in
             Button("取消", role: .cancel) {}
@@ -160,7 +161,7 @@ private struct DownloadCardView: View {
     private var percent: Int { Int((progress * 100).rounded()) }
 
     private var errorMessage: String? {
-        if case let .failed(msg) = snapshot.status, !finished { return msg }
+        if case .failed(let msg) = snapshot.status, !finished { return msg }
         return nil
     }
 
@@ -189,32 +190,44 @@ private struct DownloadCardView: View {
                     HStack(spacing: 6) {
                         StatusPill(text: statusBadge.0, background: statusBadge.1, foreground: statusBadge.2)
                         let rate = snapshot.status == .running ? formatTransferRate(snapshot.bytesPerSec) : ""
-                        Text(rate.isEmpty ? "\(completed)/\(total) 页 (\(percent)%)" : "\(completed)/\(total) 页 · \(rate)")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(CatTheme.inkSecondary)
-                            .lineLimit(1)
+                        Text(
+                            rate.isEmpty ? "\(completed)/\(total) 页 (\(percent)%)" : "\(completed)/\(total) 页 · \(rate)"
+                        )
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(CatTheme.inkSecondary)
+                        .lineLimit(1)
                     }
 
                     ProgressView(value: progress)
-                        .tint(finished ? CatTheme.success : (errorMessage != nil ? CatTheme.destructive : CatTheme.accent))
+                        .tint(
+                            finished ? CatTheme.success : (errorMessage != nil ? CatTheme.destructive : CatTheme.accent)
+                        )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 Menu {
-                    Button { onDetail() } label: {
+                    Button {
+                        onDetail()
+                    } label: {
                         Label("查看画廊详情", systemImage: "info.circle")
                     }
-                    Button { onExport("cbz") } label: {
+                    Button {
+                        onExport("cbz")
+                    } label: {
                         Label("导出 CBZ", systemImage: "doc.zipper")
                     }
                     .disabled(!finished || !exportAvailable)
-                    Button { onExport("zip") } label: {
+                    Button {
+                        onExport("zip")
+                    } label: {
                         Label("导出 ZIP", systemImage: "archivebox")
                     }
                     .disabled(!finished || !exportAvailable)
                     Divider()
-                    Button(role: .destructive) { onDelete() } label: {
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
                         Label("移除下载", systemImage: "trash")
                     }
                 } label: {
@@ -286,74 +299,159 @@ private struct ArchiveFile: Transferable {
     }
 }
 
-struct ArchiveShareLink: View {
-    let url: URL
+/// The offer in Details and the saved transfer in Downloads use the same actions and status.
+struct ArchiveTransferRow: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @ScaledMetric(relativeTo: .subheadline) private var symbolSize: CGFloat = 18
+
+    let item: ArchiveDownloadItem?
+    let title: String
+    let detail: String
+    let onDownload: (() -> Void)?
 
     var body: some View {
-        ShareLink(item: ArchiveFile(url: url), preview: SharePreview(url.lastPathComponent)) {
-            Label("分享或保存", systemImage: "square.and.arrow.up")
+        let fileURL = item.flatMap { appState.downloadManager.archiveFileURL(for: $0) }
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+
+        VStack(alignment: .leading, spacing: 8) {
+            layout {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline).foregroundStyle(CatTheme.inkPrimary)
+                    status(saved: fileURL != nil)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(CatTheme.inkSecondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+
+                actions(fileURL: fileURL)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .fixedSize()
+            }
+
+            if let item, item.status == .downloading, item.totalBytes > 0 {
+                HStack(spacing: 8) {
+                    ProgressView(value: item.progress)
+                        .accessibilityLabel("\(title)下载进度")
+                    Text(item.progress, format: .percent.precision(.fractionLength(0)))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(CatTheme.inkSecondary)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+            }
+            if let failure {
+                Text(failure)
+                    .font(.footnote)
+                    .foregroundStyle(CatTheme.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
+    }
+
+    private var failure: String? {
+        guard let item, case .failed(let message) = item.status, !item.status.isCancelled else { return nil }
+        return message
+    }
+
+    @ViewBuilder
+    private func status(saved: Bool) -> some View {
+        if let item, saved {
+            let savedLabel = Label("已保存", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(CatTheme.success)
+            if item.sizeHint.isEmpty {
+                savedLabel
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        savedLabel
+                        Text(item.sizeHint)
+                    }
+                    .fixedSize()
+                    VStack(alignment: .leading, spacing: 4) {
+                        savedLabel
+                        Text(item.sizeHint)
+                    }
+                }
+            }
+        } else if let item, item.status.isActive {
+            if item.totalBytes > 0 {
+                Text("\(formatBytes(item.bytesWritten)) / \(formatBytes(item.totalBytes))")
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text(item.status == .resolving ? "正在准备下载…" : "下载中 · \(formatBytes(item.bytesWritten))")
+                }
+            }
+        } else if item?.status.isCancelled == true && onDownload == nil {
+            Text(detail.isEmpty ? "已取消" : "已取消 · \(detail)")
+        } else if !detail.isEmpty {
+            Text(detail)
+        }
+    }
+
+    @ViewBuilder
+    private func actions(fileURL: URL?) -> some View {
+        if let fileURL {
+            ShareLink(item: ArchiveFile(url: fileURL), preview: SharePreview(fileURL.lastPathComponent)) {
+                actionLabel("分享", symbol: "square.and.arrow.up")
+            }
+            .accessibilityLabel("分享或保存\(title)")
+        } else if let item, item.status.isActive {
+            Button(role: .destructive) {
+                appState.downloadManager.cancelArchiveDownload(id: item.id)
+            } label: {
+                actionLabel("取消", symbol: "xmark")
+            }
+            .tint(CatTheme.inkSecondary)
+            .accessibilityLabel("取消下载\(title)")
+        } else if let onDownload {
+            Button(action: onDownload) {
+                actionLabel(failure == nil ? "下载" : "重试", symbol: failure == nil ? "arrow.down" : "arrow.clockwise")
+            }
+            .accessibilityLabel(failure == nil ? "下载\(title)" : "重新下载\(title)")
+        }
+    }
+
+    private func actionLabel(_ text: String, symbol: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .frame(width: symbolSize, height: symbolSize)
+                .accessibilityHidden(true)
+            Text(text)
+        }
+        .font(.subheadline.weight(.semibold))
+        .frame(minWidth: 60)
     }
 }
 
 private struct ArchiveDownloadCardView: View {
     let item: ArchiveDownloadItem
-    let fileURL: URL?
-    let onCancel: () -> Void
     let onDelete: () -> Void
     @State private var confirmRemoval = false
 
-    private var statusBadge: (String, Color, Color) {
-        switch item.status {
-        case .resolving: return ("解析中", CatTheme.accentSoft, CatTheme.accent)
-        case .downloading: return ("后台下载中", CatTheme.accentSoft, CatTheme.accent)
-        case .completed: return ("已保存", CatTheme.successSoft, CatTheme.success)
-        case .failed: return ("已停止", CatTheme.destructiveSoft, CatTheme.destructive)
-        }
-    }
-
-    private var errorText: String? {
-        if case let .failed(msg) = item.status { return msg }
-        return nil
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: "doc.zipper")
                     .font(.title3)
-                    .foregroundStyle(item.isOriginal ? CatTheme.accent : CatTheme.inkSecondary)
-                    .frame(width: 38, height: 38)
-                    .background(CatTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.galleryTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(CatTheme.inkPrimary)
-                        .lineLimit(2)
-
-                    HStack(spacing: 6) {
-                        StatusPill(text: statusBadge.0, background: statusBadge.1, foreground: statusBadge.2)
-                        Text(item.kindLabel)
-                            .font(.caption)
-                            .foregroundStyle(CatTheme.inkSecondary)
-                        if item.totalBytes > 0 {
-                            Text("\(formatBytes(item.bytesWritten)) / \(formatBytes(item.totalBytes))")
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(CatTheme.inkSecondary)
-                                .lineLimit(1)
-                        } else if !item.sizeHint.isEmpty {
-                            Text(item.sizeHint)
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(CatTheme.inkSecondary)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(CatTheme.accent)
+                    .accessibilityHidden(true)
+                Text(item.galleryTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CatTheme.inkPrimary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 Button {
                     confirmRemoval = true
@@ -373,33 +471,7 @@ private struct ArchiveDownloadCardView: View {
                 }
             }
 
-            if item.status.isActive && item.totalBytes > 0 {
-                ProgressView(value: item.progress)
-                    .tint(CatTheme.accent)
-            }
-
-            if let err = errorText {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(CatTheme.destructive)
-                    .lineLimit(2)
-            }
-
-            if let url = fileURL {
-                ArchiveShareLink(url: url)
-                Text("已存至「文件」App")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if item.status.isActive {
-                HStack {
-                    Button("取消下载", role: .destructive, action: onCancel)
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                    if item.totalBytes <= 0 {
-                        ProgressView().accessibilityLabel(statusBadge.0)
-                    }
-                }
-            }
+            ArchiveTransferRow(item: item, title: item.kindLabel, detail: item.sizeHint, onDownload: nil)
         }
         .padding(12)
         .catCard()

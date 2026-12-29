@@ -33,13 +33,20 @@ enum ArchiveDownloadStatus: Codable, Equatable, Sendable {
     var isActive: Bool {
         self == .resolving || self == .downloading
     }
+
+    // Older versions persisted both cancellation messages as failed transfers.
+    static let cancelled = Self.failed("已取消下载")
+
+    var isCancelled: Bool {
+        self == .cancelled || self == .failed("下载已取消。")
+    }
 }
 
 struct ArchiveDownloadItem: Codable, Equatable, Identifiable, Sendable {
-    let id: String // "\(galleryKey)_\(optionType)"
+    let id: String  // "\(galleryKey)_\(optionType)"
     let galleryKey: String
     let galleryTitle: String
-    let optionType: String // "org" | "res"
+    let optionType: String  // "org" | "res"
     let sizeHint: String
     var status: ArchiveDownloadStatus
     var bytesWritten: Int64
@@ -50,7 +57,8 @@ struct ArchiveDownloadItem: Codable, Equatable, Identifiable, Sendable {
     var fileReady: Bool = false
 
     private enum CodingKeys: String, CodingKey {
-        case id, galleryKey, galleryTitle, optionType, sizeHint, status, bytesWritten, totalBytes, fileName, addedAt, attemptID
+        case id, galleryKey, galleryTitle, optionType, sizeHint, status, bytesWritten, totalBytes, fileName, addedAt,
+            attemptID
     }
 
     // The gallery/format key survives retries. Old background tasks used just that key.
@@ -276,7 +284,7 @@ final class DownloadManager {
                 await self.metadataLoad?.value
                 guard var item = self.transferringArchive(description) else { return }
                 self.activeArchiveTasks.removeValue(forKey: item.id)
-                item.status = .failed(error.isCancellationError ? "下载已取消。" : error.userMessage)
+                item.status = error.isCancellationError ? .cancelled : .failed(error.userMessage)
                 item.fileReady = false
                 self.archiveItems[item.id] = item
                 self.recomputeActiveCount()
@@ -285,7 +293,8 @@ final class DownloadManager {
         }
         archiveBridge.onEventsComplete = {
             Task { @MainActor in
-                BackgroundSessionCoordinator.shared.finishSystemEvents(for: BackgroundSessionCoordinator.archiveSessionID)
+                BackgroundSessionCoordinator.shared.finishSystemEvents(
+                    for: BackgroundSessionCoordinator.archiveSessionID)
             }
         }
 
@@ -296,7 +305,7 @@ final class DownloadManager {
         config.allowsExpensiveNetworkAccess = true
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
-        config.timeoutIntervalForResource = 60 * 60 * 4 // Up to 4 hours for huge multi-GB archives
+        config.timeoutIntervalForResource = 60 * 60 * 4  // Up to 4 hours for huge multi-GB archives
         self.archiveSession = URLSession(configuration: config, delegate: archiveBridge, delegateQueue: nil)
     }
 
@@ -389,7 +398,7 @@ final class DownloadManager {
         activeArchiveTasks.removeValue(forKey: id)
         if var item = archiveItems[id], item.status.isActive {
             if pendingFileSaves.contains(item.taskDescription) { removeArchiveFile(item) }
-            item.status = .failed("已取消下载")
+            item.status = .cancelled
             item.fileReady = false
             archiveItems[id] = item
             recomputeActiveCount()
@@ -465,7 +474,7 @@ final class DownloadManager {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try? fm.createDirectory(at: metaURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             guard let data = try? Data(contentsOf: metaURL),
-                  let decoded = try? JSONDecoder().decode([ArchiveDownloadItem].self, from: data)
+                let decoded = try? JSONDecoder().decode([ArchiveDownloadItem].self, from: data)
             else { return [:] }
             var map: [String: ArchiveDownloadItem] = [:]
             for var item in decoded {
@@ -514,7 +523,8 @@ final class DownloadManager {
             archiveItems[item.id] = item
         }
         let staleCandidates = archiveItems.values.filter {
-            $0.status == .downloading && activeArchiveTasks[$0.id] == nil && !pendingFileSaves.contains($0.taskDescription)
+            $0.status == .downloading && activeArchiveTasks[$0.id] == nil
+                && !pendingFileSaves.contains($0.taskDescription)
         }
         if !staleCandidates.isEmpty {
             let dir = archivesDir
@@ -529,7 +539,9 @@ final class DownloadManager {
                 return ready
             }.value
             for item in staleCandidates {
-                guard var current = transferringArchive(item.taskDescription), activeArchiveTasks[item.id] == nil else { continue }
+                guard var current = transferringArchive(item.taskDescription), activeArchiveTasks[item.id] == nil else {
+                    continue
+                }
                 if existingIDs.contains(item.id) {
                     current.status = .completed
                     current.fileReady = true
@@ -744,14 +756,15 @@ final class DownloadManager {
                     return try await repo.prepareDownload(
                         gallery: gallery, number: page, quality: quality, target: dest,
                         session: session, metaMinutes: prefs.metaMinutes)
+                },
+                completed: { bytes in
+                    completed += 1
+                    emit(completedCount: completed, addedBytes: bytes)
+                    if prefs.wifiOnlyDownload && !isOnWiFi {
+                        throw CatError("已切换到非 Wi-Fi 网络，下载已暂停。")
+                    }
                 }
-            ) { bytes in
-                completed += 1
-                emit(completedCount: completed, addedBytes: bytes)
-                if prefs.wifiOnlyDownload && !isOnWiFi {
-                    throw CatError("已切换到非 Wi-Fi 网络，下载已暂停。")
-                }
-            }
+            )
         } catch {
             failure = error.isCancellationError ? .paused : .failed(error.userMessage)
         }

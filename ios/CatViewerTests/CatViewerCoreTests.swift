@@ -1,5 +1,6 @@
 import CryptoKit
 import XCTest
+
 @testable import CatViewer
 
 final class CatViewerCoreTests: XCTestCase {
@@ -97,8 +98,10 @@ final class CatViewerCoreTests: XCTestCase {
     }
 
     func testNamedFoldersBeforeNumberedFolders() {
-        let slots = [FavoriteFolder(slot: 9, label: "Favorites 9"), FavoriteFolder(slot: 2, label: "Travel"),
-                     FavoriteFolder(slot: 0, label: ""), FavoriteFolder(slot: 5, label: "Art")]
+        let slots = [
+            FavoriteFolder(slot: 9, label: "Favorites 9"), FavoriteFolder(slot: 2, label: "Travel"),
+            FavoriteFolder(slot: 0, label: ""), FavoriteFolder(slot: 5, label: "Art"),
+        ]
         XCTAssertEqual(slots.sorted(by: FavoriteFolder.namedFirst).map(\.slot), [2, 5, 0, 9])
     }
 
@@ -175,8 +178,9 @@ final class CatViewerCoreTests: XCTestCase {
         let stub = Gallery(url: url, title: "Test", pages: 100)
         _ = store.toggleFavorite(gallery: stub)
         let read = try XCTUnwrap(store.recordProgress(gallery: stub, page: 7))
-        var g = Gallery(url: url, title: "Test", cover: "https://ehgt.org/x.jpg", category: "Manga",
-                        pages: 100, language: "Chinese", rating: "4.7", posted: "2026-01-01")
+        var g = Gallery(
+            url: url, title: "Test", cover: "https://ehgt.org/x.jpg", category: "Manga",
+            pages: 100, language: "Chinese", rating: "4.7", posted: "2026-01-01")
         g.catalogTags = [try XCTUnwrap(CatalogTag("language:chinese", color: 12))]
         let rich = HistoryRecord(LibraryEntry(gallery: g, page: 6, timestamp: read.timestamp - 1))
         let merged = HistoryRecord(read).merging(rich)
@@ -196,7 +200,8 @@ final class CatViewerCoreTests: XCTestCase {
 
     func testHistoryInteroperability() throws {
         let key = SymmetricKey(data: Data((0..<32).map(UInt8.init)))
-        let text = "CV3.AAECAwQFBgcICQoLHHn0breJ4CGvKeP/wZpCQqyzqlyVFSsdUUmK93pGZ50wIp3Tn/Agq0CRSdqwvgca"
+        let text =
+            "CV3.AAECAwQFBgcICQoLHHn0breJ4CGvKeP/wZpCQqyzqlyVFSsdUUmK93pGZ50wIp3Tn/Agq0CRSdqwvgca"
             + "wnsU5C66xvgFtWxwYJeAnJUe6lijsEEEb3aQWtujLJhZ7axATFJkRN+c6u5CwY69+8hp1pRx+CqsLEPvA/4e"
             + "4x6ytkYBNDS/M5lo5A=="
         let result = try HistoryTransport.decode(text, key: key)
@@ -281,8 +286,10 @@ final class CatViewerCoreTests: XCTestCase {
         let shown = group.fillingMissingColors(from: [list], palette: ["other:sample": 0xabcdef])
         XCTAssertEqual(shown.colors["full color"], 0x3377cc)
         XCTAssertEqual(shown.colors["sample"], 0)
-        XCTAssertTrue(TagGroup(namespace: "artist", tags: ["full color"]).fillingMissingColors(from: [list]).colors.isEmpty)
-        let session = try Session.fromCookies("Cookie: ipb_member_id=123;\nCookie: ipb_pass_hash=\"abcde123\"; sk=key12")
+        XCTAssertTrue(
+            TagGroup(namespace: "artist", tags: ["full color"]).fillingMissingColors(from: [list]).colors.isEmpty)
+        let session = try Session.fromCookies(
+            "Cookie: ipb_member_id=123;\nCookie: ipb_pass_hash=\"abcde123\"; sk=key12")
         XCTAssertEqual(session.member, "123")
         XCTAssertEqual(session.hash, "abcde123")
         XCTAssertEqual(session.accessKey, "key12")
@@ -297,8 +304,9 @@ final class CatViewerCoreTests: XCTestCase {
             missing: IndexSet([2, 7, 20]), quality: .standard, requested: 1,
             prepare: { page in
                 page == 2 ? .cached(0) : .transfer { Int64(page) }
-            }
-        ) { results.append($0) }
+            },
+            completed: { results.append($0) }
+        )
         XCTAssertEqual(results, [0, 7, 20])
         XCTAssertEqual(DownloadPipeline.workers(quality: .original, requested: 8), 1)
     }
@@ -323,6 +331,35 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertTrue(SavedSearch("", 2).valid)
         XCTAssertTrue(item.title.hasPrefix(query + " · 排除"))
         XCTAssertTrue(SavedSearch("", GalleryCategory.allMask ^ 2).title.hasPrefix("仅看"))
+    }
+
+    func testArchiveOffersDistinguishExplicitlyFreeFromUnknownCosts() {
+        let original = ArchiveOption(type: "org", description: "", size: "9.68 MiB", cost: "203 GP")
+        XCTAssertEqual(original.kindLabel, "原图归档")
+        XCTAssertEqual(original.offer(), "9.68 MiB · 203 GP")
+        XCTAssertEqual(original.offer(stacked: true), "9.68 MiB\n203 GP")
+        XCTAssertFalse(original.isFree)
+
+        let resample = ArchiveOption(type: "res", description: "", size: "824.1 KiB", cost: " Free! ")
+        XCTAssertEqual(resample.kindLabel, "重采样归档")
+        XCTAssertEqual(resample.offer(), "824.1 KiB · 免费")
+        XCTAssertTrue(resample.isFree)
+
+        for cost in ["费用由站点结算", "17 GP", "10 Credits", "Not free", ""] {
+            let offer = ArchiveOption(type: "res", description: "", size: "", cost: cost)
+            XCTAssertFalse(offer.isFree)
+            XCTAssertEqual(offer.offer(), cost)
+        }
+    }
+
+    func testCancelledArchiveIsNotShownAsATransferError() throws {
+        for status in [ArchiveDownloadStatus.cancelled, .failed("下载已取消。")] {
+            let restored = try JSONDecoder().decode(ArchiveDownloadStatus.self, from: JSONEncoder().encode(status))
+            XCTAssertTrue(restored.isCancelled)
+            XCTAssertFalse(restored.isActive)
+        }
+        XCTAssertFalse(ArchiveDownloadStatus.failed("网络连接已中断").isCancelled)
+        XCTAssertFalse(ArchiveDownloadStatus.completed.isCancelled)
     }
 
     func testArchiveCallbacksBelongToOneAttemptAndPhase() throws {
@@ -373,11 +410,14 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(Array(store.missingPages(for: record)), [1, 2, 3, 4, 5])
         let dir = store.pageFileURL(gallery: gallery, page: 1, quality: .standard).deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        for name in ["00001.image", "00004.image", "2.image", "000002.image", "+0003.image", "00006.image", "00005.tmp"] {
+        for name in [
+            "00001.image", "00004.image", "2.image", "000002.image", "+0003.image", "00006.image", "00005.tmp",
+        ] {
             try Data([1]).write(to: dir.appendingPathComponent(name))
         }
         try Data().write(to: dir.appendingPathComponent("00002.image"))
-        try FileManager.default.createDirectory(at: dir.appendingPathComponent("00005.image"), withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("00005.image"), withIntermediateDirectories: false)
         XCTAssertEqual(Array(store.missingPages(for: record)), [2, 3, 5])
         XCTAssertEqual(store.downloadedCount(for: record), 2)
         XCTAssertEqual(store.downloadedCount(for: DownloadRecord(gallery: gallery, quality: .original)), 0)
@@ -386,9 +426,9 @@ final class CatViewerCoreTests: XCTestCase {
     func testGalleryLinksKeepOriginAndTokenAfterNormalization() throws {
         let base = try XCTUnwrap(URL(string: "https://exhentai.org/"))
         let html = """
-        <div class="itg"><div class="gl1t"><a href="https://bad.invalid/g/4/0123456789/">bad</a>
-        <a href="/g/42/abcde12345/?p=1#top">Good</a></div></div>
-        """
+            <div class="itg"><div class="gl1t"><a href="https://bad.invalid/g/4/0123456789/">bad</a>
+            <a href="/g/42/abcde12345/?p=1#top">Good</a></div></div>
+            """
         let gallery = try XCTUnwrap(HTMLParser.catalog(base: base, html: html).galleries.first)
         XCTAssertEqual(gallery.url, "https://exhentai.org/g/42/abcde12345/")
         XCTAssertEqual(gallery.key, "exhentai.org_42")
@@ -399,9 +439,11 @@ final class CatViewerCoreTests: XCTestCase {
     func testBrowseStateSnapshotsAndFailuresPreservePaging() {
         let request = CatalogRequest(site: .public)
         let url = request.url().appendingQueryItem(name: "next", value: "32")
-        let item = Catalog(galleries: [], url: url, first: nil, previous: nil, next: nil,
-                           last: nil, folders: [], resultCount: "")
-        let previous = BrowseState(request: request, pages: [1: request.url()], appendingMore: true, scrollResetToken: 2)
+        let item = Catalog(
+            galleries: [], url: url, first: nil, previous: nil, next: nil,
+            last: nil, folders: [], resultCount: "")
+        let previous = BrowseState(
+            request: request, pages: [1: request.url()], appendingMore: true, scrollResetToken: 2)
         let loading = previous.replacingResult(LoadState(busy: true))
         XCTAssertFalse(loading.appendingMore)
         XCTAssertEqual(loading.scrollResetToken, 2)
@@ -498,12 +540,12 @@ final class CatViewerCoreTests: XCTestCase {
 
     func testHTMLDocumentEntitiesAndLineBreaks() {
         let html = #"""
-        <div id="root">
-            <p class="lead">Cats &amp; Dogs &#39;2026&#39; &#x3042;</p>
-            <div class="c6">Line 1<br>Line 2<br/>Line 3</div>
-            <script>var x = "<div>ignored</div>";</script>
-        </div>
-        """#
+            <div id="root">
+                <p class="lead">Cats &amp; Dogs &#39;2026&#39; &#x3042;</p>
+                <div class="c6">Line 1<br>Line 2<br/>Line 3</div>
+                <script>var x = "<div>ignored</div>";</script>
+            </div>
+            """#
         let doc = HTMLDocument.parse(html)
         XCTAssertEqual(doc.first(class: "lead")?.text, "Cats & Dogs '2026' あ")
         XCTAssertEqual(doc.first(class: "c6")?.textWithLineBreaks, "Line 1\nLine 2\nLine 3")
@@ -538,7 +580,8 @@ final class CatViewerCoreTests: XCTestCase {
     }
 
     func testSessionCookiesAndExHentaiScoping() throws {
-        let session = try Session.fromCookies("ipb_member_id=424242; ipb_pass_hash=abcd1234efgh5678; igneous=pass999; sk=key123")
+        let session = try Session.fromCookies(
+            "ipb_member_id=424242; ipb_pass_hash=abcd1234efgh5678; igneous=pass999; sk=key123")
         XCTAssertTrue(session.connected)
         XCTAssertTrue(session.privateReady)
 
@@ -568,27 +611,27 @@ final class CatViewerCoreTests: XCTestCase {
     func testCatalogHTMLParsing() throws {
         let base = URL(string: "https://e-hentai.org/")!
         let html = #"""
-        <div class="searchtext">Found 42 results.</div>
-        <table class="itg">
-          <tr>
-            <td class="gl1c"><div class="cn">Manga</div></td>
-            <td class="gl2c">
-              <div class="glthumb"><img data-src="https://ehgt.org/t/aa/bb/cover.jpg" /></div>
-              <div id="posted_1001">2026-12-01 12:00</div>
-              <div class="ir" style="background-position: -16px -1px"></div>
-            </td>
-            <td class="gl3c">
-              <a href="https://e-hentai.org/g/1001/abcdef0123/">
-                <div class="glink">[Artist] Sample Book &amp; More</div>
-              </a>
-              <div class="gtw" title="artist:example" style="color:#f1f1f1;border-color:#5f0000;background:radial-gradient(#5f0000,#7F0000) !important"></div>
-              <div class="gt" title="language:chinese">chinese</div>
-            </td>
-            <td class="gl4c"><div>64 pages</div></td>
-          </tr>
-        </table>
-        <a id="dnext" href="https://e-hentai.org/?next=1001">Next</a>
-        """#
+            <div class="searchtext">Found 42 results.</div>
+            <table class="itg">
+              <tr>
+                <td class="gl1c"><div class="cn">Manga</div></td>
+                <td class="gl2c">
+                  <div class="glthumb"><img data-src="https://ehgt.org/t/aa/bb/cover.jpg" /></div>
+                  <div id="posted_1001">2026-12-01 12:00</div>
+                  <div class="ir" style="background-position: -16px -1px"></div>
+                </td>
+                <td class="gl3c">
+                  <a href="https://e-hentai.org/g/1001/abcdef0123/">
+                    <div class="glink">[Artist] Sample Book &amp; More</div>
+                  </a>
+                  <div class="gtw" title="artist:example" style="color:#f1f1f1;border-color:#5f0000;background:radial-gradient(#5f0000,#7F0000) !important"></div>
+                  <div class="gt" title="language:chinese">chinese</div>
+                </td>
+                <td class="gl4c"><div>64 pages</div></td>
+              </tr>
+            </table>
+            <a id="dnext" href="https://e-hentai.org/?next=1001">Next</a>
+            """#
 
         let catalog = try HTMLParser.catalog(base: base, html: html)
         XCTAssertEqual(catalog.galleries.count, 1)
@@ -606,36 +649,36 @@ final class CatViewerCoreTests: XCTestCase {
     func testDetailHTMLParsing() throws {
         let base = URL(string: "https://e-hentai.org/g/1001/abcdef0123/")!
         let html = #"""
-        <h1 id="gn">Sample Gallery</h1>
-        <h1 id="gj">サンプル</h1>
-        <div id="gd1"><div style="background:transparent url(https://ehgt.org/t/aa/bb/cover.jpg) 0 0 no-repeat"></div></div>
-        <div id="gdc"><div class="cs">Doujinshi</div></div>
-        <div id="gdn"><a href="#">CatUploader</a></div>
-        <div id="gdd"><table>
-          <tr><td>Posted:</td><td>2026-12-10 08:30</td></tr>
-          <tr><td>Language:</td><td>Chinese TR</td></tr>
-          <tr><td>File Size:</td><td>128.4 MiB</td></tr>
-          <tr><td>Length:</td><td>40 pages</td></tr>
-        </table></div>
-        <div id="rating_label">Average: 4.85</div>
-        <div id="rating_count">312</div>
-        <div id="favcount">120 times</div>
-        <div id="taglist"><table>
-          <tr><td class="tc">artist:</td><td><a href="#">neko_sensei</a></td></tr>
-        </table></div>
-        <div id="gdt">
-          <a href="https://e-hentai.org/s/1122334455/1001-1">
-            <div style="width:100px; height:140px; background:transparent url(https://ehgt.org/m/sheet.jpg) -200px 0px no-repeat"></div>
-          </a>
-        </div>
-        <div id="cdiv">
-          <div class="c1">
-            <div class="c3">Posted on 10 December 2026 by <a href="#">ReaderOne</a></div>
-            <div class="c6">Great artwork!<br>Loved page 12.</div>
-          </div>
-        </div>
-        <script>popUp('https://e-hentai.org/archiver.php?gid=1001&amp;token=abcdef0123&amp;or=xyz', 480, 320)</script>
-        """#
+            <h1 id="gn">Sample Gallery</h1>
+            <h1 id="gj">サンプル</h1>
+            <div id="gd1"><div style="background:transparent url(https://ehgt.org/t/aa/bb/cover.jpg) 0 0 no-repeat"></div></div>
+            <div id="gdc"><div class="cs">Doujinshi</div></div>
+            <div id="gdn"><a href="#">CatUploader</a></div>
+            <div id="gdd"><table>
+              <tr><td>Posted:</td><td>2026-12-10 08:30</td></tr>
+              <tr><td>Language:</td><td>Chinese TR</td></tr>
+              <tr><td>File Size:</td><td>128.4 MiB</td></tr>
+              <tr><td>Length:</td><td>40 pages</td></tr>
+            </table></div>
+            <div id="rating_label">Average: 4.85</div>
+            <div id="rating_count">312</div>
+            <div id="favcount">120 times</div>
+            <div id="taglist"><table>
+              <tr><td class="tc">artist:</td><td><a href="#">neko_sensei</a></td></tr>
+            </table></div>
+            <div id="gdt">
+              <a href="https://e-hentai.org/s/1122334455/1001-1">
+                <div style="width:100px; height:140px; background:transparent url(https://ehgt.org/m/sheet.jpg) -200px 0px no-repeat"></div>
+              </a>
+            </div>
+            <div id="cdiv">
+              <div class="c1">
+                <div class="c3">Posted on 10 December 2026 by <a href="#">ReaderOne</a></div>
+                <div class="c6">Great artwork!<br>Loved page 12.</div>
+              </div>
+            </div>
+            <script>popUp('https://e-hentai.org/archiver.php?gid=1001&amp;token=abcdef0123&amp;or=xyz', 480, 320)</script>
+            """#
 
         let detail = try HTMLParser.detail(base: base, html: html)
         XCTAssertEqual(detail.gallery.title, "Sample Gallery")
@@ -658,7 +701,9 @@ final class CatViewerCoreTests: XCTestCase {
 
     func testLanguageTokenHelpers() {
         XCTAssertEqual(extractLanguageToken(from: "artist:neko language:chinese"), "chinese")
-        XCTAssertEqual(applyLanguageToken(to: "artist:neko language:chinese", language: "japanese"), "artist:neko language:japanese")
+        XCTAssertEqual(
+            applyLanguageToken(to: "artist:neko language:chinese", language: "japanese"),
+            "artist:neko language:japanese")
         XCTAssertEqual(applyLanguageToken(to: "language:english", language: nil), "")
     }
 
@@ -669,15 +714,17 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual(readerPageOrder(page: 99, total: 10, stride: 2, ahead: 2, backwards: true), [10, 9, 8, 7])
 
         let now = Date()
-        XCTAssertTrue(shouldAutoRetryPrefetch(errorMessage: "连接超时", attempts: 0, now: now, nextRetryAt: now, urgent: true))
-        XCTAssertFalse(shouldAutoRetryPrefetch(errorMessage: "图片配额已用完", attempts: 0, now: now, nextRetryAt: now, urgent: true))
+        XCTAssertTrue(
+            shouldAutoRetryPrefetch(errorMessage: "连接超时", attempts: 0, now: now, nextRetryAt: now, urgent: true))
+        XCTAssertFalse(
+            shouldAutoRetryPrefetch(errorMessage: "图片配额已用完", attempts: 0, now: now, nextRetryAt: now, urgent: true))
     }
 
     func testRandomizedReaderModeSwitchingAndSpreadInvariants() {
         // Deterministic PRNG for reproducible fuzzing across 2,000+ random transitions.
         var rngState: UInt64 = 0xC47_2026_1213
         func nextRand(_ upper: Int) -> Int {
-            rngState = rngState &* 6364136223846793005 &+ 1442695040888963407
+            rngState = rngState &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Int((rngState >> 33) % UInt64(max(1, upper)))
         }
 
@@ -696,7 +743,9 @@ final class CatViewerCoreTests: XCTestCase {
                 case 1:
                     // Step forward or backward
                     let delta = nextRand(2) == 0 ? 1 : -1
-                    if let dest = readerStepPage(current: currentPage, delta: delta, totalPages: totalPages, mode: currentMode) {
+                    if let dest = readerStepPage(
+                        current: currentPage, delta: delta, totalPages: totalPages, mode: currentMode)
+                    {
                         XCTAssertTrue((1...safeTotal).contains(dest))
                         currentPage = dest
                     }
@@ -710,7 +759,8 @@ final class CatViewerCoreTests: XCTestCase {
                     let rawSlot = nextRand(count + 6) - 2
                     let spread = readerSpread(atVisualSlot: rawSlot, totalPages: totalPages, mode: currentMode)
                     XCTAssertFalse(spread.visualPages.isEmpty)
-                    XCTAssertTrue(spread.firstPage >= 1 && spread.lastPage <= safeTotal && spread.firstPage <= spread.lastPage)
+                    XCTAssertTrue(
+                        spread.firstPage >= 1 && spread.lastPage <= safeTotal && spread.firstPage <= spread.lastPage)
                     if currentMode == .rightToLeft && spread.visualPages.count == 2 {
                         XCTAssertEqual(spread.visualPages, [spread.lastPage, spread.firstPage])
                     } else {
@@ -775,7 +825,7 @@ final class CatViewerCoreTests: XCTestCase {
         let boundaries = [
             PageBoundary(startIndex: 0, page: 5),
             PageBoundary(startIndex: 25, page: 6),
-            PageBoundary(startIndex: 48, page: 7)
+            PageBoundary(startIndex: 48, page: 7),
         ]
         XCTAssertEqual(boundaries.pageNumber(forItemIndex: 0, fallback: 1), 5)
         XCTAssertEqual(boundaries.pageNumber(forItemIndex: 24, fallback: 1), 5)
@@ -785,11 +835,13 @@ final class CatViewerCoreTests: XCTestCase {
         XCTAssertEqual([PageBoundary]().pageNumber(forItemIndex: 10, fallback: 3), 3)
 
         let adjusted = boundaries.adjustingForRemoval(at: 10)
-        XCTAssertEqual(adjusted, [
-            PageBoundary(startIndex: 0, page: 5),
-            PageBoundary(startIndex: 24, page: 6),
-            PageBoundary(startIndex: 47, page: 7)
-        ])
+        XCTAssertEqual(
+            adjusted,
+            [
+                PageBoundary(startIndex: 0, page: 5),
+                PageBoundary(startIndex: 24, page: 6),
+                PageBoundary(startIndex: 47, page: 7),
+            ])
 
         let g1 = Gallery(url: "https://e-hentai.org/g/1001/abcdef0123/", title: "One")
         let g2 = Gallery(url: "https://e-hentai.org/g/1002/abcdef0123/", title: "Two")
@@ -810,7 +862,7 @@ final class CatViewerCoreTests: XCTestCase {
             resultCount: "Found 3 results."
         )
         let cat2 = Catalog(
-            galleries: [g2, g3], // g2 is duplicate
+            galleries: [g2, g3],  // g2 is duplicate
             url: page2URL,
             first: page1URL,
             previous: page1URL,
@@ -836,7 +888,9 @@ final class CatViewerCoreTests: XCTestCase {
         let first = try XCTUnwrap(URL(string: "https://example.org/?page=1"))
         let second = try XCTUnwrap(URL(string: "https://example.org/?page=2"))
         func page(_ url: URL, next: URL) -> Catalog {
-            Catalog(galleries: [], url: url, first: first, previous: nil, next: next, last: nil, folders: [], resultCount: "")
+            Catalog(
+                galleries: [], url: url, first: first, previous: nil, next: next, last: nil, folders: [],
+                resultCount: "")
         }
         let base = page(first, next: second)
         XCTAssertNil(base.mergingNext(page(second, next: second)).catalog.next)
@@ -882,16 +936,16 @@ final class CatViewerCoreTests: XCTestCase {
     func testCatalogPageCountDoesNotConcatenatePostedTime() throws {
         let base = URL(string: "https://e-hentai.org/")!
         let html = """
-        <html><body><div class="itg gltc">
-          <div class="gl1t">
-            <a href="https://e-hentai.org/g/123456/abcdef1234/"><div class="glink">Sample Book</div></a>
-            <div class="gl5t">
-              <div><div class="cs">Doujinshi</div><div id="posted_123456">2026-12-13 22:30</div></div>
-              <div><div class="ir" style="background-position:0px -1px"></div><div>145 pages</div></div>
-            </div>
-          </div>
-        </div></body></html>
-        """
+            <html><body><div class="itg gltc">
+              <div class="gl1t">
+                <a href="https://e-hentai.org/g/123456/abcdef1234/"><div class="glink">Sample Book</div></a>
+                <div class="gl5t">
+                  <div><div class="cs">Doujinshi</div><div id="posted_123456">2026-12-13 22:30</div></div>
+                  <div><div class="ir" style="background-position:0px -1px"></div><div>145 pages</div></div>
+                </div>
+              </div>
+            </div></body></html>
+            """
         let catalog = try HTMLParser.catalog(base: base, html: html)
         XCTAssertEqual(catalog.galleries.count, 1)
         XCTAssertEqual(catalog.galleries[0].pages, 145)

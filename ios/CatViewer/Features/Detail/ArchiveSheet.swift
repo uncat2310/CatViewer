@@ -5,6 +5,8 @@ struct ArchiveSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @ScaledMetric(relativeTo: .body) private var compactHeight: CGFloat = 352
+
     let gallery: Gallery
     let archiveURL: URL
 
@@ -38,40 +40,66 @@ struct ArchiveSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationBackground(CatTheme.canvas)
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.height(compactHeight), .large])
         .presentationDragIndicator(.visible)
         .task(id: appState.session) { await loadOptions() }
     }
 
     private func archiveList(_ options: ArchiveOptions) -> some View {
-        List {
-            Section {
-                Text(gallery.title).font(.headline)
-                if !options.balance.isEmpty {
-                    LabeledContent(
-                        "账户余额",
-                        value: options.balance
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(gallery.title)
+                        .font(.headline)
+                        .foregroundStyle(CatTheme.inkPrimary)
+                    if !options.balance.isEmpty {
+                        let balance = options.balance
                             .replacingOccurrences(of: "Current funds:", with: "", options: .caseInsensitive)
-                            .trimmingCharacters(in: .whitespaces)
-                    )
-                    .monospacedDigit()
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        Text("账户余额  \(balance)")
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .foregroundStyle(CatTheme.inkSecondary)
+                    }
                 }
-            }
 
-            Section {
+                VStack(spacing: 0) {
+                    ForEach(options.options) { option in
+                        if option.id != options.options.first?.id { Divider() }
+                        ArchiveTransferRow(
+                            item: appState.downloadManager.archiveItem(
+                                galleryKey: gallery.key, optionType: option.type),
+                            title: option.kindLabel,
+                            detail: option.offer(stacked: dynamicTypeSize.isAccessibilitySize)
+                        ) {
+                            if option.isFree {
+                                startBackgroundDownload(options: options, option: option)
+                            } else {
+                                pendingDownload = option
+                            }
+                        }
+                        .padding(.vertical, 14)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .catCard(cornerRadius: 16)
+
                 if let actionError {
                     Label(actionError, systemImage: "exclamationmark.triangle")
                         .font(.callout)
                         .foregroundStyle(CatTheme.destructive)
                 }
-                ForEach(options.options) { option in
-                    archiveRow(option, in: options)
-                }
-            } footer: {
-                Text("开始下载后可以关闭此页、切换应用或锁屏。归档会自动保存到「文件」App 的本机存储 → CatViewer → Archives，也可在「下载」页分享。")
+
+                Text("支持后台下载，完成后可在「下载」页分享。\n保存位置为「文件」中的 CatViewer → Archives。")
+                    .font(.footnote)
+                    .foregroundStyle(CatTheme.inkSecondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
         }
-        .listStyle(.insetGrouped)
+        .scrollBounceBehavior(.basedOnSize)
         .alert(
             "确认下载归档？",
             isPresented: Binding(
@@ -82,72 +110,8 @@ struct ArchiveSheet: View {
             Button("取消", role: .cancel) {}
             Button("确认下载") { startBackgroundDownload(options: options, option: option) }
         } message: { option in
-            Text("「\(gallery.title)」的\(option.type == "org" ? "原图归档" : "重采样归档") · \(option.cost)。提交后取消下载可能仍会产生费用。")
+            Text("\(option.kindLabel) · \(option.cost)\n「\(gallery.title)」\n确认后即使取消下载，也可能产生费用。")
         }
-    }
-
-    private func archiveRow(_ option: ArchiveOption, in options: ArchiveOptions) -> some View {
-        let task = appState.downloadManager.archiveItem(galleryKey: gallery.key, optionType: option.type)
-        let free =
-            option.cost.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
-            .caseInsensitiveCompare("free") == .orderedSame
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-            : AnyLayout(HStackLayout(spacing: 12))
-
-        return VStack(alignment: .leading, spacing: 10) {
-            layout {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(option.type == "org" ? "原图归档 (Original)" : "重采样归档 (Resample)")
-                        .font(.headline)
-                    Text([option.size, free ? "免费" : option.cost].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if let task, task.status.isActive {
-                    Button("取消下载", role: .destructive) {
-                        appState.downloadManager.cancelArchiveDownload(id: task.id)
-                    }
-                    .buttonStyle(.bordered)
-                } else if let task, let url = appState.downloadManager.archiveFileURL(for: task) {
-                    ArchiveShareLink(url: url)
-                } else {
-                    Button("下载", systemImage: "arrow.down.circle") {
-                        if free {
-                            startBackgroundDownload(options: options, option: option)
-                        } else {
-                            pendingDownload = option
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityLabel(option.type == "org" ? "下载原图归档" : "下载重采样归档")
-                }
-            }
-            .controlSize(.large)
-
-            if let task, task.status.isActive {
-                if task.totalBytes > 0 {
-                    ProgressView(value: task.progress) {
-                        Text("\(formatBytes(task.bytesWritten)) / \(formatBytes(task.totalBytes))")
-                    } currentValueLabel: {
-                        Text(task.progress, format: .percent.precision(.fractionLength(0)))
-                    }
-                    .monospacedDigit()
-                } else {
-                    HStack {
-                        ProgressView()
-                        Text(task.status == .resolving ? "正在获取下载地址…" : "后台下载中 · \(formatBytes(task.bytesWritten))")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 4)
     }
 
     private func loadOptions() async {
@@ -174,8 +138,25 @@ struct ArchiveSheet: View {
                     option: option
                 )
             } catch {
-                actionError = error.userMessage
+                // A transfer error is already shown in its row. Preflight errors have no transfer.
+                let item = appState.downloadManager.archiveItem(galleryKey: gallery.key, optionType: option.type)
+                if item?.status != .failed(error.userMessage) { actionError = error.userMessage }
             }
         }
+    }
+}
+
+extension ArchiveOption {
+    var kindLabel: String { type == "org" ? "原图归档" : "重采样归档" }
+
+    var isFree: Bool {
+        cost.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+            .caseInsensitiveCompare("free") == .orderedSame
+    }
+
+    func offer(stacked: Bool = false) -> String {
+        [size, isFree ? "免费" : cost]
+            .filter { !$0.isEmpty }
+            .joined(separator: stacked ? "\n" : " · ")
     }
 }
