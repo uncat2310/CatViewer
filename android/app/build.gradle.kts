@@ -11,8 +11,8 @@ android {
         applicationId = "org.ehviewer.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 39
-        versionName = "3.1.16"
+        versionCode = 40
+        versionName = "3.1.17"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
@@ -52,9 +52,12 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("com.squareup.okhttp3:okhttp:5.3.2")
     implementation("org.jsoup:jsoup:1.23.2")
     implementation("androidx.work:work-runtime-ktx:2.10.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

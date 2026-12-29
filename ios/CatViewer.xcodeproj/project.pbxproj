@@ -31,12 +31,14 @@
 		79D12E2BCF2FBA931F07D3D4 /* DownloadsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A400ECBC02C898E6CCD1A3FD /* DownloadsView.swift */; };
 		4129829F8C6657AAB8F87A65 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72A2B82C816ADE896D66434A /* LibraryView.swift */; };
 		FBBC45566686AC4C0ADA0A51 /* ReaderPageWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343F564B3423275D9B2056AD /* ReaderPageWindow.swift */; };
+		A7DADA128FD33A54FC02B0B0 /* ReaderAnimation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7DADA128FD33A54FC02B0A0 /* ReaderAnimation.swift */; };
 		851C42FFE2E85B1DCB1573CB /* ReaderSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 923F1601F135DF533B734AB5 /* ReaderSettingsSheet.swift */; };
 		09DFAC452EB3B53B073BFA61 /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E61F75D9530181A55E781ABC /* ReaderView.swift */; };
 		CC8019B4B14E6BCE77985276 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EEFB940BC635861F2D74F77 /* SettingsView.swift */; };
 		51B875C0E70C45C7146ECE97 /* WebLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9752FDAB4BB499960E3725EF /* WebLoginView.swift */; };
 		ED41729016B6A9A53F3EFB89 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCE5B62BCE2840E2D75296AB /* Models.swift */; };
 		E865CA70056C1BDECB67286A /* CatViewerCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99384DBD9F634944BA16CBFD /* CatViewerCoreTests.swift */; };
+		A7DADA128FD33A54FC02B0B1 /* ReaderAnimationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7DADA128FD33A54FC02B0A1 /* ReaderAnimationTests.swift */; };
 		C9F8C6DBC08687741AF8373F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0E57C17DD2B4E9C8B47CCB4F /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 /* Begin PBXContainerItemProxy section */
@@ -77,12 +79,14 @@
 		A400ECBC02C898E6CCD1A3FD /* DownloadsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DownloadsView.swift; path = "CatViewer/Features/Downloads/DownloadsView.swift"; sourceTree = SOURCE_ROOT; };
 		72A2B82C816ADE896D66434A /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LibraryView.swift; path = "CatViewer/Features/Library/LibraryView.swift"; sourceTree = SOURCE_ROOT; };
 		343F564B3423275D9B2056AD /* ReaderPageWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReaderPageWindow.swift; path = "CatViewer/Features/Reader/ReaderPageWindow.swift"; sourceTree = SOURCE_ROOT; };
+		A7DADA128FD33A54FC02B0A0 /* ReaderAnimation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReaderAnimation.swift; path = "CatViewer/Features/Reader/ReaderAnimation.swift"; sourceTree = SOURCE_ROOT; };
 		923F1601F135DF533B734AB5 /* ReaderSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReaderSettingsSheet.swift; path = "CatViewer/Features/Reader/ReaderSettingsSheet.swift"; sourceTree = SOURCE_ROOT; };
 		E61F75D9530181A55E781ABC /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReaderView.swift; path = "CatViewer/Features/Reader/ReaderView.swift"; sourceTree = SOURCE_ROOT; };
 		3EEFB940BC635861F2D74F77 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsView.swift; path = "CatViewer/Features/Settings/SettingsView.swift"; sourceTree = SOURCE_ROOT; };
 		9752FDAB4BB499960E3725EF /* WebLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WebLoginView.swift; path = "CatViewer/Features/Settings/WebLoginView.swift"; sourceTree = SOURCE_ROOT; };
 		FCE5B62BCE2840E2D75296AB /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Models.swift; path = "CatViewer/Models/Models.swift"; sourceTree = SOURCE_ROOT; };
 		99384DBD9F634944BA16CBFD /* CatViewerCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CatViewerCoreTests.swift; path = "CatViewerTests/CatViewerCoreTests.swift"; sourceTree = SOURCE_ROOT; };
+		A7DADA128FD33A54FC02B0A1 /* ReaderAnimationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ReaderAnimationTests.swift; path = "CatViewerTests/ReaderAnimationTests.swift"; sourceTree = SOURCE_ROOT; };
 		0E57C17DD2B4E9C8B47CCB4F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = "CatViewer/Resources/Assets.xcassets"; sourceTree = SOURCE_ROOT; };
 		07F3F4CBA10D9FE5A7CB6E01 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = "CatViewer/Resources/Info.plist"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
@@ -136,6 +140,7 @@
 				A400ECBC02C898E6CCD1A3FD /* DownloadsView.swift */,
 				72A2B82C816ADE896D66434A /* LibraryView.swift */,
 				343F564B3423275D9B2056AD /* ReaderPageWindow.swift */,
+				A7DADA128FD33A54FC02B0A0 /* ReaderAnimation.swift */,
 				923F1601F135DF533B734AB5 /* ReaderSettingsSheet.swift */,
 				E61F75D9530181A55E781ABC /* ReaderView.swift */,
 				3EEFB940BC635861F2D74F77 /* SettingsView.swift */,
@@ -153,6 +158,7 @@
 			isa = PBXGroup;
 			children = (
 				99384DBD9F634944BA16CBFD /* CatViewerCoreTests.swift */,
+				A7DADA128FD33A54FC02B0A1 /* ReaderAnimationTests.swift */,
 			);
 			name = CatViewerTests;
 			sourceTree = "<group>";
@@ -260,6 +266,7 @@
 				79D12E2BCF2FBA931F07D3D4 /* DownloadsView.swift in Sources */,
 				4129829F8C6657AAB8F87A65 /* LibraryView.swift in Sources */,
 				FBBC45566686AC4C0ADA0A51 /* ReaderPageWindow.swift in Sources */,
+				A7DADA128FD33A54FC02B0B0 /* ReaderAnimation.swift in Sources */,
 				851C42FFE2E85B1DCB1573CB /* ReaderSettingsSheet.swift in Sources */,
 				09DFAC452EB3B53B073BFA61 /* ReaderView.swift in Sources */,
 				CC8019B4B14E6BCE77985276 /* SettingsView.swift in Sources */,
@@ -274,6 +281,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E865CA70056C1BDECB67286A /* CatViewerCoreTests.swift in Sources */,
+				A7DADA128FD33A54FC02B0B1 /* ReaderAnimationTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -291,10 +299,10 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 30118;
+				CURRENT_PROJECT_VERSION = 30119;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 3.1.16;
+				MARKETING_VERSION = 3.1.17;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -311,10 +319,10 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 30118;
+				CURRENT_PROJECT_VERSION = 30119;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 3.1.16;
+				MARKETING_VERSION = 3.1.17;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";

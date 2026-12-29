@@ -5,16 +5,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>CatViewer for macOS</title>
     <sparkle:bundleIdentifier>org.ehviewer.macos</sparkle:bundleIdentifier>
     <item>
-      <title>CatViewer 3.1.16</title>
-      <sparkle:version>30118</sparkle:version>
-      <sparkle:shortVersionString>3.1.16</sparkle:shortVersionString>
+      <title>CatViewer 3.1.17</title>
+      <sparkle:version>30119</sparkle:version>
+      <sparkle:shortVersionString>3.1.17</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown">- 安卓优化列表、预览和阅读图片加载，减少重复请求。
-- 安卓修复预览分页变化后找不到图片的问题，加强下载完整性检查。其他平台同步版本号。</description>
-      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.16/CatViewer-macOS-Universal.dmg" length="7103488" type="application/octet-stream" sparkle:edSignature="oLACU03lW2A9N+Ns5cZNzmc6t/QE72G3ZCm3dSKSmOSzADpY5Dp4agbE+8xr5+kgCsS9YShTyQwDN+dpy4uPBw=="></enclosure>
+      <description sparkle:format="markdown">- 四端阅读器支持 GIF 自动播放，双页、条漫和离线阅读都能看。
+- 减少翻页时的重复解码，修复 iPhone 和 iPad 保存动图时只剩首帧的问题。</description>
+      <enclosure url="https://github.com/uncat2310/CatViewer/releases/download/v3.1.17/CatViewer-macOS-Universal.dmg" length="7154688" type="application/octet-stream" sparkle:edSignature="zoFBxSX0ML0MJN5zks0ylVLaYIbPxieLAMEXAkGcCAEGzlU+h4O/tCEkNGaCiM29JauU06NF6WIHVgs24wmoBA=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: a7j9uly6WOkO2w+hjj+0VWOq/77mpZqCGM2tyHlhRmYtYcXH3slUMqtdE/Q+MO7lqQUzVGnzPqexq2tNr9bwAA==
-length: 1323
+edSignature: 8SCd8w1gFio3nDXG5bza88i6KvBRuFTQ3rAmYxWOAbf9d1jRthtECwCpheKgJl3Mcmu+cPUvVmUntw81eH+UCw==
+length: 1309
 -->

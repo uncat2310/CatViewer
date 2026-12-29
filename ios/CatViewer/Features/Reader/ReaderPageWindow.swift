@@ -112,6 +112,7 @@ struct PageMedia: Equatable {
     let image: PlatformImage
     let aspectRatio: CGFloat
     let revision: Int
+    var animation: ReaderAnimation? = nil
 }
 
 /// Isolated per-page observable box so offscreen prefetch completions never invalidate the visible page.
@@ -119,6 +120,7 @@ struct PageMedia: Equatable {
 @Observable
 final class PageSlotState {
     var state: LoadState<PageMedia> = LoadState(busy: true)
+    var isInSpread = false
 }
 
 @MainActor
@@ -202,13 +204,15 @@ final class ReaderPageWindow {
         let nextVisible = Set(nextOrder.prefix(max(1, visibleCount)))
         let newlyVisible = nextVisible.subtracting(visible)
 
+        for p in visible.subtracting(nextVisible) { slots[p]?.isInSpread = false }
+        for p in newlyVisible { slot(for: p).isInSpread = true }
         visible = nextVisible
         ordered = nextOrder
 
         // Keep neighboring spreads for animation, independent of the longer disk prefetch queue.
         var ramRadius = max(5, safeStride * 2 + 1)
         #if os(macOS)
-        if self.maxDecodePixels > 2048 { ramRadius = safeStride + 1 }
+            if self.maxDecodePixels > 2048 { ramRadius = safeStride + 1 }
         #endif
         let ramLow = max(1, clampedPage - ramRadius)
         let ramHigh = min(total, clampedPage + ramRadius)
@@ -278,6 +282,8 @@ final class ReaderPageWindow {
         retryPumpTask?.cancel()
         for (_, m) in meta { m.task?.cancel() }
         meta.removeAll()
+        for page in visible { slots[page]?.isInSpread = false }
+        visible.removeAll()
         slots.removeAll()
         diskReadyPages.removeAll()
         readyCount = 0
@@ -294,9 +300,11 @@ final class ReaderPageWindow {
     }
 
     private func pump() {
-        let visibleLoading = !request.offline && visible.contains { p in
-            slots[p]?.state.value == nil && meta[p]?.task != nil
-        }
+        let visibleLoading =
+            !request.offline
+            && visible.contains { p in
+                slots[p]?.state.value == nil && meta[p]?.task != nil
+            }
         // On cold online reader open, let the first visible page prime `showKey` before fanning out parallel prefetch.
         if !request.offline && !hasPrimedRoute && visibleLoading {
             return
@@ -336,7 +344,9 @@ final class ReaderPageWindow {
                 var m = meta[p] ?? SlotMeta()
                 let urgent = immediateNext.contains(p)
                 let maxAttempts = urgent ? 3 : 2
-                if shouldAutoRetryPrefetch(errorMessage: err, attempts: m.autoRetries, now: now, nextRetryAt: m.nextRetryAt, urgent: urgent) {
+                if shouldAutoRetryPrefetch(
+                    errorMessage: err, attempts: m.autoRetries, now: now, nextRetryAt: m.nextRetryAt, urgent: urgent)
+                {
                     m.autoRetries += 1
                     m.diskError = nil
                     meta[p] = m
@@ -397,20 +407,20 @@ final class ReaderPageWindow {
 
                 if self.ramRetained.contains(page) {
                     let priority: TaskPriority = isUrgent ? .userInitiated : .utility
-                    let decoded: (PlatformImage, CGFloat)? = await Task.detached(priority: priority) {
-                        guard let img = ImageCache.downsample(fileURL: fileURL, maxPixelSize: decodeMax) else {
-                            return nil
-                        }
-                        let aspect = img.size.height > 0 ? (img.size.width / img.size.height) : 0.72
-                        return (img, aspect)
+                    let decoded = await Task.detached(priority: priority) {
+                        ImageCache.readerArtwork(.file(fileURL), maxPixelSize: decodeMax)
                     }.value
                     try Task.checkCancellation()
-                    guard let (img, aspect) = decoded else {
+                    guard let decoded else {
                         throw CatError("无法解码本页图片，请重试。")
                     }
                     if self.ramRetained.contains(page) {
+                        let size = decoded.image.size
+                        let aspect = size.height > 0 ? size.width / size.height : 0.72
                         self.slot(for: page).state = LoadState(
-                            value: PageMedia(fileURL: fileURL, image: img, aspectRatio: aspect, revision: revision)
+                            value: PageMedia(
+                                fileURL: fileURL, image: decoded.image, aspectRatio: aspect, revision: revision,
+                                animation: decoded.animation)
                         )
                     }
                 }

@@ -1464,7 +1464,7 @@ fn main() {
                         match cache.get_thumbnail(thumb_url, referer).await {
                             Ok(img) => {
                                 responder.respond(image_response(
-                                    img.bytes.as_ref().clone(),
+                                    Arc::unwrap_or_clone(img.bytes),
                                     &img.mime,
                                     86400,
                                 ));
@@ -1492,7 +1492,7 @@ fn main() {
                         match cache.get_page(gurl, page, force_reload, is_prefetch).await {
                             Ok(img) => {
                                 responder.respond(image_response(
-                                    img.bytes.as_ref().clone(),
+                                    Arc::unwrap_or_clone(img.bytes),
                                     &img.mime,
                                     if force_reload { 0 } else { 86400 },
                                 ));

@@ -1628,8 +1628,9 @@ pub fn parse_showpage_api(base: &Url, json_text: &str) -> Result<ImagePageInfo, 
 }
 
 pub fn is_509_image(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.ends_with("/509.gif") || lower.ends_with("/509s.gif")
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let file = path.rsplit('/').next().unwrap_or_default();
+    file.eq_ignore_ascii_case("509.gif") || file.eq_ignore_ascii_case("509s.gif")
 }
 
 fn unescape_html_basic(s: &str) -> String {

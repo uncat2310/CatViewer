@@ -7,6 +7,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { type HistoryProfile, api, localImage, pageSrc, thumbSrc } from './api';
 import { bindReaderMotion, firstPaint, turnDirection, waitForSpread } from './readerMotion';
 import { ReaderPreviews } from './readerPreview';
+import { ReaderImages } from './readerImages';
 import appLogoUrl from './assets/app-logo.png';
 import {
   EH_CATEGORIES,
@@ -34,7 +35,7 @@ import {
 import { LibraryIndex, DownloadIndex, appendGalleries, galleryByUrl, removeGallery, lastVisibleBoundary } from './indexes';
 import './style.css';
 
-const APP_VERSION = '3.1.16';
+const APP_VERSION = '3.1.17';
 const FAV_SLOT_COLORS = [
   '#8c8c94',
   '#e05252',
@@ -374,8 +375,7 @@ let savingSettings = 0;
 let settingsQueue = Promise.resolve();
 let draftField: HTMLInputElement | undefined;
 let draftTimer: number | undefined;
-const preparedPages = new Map<string, HTMLImageElement>();
-const decodedPages = new WeakSet<HTMLImageElement>();
+const preparedPages = new ReaderImages();
 let previews: ReaderPreviews | undefined;
 let lastPagedTurn = -Infinity;
 let nextWarmup: number | undefined;
@@ -4227,13 +4227,7 @@ function stopReaderTimers() {
 
 function preparePage(galleryUrl: string, page: number, total: number) {
   const url = pageSrc(galleryUrl, page, total, settings.image_quality);
-  if (!preparedPages.has(url)) {
-    const img = readerImage(galleryUrl, page, total, 'low');
-    preparedPages.set(url, img);
-    void img.decode().then(() => decodedPages.add(img)).catch(() => {
-      if (preparedPages.get(url) === img) preparedPages.delete(url);
-    });
-  }
+  preparedPages.warm(url, () => readerImage(galleryUrl, page, total, 'low'));
   return url;
 }
 
@@ -4265,7 +4259,7 @@ function prepareUpcomingImages(galleryUrl: string, start: number, total: number,
     if (!localBook && settings.image_quality !== 'standard' && !readerCachedPages.has(page)) continue;
     wanted.add(preparePage(galleryUrl, page, total));
   }
-  for (const key of preparedPages.keys()) if (!wanted.has(key)) preparedPages.delete(key);
+  preparedPages.retain(wanted);
 }
 
 function openReader(startPage: number, returnTo: 'detail' | 'downloads' | 'list' = 'detail') {
@@ -4593,13 +4587,13 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
   box.appendChild(overlay);
 
   const url = pageSrc(galleryUrl, pageNum, total, settings.image_quality);
-  const prepared = pageReloadNonces.has(pageNum) ? undefined : preparedPages.get(url);
-  preparedPages.delete(url);
+  if (pageReloadNonces.has(pageNum)) preparedPages.drop(url);
+  const prepared = preparedPages.take(url);
   // During a rapid sequence, start a new full-size request only if this
   // spread survives the next input. Never delay cache hits or explicit retries.
   const defer = previews && !prepared && !readerCachedPages.has(pageNum)
     && !pageReloadNonces.has(pageNum) && performance.now() - lastPagedTurn < 550;
-  const img = prepared ?? (defer ? new Image() : readerImage(galleryUrl, pageNum, total, 'high'));
+  const img = prepared?.image ?? (defer ? new Image() : readerImage(galleryUrl, pageNum, total, 'high'));
   img.fetchPriority = 'high';
   if (defer) {
     img.decoding = 'async';
@@ -4613,7 +4607,8 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
   firstPaint.set(box, new Promise<void>(resolve => { painted = resolve; }));
   let settled = false;
   const present = (surface: HTMLImageElement | HTMLCanvasElement) => {
-    box.querySelector('.reader-img')?.replaceWith(surface);
+    const previous = box.querySelector('.reader-img');
+    if (previous !== surface) previous?.replaceWith(surface);
     box.dataset.ready = 'true';
     if (box.isConnected) motion?.refresh();
     painted();
@@ -4638,12 +4633,13 @@ function makeReaderImageNode(galleryUrl: string, pageNum: number, total: number)
     if (layer) box.parentElement!.addEventListener('turnend', apply, { once: true });
     else apply();
   };
-  if (decodedPages.has(img)) {
+  if (prepared?.ready) {
     finish(true);
   } else {
     const load = () => {
       if (defer) img.src = url;
-      void img.decode().then(() => finish(true), () => finish(false));
+      if (prepared) void prepared.decoded.then(finish);
+      else void img.decode().then(() => finish(true), () => finish(false));
     };
     if (defer) deferredImages.set(box, load);
     else load();
@@ -4783,6 +4779,13 @@ function updateReaderStage(direction = 0, preview?: HTMLElement) {
 
     // Cold pages have no spinner or image. Preserve measured geometry when a page leaves
     // the buffered viewport so scrolling back, resizing and changing fit don't move the anchor.
+    // Keep the measured slot and compressed resource in the buffer, but don't paint
+    // animated pages outside the viewport. A single observer tracks only loaded slots.
+    const visibleSlots = new IntersectionObserver(records => {
+      for (const { target, isIntersecting } of records) {
+        target.classList.toggle('outside-viewport', !isIntersecting);
+      }
+    }, { root: stage });
     webtoonObserver = new IntersectionObserver(
       (records, observer) => {
         if (observer !== webtoonObserver) return;
@@ -4790,10 +4793,14 @@ function updateReaderStage(direction = 0, preview?: HTMLElement) {
           const slot = record.target as HTMLDivElement;
           if (!record.isIntersecting) {
             if (slot.dataset.loaded && !slot.querySelector('button')) {
+              visibleSlots.unobserve(slot);
+              slot.classList.remove('outside-viewport');
+              slot.querySelector('img')?.removeAttribute('src');
               slot.replaceChildren();
               delete slot.dataset.loaded;
             }
           } else if (!slot.dataset.loaded) {
+            visibleSlots.observe(slot);
             loadWebtoonSlotImage(slot, d.gallery.url, Number(slot.dataset.page), d.total);
           }
         }
@@ -4860,6 +4867,7 @@ function updateReaderStage(direction = 0, preview?: HTMLElement) {
     document.addEventListener('keydown', releaseWebtoonAnchor, true);
     stage.addEventListener('scroll', onWebtoonScroll, { passive: true });
     webtoonScrollCleanup = () => {
+      visibleSlots.disconnect();
       resize.disconnect();
       stage.removeEventListener('wheel', releaseWebtoonAnchor);
       stage.removeEventListener('pointerdown', releaseWebtoonAnchor);

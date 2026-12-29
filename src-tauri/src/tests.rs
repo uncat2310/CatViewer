@@ -193,6 +193,15 @@ fn canonicalizes_gallery_url() {
 }
 
 #[test]
+fn quota_placeholders_are_not_readable_gifs() {
+    use crate::gallery::is_509_image;
+    assert!(is_509_image("https://ehgt.org/g/509.gif?cached=1"));
+    assert!(is_509_image("/g/509S.GIF#limit"));
+    assert!(!is_509_image("https://example.org/h/1509.gif"));
+    assert!(!is_509_image("https://example.org/page.gif?next=/509.gif"));
+}
+
+#[test]
 fn parses_showpage_api_and_image_page() {
     let base = Url::parse("https://e-hentai.org/g/123/abcdef/").unwrap();
     let html = r#"<html><body>

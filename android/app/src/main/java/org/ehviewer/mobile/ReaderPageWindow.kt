@@ -23,16 +23,17 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Immutable
-internal data class PageFile(val file: File, val aspect: Float, val revision: Long)
+internal data class PageFile(val file: File, val aspect: Float, val revision: Long, val motion: PageMotion? = null)
 
 @Immutable
 internal data class PageDecodeSize(val width: Int, val height: Int, val fit: Fit) {
-    fun request(context: Context, image: PageFile): ImageRequest = ImageRequest.Builder(context)
+    fun request(context: Context, image: PageFile, animate: Boolean = false): ImageRequest = ImageRequest.Builder(context)
         .data(image.file)
         .memoryCacheKey("${image.file.path}:${image.revision}:$width:$height:$fit")
         .precision(Precision.INEXACT)
         .allowHardware(true)
         .apply {
+            if (animate && image.motion != null) enablePageAnimation(this@PageDecodeSize)
             if (fit == Fit.Actual) size(4096, 4096)
             else size(width.coerceAtLeast(1), height.coerceAtLeast(1))
         }
@@ -343,8 +344,11 @@ internal class ReaderPageWindow(
         item.transfer = scope.launch {
             val outcome = readerResult {
                 val file = repository.page(request.gallery, number, quality, request.offline, reload)
-                val aspect = if (scrollingMode) measureAspect(file) else 0f
-                PageFile(file, aspect, item.revision)
+                val scrolling = scrollingMode
+                val revision = item.revision
+                withContext(Dispatchers.IO) {
+                    PageFile(file, if (scrolling) measureAspect(file) else 0f, revision, pageMotion(file))
+                }
             }
             item.state.value = outcome.fold(
                 onSuccess = {

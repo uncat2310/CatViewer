@@ -3080,6 +3080,7 @@ dialog h1 { font-size: 17px; font-weight: 700; }
   background: var(--reader-slot-bg);
 }
 .webtoon-slot img { width: 100%; height: auto; display: block; }
+.webtoon-slot.outside-viewport img { display: none; }
 .reader-stage.webtoon-mode.fit-width .webtoon-slot { width: calc(100% * var(--reader-zoom, 1)); }
 .reader-stage.webtoon-mode.fit-original .webtoon-slot { width: calc(var(--page-width, 960px) * var(--reader-zoom, 1)); }
 .webtoon-page-tag {

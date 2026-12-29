@@ -10,7 +10,7 @@ struct ReaderSettingsSheet: View {
     let currentPage: Int
     let currentMedia: PageMedia?
     let onReloadPage: () -> Void
-    let onSaveToPhotos: (UIImage) -> Void
+    let onSaveToPhotos: (PageMedia) -> Void
     let onShareFile: (URL) -> Void
 
     private var prefs: Preferences { appState.preferences }
@@ -73,9 +73,9 @@ struct ReaderSettingsSheet: View {
                     }
 
                     Button {
-                        if let img = currentMedia?.image {
+                        if let media = currentMedia {
                             dismiss()
-                            onSaveToPhotos(img)
+                            onSaveToPhotos(media)
                         }
                     } label: {
                         Label("保存到系统相册", systemImage: "photo.badge.arrow.down")

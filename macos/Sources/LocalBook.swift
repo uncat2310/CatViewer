@@ -57,17 +57,20 @@ struct LocalBook: Sendable {
         return (data, (page.name as NSString).pathExtension)
     }
 
-    func image(_ number: Int, pixels: CGFloat) throws -> NSImage {
+    func artwork(_ number: Int, pixels: CGFloat) throws -> ReaderArtwork {
         guard number > 0, number <= pages.count else { throw CatError("页码超出范围。") }
-        let image: NSImage?
+        let input: ReaderImageSource
         switch pages[number - 1] {
-        case .file(let file):
-            image = ImageCache.downsample(fileURL: file, maxPixelSize: pixels)
-        case .compressed(let entry):
-            image = ImageCache.downsample(data: try entry.read(url), maxPixelSize: pixels)
+        case .file(let file): input = .file(file)
+        case .compressed(let entry): input = .archive(try entry.read(url))
         }
-        guard let image else { throw CatError("无法解码第 \(number) 页图片。") }
-        return image
+        guard let artwork = ImageCache.readerArtwork(input, maxPixelSize: pixels)
+        else { throw CatError("无法解码第 \(number) 页图片。") }
+        return artwork
+    }
+
+    func image(_ number: Int, pixels: CGFloat) throws -> NSImage {
+        try artwork(number, pixels: pixels).image
     }
 }
 
@@ -174,10 +177,10 @@ private struct ZipPage: Sendable {
 @MainActor
 final class LocalImagePool {
     private final class Entry {
-        let image: NSImage
+        let artwork: ReaderArtwork
         let resolution: Int
-        init(_ image: NSImage, pixels: Int) {
-            self.image = image
+        init(_ artwork: ReaderArtwork, pixels: Int) {
+            self.artwork = artwork
             resolution = pixels
         }
     }
@@ -190,16 +193,21 @@ final class LocalImagePool {
         cache.countLimit = 8
     }
 
-    func cached(_ page: Int) -> NSImage? { cache.object(forKey: NSNumber(value: page))?.image }
+    func cachedArtwork(_ page: Int) -> ReaderArtwork? { cache.object(forKey: NSNumber(value: page))?.artwork }
+    func cached(_ page: Int) -> NSImage? { cachedArtwork(page)?.image }
 
     func load(_ page: Int, from book: LocalBook, pixels: Int, urgent: Bool) async throws -> NSImage {
+        try await loadArtwork(page, from: book, pixels: pixels, urgent: urgent).image
+    }
+
+    func loadArtwork(_ page: Int, from book: LocalBook, pixels: Int, urgent: Bool) async throws -> ReaderArtwork {
         let key = NSNumber(value: page)
-        if let hit = cache.object(forKey: key), hit.resolution >= pixels { return hit.image }
+        if let hit = cache.object(forKey: key), hit.resolution >= pixels { return hit.artwork }
         let gate = gate
         let decode = Task.detached(priority: urgent ? .userInitiated : .utility) {
             try await gate.withPermit {
                 try Task.checkCancellation()
-                return try book.image(page, pixels: CGFloat(pixels))
+                return try book.artwork(page, pixels: CGFloat(pixels))
             }
         }
         let result = try await withTaskCancellationHandler {
@@ -208,8 +216,9 @@ final class LocalImagePool {
             decode.cancel()
         }
         try Task.checkCancellation()
-        if let hit = cache.object(forKey: key), hit.resolution >= pixels { return hit.image }
-        let cost = Int(result.size.width * result.size.height * 4)
+        if let hit = cache.object(forKey: key), hit.resolution >= pixels { return hit.artwork }
+        let cost =
+            Int(result.image.size.width * result.image.size.height * 4) + (result.animation?.input.retainedBytes ?? 0)
         cache.setObject(Entry(result, pixels: pixels), forKey: key, cost: cost)
         return result
     }

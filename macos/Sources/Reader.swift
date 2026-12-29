@@ -801,7 +801,7 @@ struct ReaderImage: View {
     let height: CGFloat
     let scale: CGFloat
     let displayScale: CGFloat
-    @State private var local: NSImage?
+    @State private var local: ReaderArtwork?
     @State private var failure: String?
     @State private var retry = 0
 
@@ -820,26 +820,36 @@ struct ReaderImage: View {
     var body: some View {
         let state = reader.pages?.slot(for: number).state
         Group {
-            if let image = local ?? state?.value?.image ?? reader.localImages.cached(number) {
+            let localPage = local ?? reader.localImages.cachedArtwork(number)
+            if let image = localPage?.image ?? state?.value?.image {
                 let aspect = image.size.width / max(1, image.size.height)
                 let w = displayWidth(image, aspect: aspect)
-                Image(nsImage: image).resizable().interpolation(.high)
-                    .frame(width: w, height: w / max(0.001, aspect))
-                    .accessibilityLabel("第 \(number) 页")
-                    .overlay(alignment: .bottom) {
-                        if let error = state?.error {
-                            VStack(spacing: 8) {
-                                Text(error).multilineTextAlignment(.center)
-                                Button("重试") { reader.pages?.retry(page: number, reload: reader.online) }
-                            }
+                Group {
+                    if let animation = localPage?.animation ?? state?.value?.animation {
+                        AnimatedReaderImage(
+                            poster: image, animation: animation, active: true, scrolling: reader.mode == .scroll,
+                            mode: .fit
+                        ).id(ObjectIdentifier(animation))
+                    } else {
+                        Image(nsImage: image).resizable().interpolation(.high)
+                    }
+                }
+                .frame(width: w, height: w / max(0.001, aspect))
+                .accessibilityLabel("第 \(number) 页")
+                .overlay(alignment: .bottom) {
+                    if let error = state?.error {
+                        VStack(spacing: 8) {
+                            Text(error).multilineTextAlignment(.center)
+                            Button("重试") { reader.pages?.retry(page: number, reload: reader.online) }
+                        }
+                        .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        .padding()
+                    } else if state?.busy == true {
+                        ProgressView("正在重载第 \(number) 页…")
                             .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                             .padding()
-                        } else if state?.busy == true {
-                            ProgressView("正在重载第 \(number) 页…")
-                                .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                                .padding()
-                        }
                     }
+                }
             } else {
                 VStack(spacing: 12) {
                     if let problem = failure ?? state?.error {
@@ -861,7 +871,8 @@ struct ReaderImage: View {
             failure = nil
             let urgent = reader.spread.visualPages.contains(number)
             do {
-                let image = try await reader.localImages.load(number, from: book, pixels: decodeSize, urgent: urgent)
+                let image = try await reader.localImages.loadArtwork(
+                    number, from: book, pixels: decodeSize, urgent: urgent)
                 if !Task.isCancelled { local = image }
             } catch { if !Task.isCancelled { failure = error.userMessage } }
         }.onDisappear { local = nil }

@@ -1,6 +1,7 @@
 package org.ehviewer.mobile
 
 import android.app.Activity
+import android.os.Build
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -73,6 +75,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -114,7 +117,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import coil.compose.AsyncImage
 import coil.imageLoader
 import kotlinx.coroutines.Dispatchers
@@ -277,6 +283,7 @@ fun ReaderScreen(
                         images = images,
                         decode = decode,
                         active = current == number,
+                        spreadVisible = spreadIdx == readerSpreadIndex(current, total, stride),
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         scrolling = false,
                         tapZoneEnabled = prefs.tapZoneFlip,
@@ -331,6 +338,7 @@ fun ReaderScreen(
                             active = current == number,
                             modifier = Modifier.fillMaxWidth(),
                             scrolling = true,
+                            scrollList = list,
                             onToggleControls = { controls = !controls },
                             onDisplayed = { onDisplayed(number, it) }
                         )
@@ -819,6 +827,8 @@ private fun PageImage(
     active: Boolean,
     modifier: Modifier,
     scrolling: Boolean,
+    spreadVisible: Boolean = false,
+    scrollList: LazyListState? = null,
     tapZoneEnabled: Boolean = false,
     slotIndex: Int = 0,
     slotCount: Int = 1,
@@ -846,7 +856,15 @@ private fun PageImage(
     @Composable
     fun PageContent(imageModifier: Modifier) {
         if (file != null) {
-            val model = remember(file, decode, context) { decode.request(context, file) }
+            var posterOnly by remember(file) { mutableStateOf(false) }
+            val animate = if (!posterOnly && file.motion?.supported(Build.VERSION.SDK_INT) == true) {
+                val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+                val visible = if (scrollList == null) spreadVisible else remember(scrollList, number) {
+                    derivedStateOf { scrollList.layoutInfo.visibleItemsInfo.any { it.index == number - 1 } }
+                }.value
+                visible && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+            } else false
+            val model = remember(file, decode, context, animate) { decode.request(context, file, animate) }
             AsyncImage(
                 model = model,
                 contentDescription = null,
@@ -862,7 +880,10 @@ private fun PageImage(
                     Fit.Screen -> ContentScale.Fit
                 },
                 onSuccess = { displayed = true },
-                onError = { images.decodeFailed(number, file) }
+                onError = {
+                    // A vendor decoder can reject an otherwise readable GIF. Keep the file and try its still.
+                    if (animate) posterOnly = true else images.decodeFailed(number, file)
+                }
             )
         }
         PageStatusOverlay(number, load, onRetry = { images.retry(number, reload = true) })

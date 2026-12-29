@@ -11,10 +11,10 @@
 
 | 点击下载 | 系统要求与安装方法 |
 | --- | --- |
-| **[Mac · DMG · 3.1.16][mac]** | macOS 15+，Apple 芯片和 Intel 通用。拖入「应用程序」。[首次打开](macos/README.md#安装和更新) |
-| **[Windows · EXE · 3.1.16][win]** | Windows 10 / 11 x64。双击运行便携版，需要 [WebView2](docs/windows.md#安装和更新)。 |
-| **[Android · APK · 3.1.16][android]** | Android 8.0+。在手机或平板上打开 APK。[安装说明](android/README.md#安装和更新) |
-| **[iPhone&nbsp;/&nbsp;iPad&nbsp;·&nbsp;IPA · 3.1.16][ios]** | iOS / iPadOS 17+。手机和平板通用，**需自行签名**。[安装说明](ios/README.md#安装和更新) |
+| **[Mac · DMG · 3.1.17][mac]** | macOS 15+，Apple 芯片和 Intel 通用。拖入「应用程序」。[首次打开](macos/README.md#安装和更新) |
+| **[Windows · EXE · 3.1.17][win]** | Windows 10 / 11 x64。双击运行便携版，需要 [WebView2](docs/windows.md#安装和更新)。 |
+| **[Android · APK · 3.1.17][android]** | Android 8.0+。在手机或平板上打开 APK。[安装说明](android/README.md#安装和更新) |
+| **[iPhone&nbsp;/&nbsp;iPad&nbsp;·&nbsp;IPA · 3.1.17][ios]** | iOS / iPadOS 17+。手机和平板通用，**需自行签名**。[安装说明](ios/README.md#安装和更新) |
 
 Mac 版未经 Apple 公证。 [Mac 版说明与校验值][mac-release] · [其他平台说明与校验值][release] · [历史版本](https://github.com/uncat2310/CatViewer/releases)
 
@@ -26,7 +26,7 @@ Mac 版未经 Apple 公证。 [Mac 版说明与校验值][mac-release] · [其�
 
 ![macOS 浅色书库，左侧为导航栏，右侧为本地收藏的封面网格](docs/images/macos-library.png)
 
-**阅读器** · 可选单页、双页和连续滚动。看跨页画面时可以切换左右阅读方向，也可以直接点缩略图跳页。
+**阅读器** · 可选单页、双页和连续滚动。看跨页画面时可以切换左右阅读方向，也可以直接点缩略图跳页。阅读页自动播放 GIF 和动态 WebP（动态 WebP 需要 Android 9 或更高版本），缩略图保持静态。
 
 ![macOS 深色阅读窗口，双页画面旁显示缩略图，底部可拖动阅读进度](docs/images/macos-reader.png)
 
@@ -81,7 +81,7 @@ Mac 版未经 Apple 公证。 [Mac 版说明与校验值][mac-release] · [其�
 
 CatViewer is an E-Hentai / ExHentai gallery reader with optional WebDAV sync for reading history and per-account favorite folder order, favorites, offline downloads and CBZ/ZIP export. Deleting or clearing history also syncs. Keep the WebDAV folder private as it contains both the encrypted records and their key. Windows and Mac also open local images, folders and CBZ/ZIP archives. The [screenshots](#界面预览) show the Mac app with sample artwork.
 
-**Download** · [Mac DMG v3.1.16][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
+**Download** · [Mac DMG v3.1.17][mac] · [Windows x64 EXE][win] · [Android APK][android] · [iPhone / iPad IPA][ios]
 
 The universal Mac build requires macOS 15 or later. It is locally signed and has not been notarized by Apple. Windows 10/11 requires WebView2. Android requires 8.0 or later. The iOS/iPadOS 17+ package is unsigned and requires signing before installation. See release notes and checksums for [Mac][mac-release] and [other platforms][release].
 
@@ -91,9 +91,9 @@ Original code · [MITNC-1.0](LICENSE)
 
 Tag data · [EhTagTranslation/Database](https://github.com/EhTagTranslation/Database) under [CC BY-NC-SA 3.0 CN](https://creativecommons.org/licenses/by-nc-sa/3.0/cn/)
 
-[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.16
-[mac-release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.16
-[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.16/CatViewer-macOS-Universal.dmg
-[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.16/CatViewer-Desktop_3.1.16_x64_portable.exe
-[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.16/CatViewer-Android_3.1.16.apk
-[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.16/CatViewer-iOS_3.1.16.ipa
+[release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.17
+[mac-release]: https://github.com/uncat2310/CatViewer/releases/tag/v3.1.17
+[mac]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.17/CatViewer-macOS-Universal.dmg
+[win]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.17/CatViewer-Desktop_3.1.17_x64_portable.exe
+[android]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.17/CatViewer-Android_3.1.17.apk
+[ios]: https://github.com/uncat2310/CatViewer/releases/download/v3.1.17/CatViewer-iOS_3.1.17.ipa

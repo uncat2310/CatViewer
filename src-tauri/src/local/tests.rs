@@ -15,6 +15,36 @@ fn sample_zip(files: &[(&str, &[u8])], method: CompressionMethod) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 #[test]
+fn animated_pages_survive_offline_export_local_read_and_preview() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = tempfile::tempdir().unwrap();
+    let pages = dir.path().join("7");
+    fs::create_dir(&pages).unwrap();
+    let gif = STANDARD.decode(concat!(
+        "R0lGODlhEAAQAIEAAPoUFAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQABgAAACwAAAAAEAAQAA",
+        "AIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAENAAIALAAAAAAIABAAgQ/mD/oUFAAAAAAA",
+        "AAgVAAEIHEiwoMGDCBMqXMiwocOHCAMCACH5BAEZAAEALAAAAAAQABAAgRYX7QAAAAAAAAAAAAgdAAEIHE",
+        "iwoMGDCBMqXMiwocOHECNKnEixosWBAQEAOw==",
+    )).unwrap();
+    let webp = STANDARD.decode(concat!(
+        "UklGRroAAABXRUJQVlA4WAoAAAACAAAADwAADwAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAAAAA8AAA",
+        "8AADwAAAJWUDhMEQAAAC8PwAMAB1CK6pei/4GI6H8AAEFOTUYqAAAAAAAAAAAABwAADwAAggAAAFZQOEwR",
+        "AAAALwfAAwAHUPM+9KH/gYjofwAAQU5NRioAAAAAAAAAAAAPAAAPAAD6AAAAVlA4TBEAAAAvD8ADAAfQi1",
+        "q0vf+BiOh/AAA=",
+    )).unwrap();
+    fs::write(pages.join("1.bin"), &gif).unwrap();
+    fs::write(pages.join("2.bin"), &webp).unwrap();
+    let path = dir.path().join("media.cbz");
+    crate::export::export_downloaded_gallery_zip(dir.path(), 7, 2, "media", "", &path).unwrap();
+    let local = LocalFiles::new(dir.path());
+    let book = local.open(&path).unwrap();
+    #[cfg(windows)]
+    assert_eq!(local.page(&book.id, 1, true).unwrap().1, "image/png");
+    assert_eq!(local.page(&book.id, 1, false).unwrap(), (gif, "image/gif"));
+    assert_eq!(local.page(&book.id, 2, false).unwrap(), (webp, "image/webp"));
+}
+
+#[test]
 fn files_in_natural_order_skip_hidden_and_nested() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["10.PNG", "2.png", ".1.png", "note.txt"] {

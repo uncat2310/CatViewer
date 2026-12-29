@@ -1,5 +1,7 @@
+import Photos
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ReaderView: View {
     @Environment(AppState.self) private var appState
@@ -174,21 +176,25 @@ struct ReaderView: View {
                 if let p = Int(jumpText.trimmingCharacters(in: .whitespacesAndNewlines)) {
                     jump(to: p)
                 }
-            }.disabled(Int(jumpText.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0 < 1 || $0 > totalPages } ?? true)
+            }.disabled(
+                Int(jumpText.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0 < 1 || $0 > totalPages } ?? true)
         }
-        .sheet(isPresented: $showSettings, onDismiss: {
-            if let source = pendingShareSourceURL {
-                pendingShareSourceURL = nil
-                prepareShareableCopy(from: source)
+        .sheet(
+            isPresented: $showSettings,
+            onDismiss: {
+                if let source = pendingShareSourceURL {
+                    pendingShareSourceURL = nil
+                    prepareShareableCopy(from: source)
+                }
             }
-        }) {
+        ) {
             ReaderSettingsSheet(
                 isOffline: request.offline,
                 currentPage: currentPage,
                 currentMedia: window?.state(for: currentPage).value,
                 onReloadPage: reloadVisibleSpread,
-                onSaveToPhotos: { image in
-                    PhotoSaveBridge.save(image) { error in
+                onSaveToPhotos: { media in
+                    PhotoSaveBridge.save(media) { error in
                         if let error {
                             appState.showToast("保存失败：\(error.localizedDescription)")
                         } else {
@@ -550,8 +556,7 @@ private struct ReaderCanvasInput {
             tapZoneEnabled: tapZoneEnabled,
             isActive: active,
             onZoomChanged: { pageNum, zoomed in
-                if zoomed { zoomedPages.wrappedValue.insert(pageNum) }
-                else { zoomedPages.wrappedValue.remove(pageNum) }
+                if zoomed { zoomedPages.wrappedValue.insert(pageNum) } else { zoomedPages.wrappedValue.remove(pageNum) }
             },
             onToggleControls: onToggleControls,
             onStep: onStep
@@ -659,7 +664,7 @@ private struct CoverReaderCanvas: View {
         ZStack {
             if let role = activeRole {
                 switch role {
-                case let .turningCurrentAway(underneath):
+                case .turningCurrentAway(let underneath):
                     spreadLayer(slot: underneath, active: false)
                         .scaleEffect(0.97 + 0.03 * progress)
                         .brightness(-0.16 * (1.0 - progress))
@@ -674,13 +679,19 @@ private struct CoverReaderCanvas: View {
                 switch role {
                 case .turningCurrentAway:
                     spreadLayer(slot: currentSlot, active: true)
-                        .shadow(color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14, x: input.mode.isRTL ? -6 : 6, y: 0)
+                        .shadow(
+                            color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14,
+                            x: input.mode.isRTL ? -6 : 6, y: 0
+                        )
                         .offset(x: dragX)
                         .zIndex(2)
-                case let .pullingPreviousOver(incoming):
+                case .pullingPreviousOver(let incoming):
                     let incomingOffset = input.mode.isRTL ? (w + dragX) : (-w + dragX)
                     spreadLayer(slot: incoming, active: false)
-                        .shadow(color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14, x: input.mode.isRTL ? -6 : 6, y: 0)
+                        .shadow(
+                            color: .black.opacity(0.28 * (1.0 - progress * 0.4)), radius: 14,
+                            x: input.mode.isRTL ? -6 : 6, y: 0
+                        )
                         .offset(x: incomingOffset)
                         .zIndex(2)
                 }
@@ -717,7 +728,8 @@ private struct CoverReaderCanvas: View {
             if wasDragging && !nowDragging {
                 let genSnapshot = animGeneration
                 DispatchQueue.main.async {
-                    guard genSnapshot == animGeneration, !isProgrammaticAnimating, (activeRole != nil || dragX != 0) else {
+                    guard genSnapshot == animGeneration, !isProgrammaticAnimating, activeRole != nil || dragX != 0
+                    else {
                         return
                     }
                     withAnimation(.easeOut(duration: 0.18)) {
@@ -789,13 +801,13 @@ private struct CoverReaderCanvas: View {
         let endX: CGFloat
 
         switch role {
-        case let .turningCurrentAway(underneath):
+        case .turningCurrentAway(let underneath):
             let effective = input.mode.isRTL ? max(dx, predictedDx) : -min(dx, predictedDx)
             let direct = input.mode.isRTL ? dx : -dx
             shouldCommit = direct > threshold || effective > velocityThreshold
             destSlot = underneath
             endX = input.mode.isRTL ? width : -width
-        case let .pullingPreviousOver(incoming):
+        case .pullingPreviousOver(let incoming):
             let effective = input.mode.isRTL ? -min(dx, predictedDx) : max(dx, predictedDx)
             let direct = input.mode.isRTL ? -dx : dx
             shouldCommit = direct > threshold || effective > velocityThreshold
@@ -834,8 +846,8 @@ private struct CoverReaderCanvas: View {
         if let inFlight = activeRole {
             let settledSlot: Int = {
                 switch inFlight {
-                case let .turningCurrentAway(underneath): return underneath
-                case let .pullingPreviousOver(incoming): return incoming
+                case .turningCurrentAway(let underneath): return underneath
+                case .pullingPreviousOver(let incoming): return incoming
                 }
             }()
             commitSlot(settledSlot, notifyParent: false)
@@ -974,8 +986,7 @@ private struct PageCurlReaderCanvas: UIViewControllerRepresentable {
                 isActive: true,
                 onZoomChanged: { [weak self] pageNum, zoomed in
                     guard let self else { return }
-                    if zoomed { self.zoomedPages.insert(pageNum) }
-                    else { self.zoomedPages.remove(pageNum) }
+                    if zoomed { self.zoomedPages.insert(pageNum) } else { self.zoomedPages.remove(pageNum) }
                     if let pvc = self.pageViewController {
                         self.updatePanEnabled(on: pvc)
                     }
@@ -1169,49 +1180,58 @@ private struct ZoomablePageView: View {
         GeometryReader { geo in
             ZStack {
                 if let media = state.value {
-                    Image(uiImage: media.image)
-                        .resizable()
-                        .aspectRatio(contentMode: fitMode == .width ? .fill : .fit)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .scaleEffect(scale)
-                        .offset(offset)
-                        .clipped()
-                        .gesture(
-                            MagnifyGesture()
-                                .onChanged { value in
-                                    let next = min(5.0, max(1.0, lastScale * value.magnification))
-                                    scale = next
-                                    offset = clampOffset(offset, scale: next, size: geo.size)
-                                    onZoomChanged(next > 1.02)
-                                }
-                                .onEnded { _ in
-                                    lastScale = scale
-                                    if scale <= 1.02 {
-                                        resetZoom(animated: true)
-                                    } else {
-                                        onZoomChanged(true)
-                                    }
-                                }
-                        )
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 6)
-                                .onChanged { value in
-                                    guard scale > 1.02 else { return }
-                                    let proposed = CGSize(
-                                        width: lastOffset.width + value.translation.width,
-                                        height: lastOffset.height + value.translation.height
-                                    )
-                                    offset = clampOffset(proposed, scale: scale, size: geo.size)
-                                }
-                                .onEnded { _ in
-                                    guard scale > 1.02 else { return }
-                                    lastOffset = offset
-                                },
-                            including: scale > 1.02 ? .all : .none
-                        )
-                        .onTapGesture(count: 1) { location in
-                            handleTap(at: location, in: geo.size)
+                    Group {
+                        if let animation = media.animation {
+                            AnimatedReaderImage(
+                                poster: media.image, animation: animation, active: isActive && slot.isInSpread,
+                                scrolling: false, mode: fitMode == .width ? .fill : .fit
+                            ).id(ObjectIdentifier(animation))
+                        } else {
+                            Image(uiImage: media.image)
+                                .resizable()
+                                .aspectRatio(contentMode: fitMode == .width ? .fill : .fit)
                         }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .scaleEffect(scale)
+                    .offset(offset)
+                    .clipped()
+                    .gesture(
+                        MagnifyGesture()
+                            .onChanged { value in
+                                let next = min(5.0, max(1.0, lastScale * value.magnification))
+                                scale = next
+                                offset = clampOffset(offset, scale: next, size: geo.size)
+                                onZoomChanged(next > 1.02)
+                            }
+                            .onEnded { _ in
+                                lastScale = scale
+                                if scale <= 1.02 {
+                                    resetZoom(animated: true)
+                                } else {
+                                    onZoomChanged(true)
+                                }
+                            }
+                    )
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 6)
+                            .onChanged { value in
+                                guard scale > 1.02 else { return }
+                                let proposed = CGSize(
+                                    width: lastOffset.width + value.translation.width,
+                                    height: lastOffset.height + value.translation.height
+                                )
+                                offset = clampOffset(proposed, scale: scale, size: geo.size)
+                            }
+                            .onEnded { _ in
+                                guard scale > 1.02 else { return }
+                                lastOffset = offset
+                            },
+                        including: scale > 1.02 ? .all : .none
+                    )
+                    .onTapGesture(count: 1) { location in
+                        handleTap(at: location, in: geo.size)
+                    }
                 } else if let error = state.error {
                     VStack(spacing: 12) {
                         Text("第 \(pageNumber) 页加载失败")
@@ -1232,11 +1252,11 @@ private struct ZoomablePageView: View {
                     }
                 } else {
                     ReaderLoadingPage(pageNumber: pageNumber, spacing: 10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 1) { location in
-                        handleEdgeOrToggleTap(at: location, in: geo.size)
-                    }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 1) { location in
+                            handleEdgeOrToggleTap(at: location, in: geo.size)
+                        }
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -1372,10 +1392,16 @@ private struct WebtoonPageView: View {
 
         ZStack {
             if let media = state.value {
-                Image(uiImage: media.image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity)
+                Group {
+                    if let animation = media.animation {
+                        AnimatedReaderImage(
+                            poster: media.image, animation: animation, active: true, scrolling: true, mode: .fit
+                        ).id(ObjectIdentifier(animation))
+                    } else {
+                        Image(uiImage: media.image).resizable().scaledToFit()
+                    }
+                }
+                .frame(maxWidth: .infinity)
             } else if let error = state.error {
                 VStack(spacing: 10) {
                     Text("第 \(pageNumber) 页加载失败")
@@ -1411,13 +1437,38 @@ private final class PhotoSaveBridge: NSObject {
     }
 
     @MainActor
-    static func save(_ image: UIImage, completion: @escaping (Error?) -> Void) {
+    static func save(_ media: PageMedia, completion: @escaping (Error?) -> Void) {
+        if let animation = media.animation {
+            // Passing the downsampled UIImage here would flatten the file to its first frame.
+            let url = media.fileURL
+            let type = animation.format
+            Task {
+                guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
+                    completion(CatError("请允许添加照片，或使用“分享或保存到文件”。"))
+                    return
+                }
+                do {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        let options = PHAssetResourceCreationOptions()
+                        options.uniformTypeIdentifier = type.identifier
+                        options.originalFilename = "CatViewer." + (type.preferredFilenameExtension ?? "gif")
+                        PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: options)
+                    }
+                    completion(nil)
+                } catch { completion(error) }
+            }
+            return
+        }
+        let image = media.image
         let bridge = PhotoSaveBridge(completion: completion)
         activeBridges.insert(bridge)
-        UIImageWriteToSavedPhotosAlbum(image, bridge, #selector(handleFinish(_:didFinishSavingWithError:contextInfo:)), nil)
+        UIImageWriteToSavedPhotosAlbum(
+            image, bridge, #selector(handleFinish(_:didFinishSavingWithError:contextInfo:)), nil)
     }
 
-    @objc private func handleFinish(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer?) {
+    @objc private func handleFinish(
+        _ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer?
+    ) {
         Task { @MainActor in
             self.completion(error)
             Self.activeBridges.remove(self)
